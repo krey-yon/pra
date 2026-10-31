@@ -4,6 +4,7 @@ import { type Pool } from "pg";
 import { AppError } from "./app-error.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { connectDatabase, openDatabasePool } from "./database.ts";
+import { logError, logInfo } from "./log.ts";
 import { startWorkerProcess } from "./worker.ts";
 
 type DatabaseConnect = (pool: Pool) => Promise<void>;
@@ -99,7 +100,7 @@ function writePlain(response: ServerResponse, statusCode: number, body: string):
 
 function listenOnPort(server: Server, port: number): void {
   server.listen(port, () => {
-    process.stdout.write(`listening on ${port}\n`);
+    logInfo(`listening on ${port}`);
   });
 }
 
@@ -154,7 +155,7 @@ function isUnknownRole(role: string | undefined): boolean {
 
 function exitUnknownRole(): void {
   const error = new AppError("unknown_role", "unknown role");
-  process.stderr.write(`${error.message}\n`);
+  logError(error.message);
   process.exit(1);
 }
 

@@ -1,11 +1,12 @@
 import { type Pool } from "pg";
 import { openDatabasePool } from "./database.ts";
+import { logInfo } from "./log.ts";
 
 const workerHoldMs = 2 ** 30;
 
 export function startWorkerProcess(databaseUrl: string): void {
   const pool = openDatabasePool(databaseUrl);
-  process.stdout.write("worker ready\n");
+  logInfo("worker ready");
   stayAliveUntilStop(pool);
 }
 
