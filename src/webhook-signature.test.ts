@@ -26,3 +26,10 @@ test("a header without the sha256= prefix is rejected", () => {
   const header = createHmac("sha256", secret).update(body).digest("hex");
   expect(webhookSignatureMatches(body, header, secret)).toBe(false);
 });
+
+test("a tampered body fails the signature check", () => {
+  const original = Buffer.from("original body");
+  const header = `sha256=${createHmac("sha256", "s").update(original).digest("hex")}`;
+  expect(webhookSignatureMatches(Buffer.from("original body!"), header, "s")).toBe(false);
+  expect(webhookSignatureMatches(original, header, "s")).toBe(true);
+});
