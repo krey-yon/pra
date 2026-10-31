@@ -1,3 +1,5 @@
+import { AppError } from "./app-error.ts";
+
 const defaultListenPort = 7224;
 const defaultDatabaseUrl = "postgres://pra:pra@127.0.0.1:5433/pra";
 const invalidFeatureFlagMessage = "invalid feature flag";
@@ -41,7 +43,7 @@ export function loadConfig(): Config {
 }
 
 function throwInvalidFeatureFlag(): never {
-  throw new Error(invalidFeatureFlagMessage);
+  throw new AppError("invalid_feature_flag", invalidFeatureFlagMessage);
 }
 
 function readFeatureReview(value: string | undefined): FeatureReview {

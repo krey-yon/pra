@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { type Pool } from "pg";
+import { AppError } from "./app-error.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { connectDatabase, openDatabasePool } from "./database.ts";
 import { startWorkerProcess } from "./worker.ts";
@@ -152,7 +153,8 @@ function isUnknownRole(role: string | undefined): boolean {
 }
 
 function exitUnknownRole(): void {
-  process.stderr.write("unknown role\n");
+  const error = new AppError("unknown_role", "unknown role");
+  process.stderr.write(`${error.message}\n`);
   process.exit(1);
 }
 
