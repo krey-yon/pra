@@ -1,3 +1,4 @@
+import { AppError } from "./app-error.ts";
 import type { WebhookDelivery } from "./webhook-delivery.ts";
 
 export type DeliverySave = "inserted" | "duplicate";
@@ -11,6 +12,9 @@ export function createDeliveryLog(onInsert: (delivery: WebhookDelivery) => void)
       const previous = stored.get(delivery.deliveryId);
       if (previous === delivery.bodySha256) {
         return "duplicate";
+      }
+      if (previous !== undefined) {
+        throw new AppError("delivery_replay", "delivery replay");
       }
       stored.set(delivery.deliveryId, delivery.bodySha256);
       onInsert(delivery);
