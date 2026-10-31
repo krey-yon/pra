@@ -1,6 +1,8 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
+import { type Pool } from "pg";
 import { loadConfig, type Config } from "./config.ts";
+import { openDatabasePool } from "./database.ts";
 import { startWorkerProcess } from "./worker.ts";
 
 export function createHttpServer(): Server {
@@ -44,10 +46,28 @@ function startSelectedRole(config: Config): void {
 
 function startKnownRole(config: Config): void {
   if (config.role === "web") {
-    startHttpServer(config.port);
+    startWebProcess(config);
     return;
   }
-  startWorkerProcess();
+  startWorkerProcess(config.databaseUrl);
+}
+
+function startWebProcess(config: Config): void {
+  const pool = openDatabasePool(config.databaseUrl);
+  startHttpServer(config.port);
+  exitWebOn("SIGINT", pool);
+  exitWebOn("SIGTERM", pool);
+}
+
+function exitWebOn(signal: NodeJS.Signals, pool: Pool): void {
+  process.once(signal, () => {
+    void closePoolThenExit(pool);
+  });
+}
+
+async function closePoolThenExit(pool: Pool): Promise<void> {
+  await pool.end();
+  process.exit(0);
 }
 
 function isUnknownRole(role: string | undefined): boolean {

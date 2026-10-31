@@ -1,23 +1,36 @@
+import { type Pool } from "pg";
+import { openDatabasePool } from "./database.ts";
+
 const workerHoldMs = 2 ** 30;
 
-export function startWorkerProcess(): void {
+export function startWorkerProcess(databaseUrl: string): void {
+  const pool = openDatabasePool(databaseUrl);
   process.stdout.write("worker ready\n");
-  stayAliveUntilStop();
+  stayAliveUntilStop(pool);
 }
 
-function stayAliveUntilStop(): void {
+function stayAliveUntilStop(pool: Pool): void {
   const hold = setInterval(keepWorkerScheduled, workerHoldMs);
-  exitWorkerOn("SIGINT", hold);
-  exitWorkerOn("SIGTERM", hold);
+  exitWorkerOn("SIGINT", hold, pool);
+  exitWorkerOn("SIGTERM", hold, pool);
 }
 
 function keepWorkerScheduled(): void {
   return;
 }
 
-function exitWorkerOn(signal: NodeJS.Signals, hold: ReturnType<typeof setInterval>): void {
+function exitWorkerOn(
+  signal: NodeJS.Signals,
+  hold: ReturnType<typeof setInterval>,
+  pool: Pool,
+): void {
   process.once(signal, () => {
     clearInterval(hold);
-    process.exit(0);
+    void closePoolThenExit(pool);
   });
+}
+
+async function closePoolThenExit(pool: Pool): Promise<void> {
+  await pool.end();
+  process.exit(0);
 }
