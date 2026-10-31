@@ -24,3 +24,24 @@ test("one delivery inserts one work item", () => {
   expect(work[0]?.kind).toBe("review");
   expect(work[0]?.dedupeKey).toBe("d1");
 });
+
+test("a duplicate delivery does not enqueue", () => {
+  const delivery = recordWebhookDelivery({
+    deliveryId: "d1",
+    event: "pull_request",
+    rawBody: Buffer.from("a"),
+  });
+  const work: WorkItem[] = [];
+  const log = createDeliveryLog((delivery) => {
+    work.push(
+      createWorkItem({
+        kind: "review",
+        dedupeKey: delivery.deliveryId,
+        payload: { event: delivery.event },
+      }),
+    );
+  });
+  expect(log.save(delivery)).toBe("inserted");
+  expect(log.save(delivery)).toBe("duplicate");
+  expect(work).toHaveLength(1);
+});
