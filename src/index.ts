@@ -2,6 +2,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 
 const defaultListenPort = 7224;
+const workerHoldMs = 2 ** 30;
 
 export function createHttpServer(): Server {
   return createServer((_request, response) => {
@@ -53,6 +54,54 @@ function isProcessEntryPoint(): boolean {
   return import.meta.url === pathToFileURL(entryScript).href;
 }
 
+function startSelectedRole(): void {
+  const role = readRole();
+  if (role === "web") {
+    startHttpServer();
+    return;
+  }
+  if (role === "worker") {
+    startWorker();
+    return;
+  }
+  exitUnknownRole();
+}
+
+function readRole(): string {
+  const role = process.env.ROLE;
+  if (role === undefined) {
+    return "web";
+  }
+  return role;
+}
+
+function startWorker(): void {
+  process.stdout.write("worker ready\n");
+  stayAliveUntilStop();
+}
+
+function stayAliveUntilStop(): void {
+  const hold = setInterval(keepWorkerScheduled, workerHoldMs);
+  exitWorkerOn("SIGINT", hold);
+  exitWorkerOn("SIGTERM", hold);
+}
+
+function keepWorkerScheduled(): void {
+  return;
+}
+
+function exitWorkerOn(signal: NodeJS.Signals, hold: ReturnType<typeof setInterval>): void {
+  process.once(signal, () => {
+    clearInterval(hold);
+    process.exit(0);
+  });
+}
+
+function exitUnknownRole(): void {
+  process.stderr.write("unknown role\n");
+  process.exit(1);
+}
+
 if (isProcessEntryPoint()) {
-  startHttpServer();
+  startSelectedRole();
 }
