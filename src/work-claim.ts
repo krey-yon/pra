@@ -1,9 +1,14 @@
 import { AppError } from "./app-error.ts";
+import {
+  classifyGithubMutationError,
+  type GithubMutationFailure,
+} from "./github-mutation-error.ts";
 import type { WorkItem } from "./work-item.ts";
 
 export type TrackedWork = WorkItem & {
-  state: "queued" | "claimed" | "running" | "completed";
+  state: "queued" | "claimed" | "running" | "completed" | "failed";
   claimedBy: string | null;
+  failure: GithubMutationFailure | null;
 };
 
 export function claimQueuedWork(items: TrackedWork[], workerId: string): TrackedWork | null {
@@ -31,4 +36,12 @@ export function completeWork(item: TrackedWork): void {
     throw new AppError("invalid_work_state", "invalid work state");
   }
   item.state = "completed";
+}
+
+export function failWork(item: TrackedWork, error: unknown): void {
+  if (item.state !== "running") {
+    throw new AppError("invalid_work_state", "invalid work state");
+  }
+  item.state = "failed";
+  item.failure = classifyGithubMutationError(error);
 }

@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import { AppError } from "./app-error.ts";
-import { claimQueuedWork, completeWork, markWorkRunning, type TrackedWork } from "./work-claim.ts";
+import {
+  claimQueuedWork,
+  completeWork,
+  failWork,
+  markWorkRunning,
+  type TrackedWork,
+} from "./work-claim.ts";
 import { createWorkItem } from "./work-item.ts";
 
 test("first claim returns the first id, second claim returns the second id, and a third claim returns null", () => {
@@ -38,6 +44,23 @@ test("a claimed item becomes running and a queued item throws invalid work state
   });
 });
 
+test("a running item and a 404 error becomes failed with not_found and a queued item throws invalid work state", () => {
+  const running = queuedWork("repo#1");
+  running.state = "running";
+  running.claimedBy = "worker-a";
+  failWork(running, { status: 404 });
+  expect(running.state).toBe("failed");
+  expect(running.failure).toBe("not_found");
+  const queued = queuedWork("repo#2");
+  const error = errorFromFail(queued);
+  expect(error).toBeInstanceOf(AppError);
+  expect(error).toMatchObject({
+    name: "AppError",
+    code: "invalid_work_state",
+    message: "invalid work state",
+  });
+});
+
 test("a running item becomes completed and a claimed item throws invalid work state", () => {
   const running = queuedWork("repo#1");
   running.state = "running";
@@ -55,6 +78,15 @@ test("a running item becomes completed and a claimed item throws invalid work st
     message: "invalid work state",
   });
 });
+
+function errorFromFail(item: TrackedWork): unknown {
+  try {
+    failWork(item, { status: 404 });
+  } catch (error: unknown) {
+    return error;
+  }
+  return undefined;
+}
 
 function errorFromComplete(item: TrackedWork): unknown {
   try {
@@ -83,5 +115,6 @@ function queuedWork(dedupeKey: string): TrackedWork {
     }),
     state: "queued",
     claimedBy: null,
+    failure: null,
   };
 }
