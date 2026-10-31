@@ -10,7 +10,8 @@
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings",
-    "fmt": "oxfmt"
+    "fmt": "oxfmt",
+    "dev:local": "node dev/boot-local.ts"
   },
   "repository": {
     "type": "git",
