@@ -5,6 +5,7 @@ import {
   completeWork,
   failWork,
   markWorkRunning,
+  releaseInfrastructureFailure,
   retryWork,
   type TrackedWork,
 } from "./work-claim.ts";
@@ -114,6 +115,34 @@ test("a failed item with attempt 2 and maxAttempts 3 throws work budget and stay
   expect(failed.failure).toBe("not_found");
 });
 
+test("a failed item with failure unavailable and attempt 2 becomes queued with attempt 2 and failure null, and a failed item with failure not_found throws invalid work state", () => {
+  const failed = queuedWork("repo#1");
+  failed.state = "failed";
+  failed.claimedBy = "worker-a";
+  failed.failure = "unavailable";
+  failed.attempt = 2;
+  releaseInfrastructureFailure(failed);
+  expect(failed.state).toBe("queued");
+  expect(failed.attempt).toBe(2);
+  expect(failed.claimedBy).toBeNull();
+  expect(failed.failure).toBeNull();
+  const notFound = queuedWork("repo#2");
+  notFound.state = "failed";
+  notFound.claimedBy = "worker-a";
+  notFound.failure = "not_found";
+  notFound.attempt = 2;
+  const error = errorFromReleaseInfrastructureFailure(notFound);
+  expect(error).toBeInstanceOf(AppError);
+  expect(error).toMatchObject({
+    name: "AppError",
+    code: "invalid_work_state",
+    message: "invalid work state",
+  });
+  expect(notFound.state).toBe("failed");
+  expect(notFound.attempt).toBe(2);
+  expect(notFound.failure).toBe("not_found");
+});
+
 function errorFromFail(item: TrackedWork): unknown {
   try {
     failWork(item, { status: 404 });
@@ -144,6 +173,15 @@ function errorFromMarkRunning(item: TrackedWork): unknown {
 function errorFromRetry(item: TrackedWork): unknown {
   try {
     retryWork(item);
+  } catch (error: unknown) {
+    return error;
+  }
+  return undefined;
+}
+
+function errorFromReleaseInfrastructureFailure(item: TrackedWork): unknown {
+  try {
+    releaseInfrastructureFailure(item);
   } catch (error: unknown) {
     return error;
   }

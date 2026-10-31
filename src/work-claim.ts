@@ -60,3 +60,12 @@ export function retryWork(item: TrackedWork): void {
   item.failure = null;
   item.attempt = item.attempt + 1;
 }
+
+export function releaseInfrastructureFailure(item: TrackedWork): void {
+  if (item.state !== "failed" || item.failure !== "unavailable") {
+    throw new AppError("invalid_work_state", "invalid work state");
+  }
+  item.state = "queued";
+  item.claimedBy = null;
+  item.failure = null;
+}
