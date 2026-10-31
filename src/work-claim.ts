@@ -2,7 +2,7 @@ import { AppError } from "./app-error.ts";
 import type { WorkItem } from "./work-item.ts";
 
 export type TrackedWork = WorkItem & {
-  state: "queued" | "claimed";
+  state: "queued" | "claimed" | "running";
   claimedBy: string | null;
 };
 
@@ -17,4 +17,11 @@ export function claimQueuedWork(items: TrackedWork[], workerId: string): Tracked
   item.state = "claimed";
   item.claimedBy = workerId;
   return item;
+}
+
+export function markWorkRunning(item: TrackedWork): void {
+  if (item.state !== "claimed") {
+    throw new AppError("invalid_work_state", "invalid work state");
+  }
+  item.state = "running";
 }
