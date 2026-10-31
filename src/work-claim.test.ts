@@ -95,6 +95,34 @@ test("a failed item with attempt 0 and maxAttempts 3 becomes queued with attempt
   expect(failed.failure).toBeNull();
 });
 
+test("a failed item with attempt 1, maxAttempts 3, model small, and fallback large retries to attempt 2 and model large", () => {
+  const failed = queuedWork("repo#1");
+  failed.state = "failed";
+  failed.claimedBy = "worker-a";
+  failed.failure = "not_found";
+  failed.attempt = 1;
+  failed.maxAttempts = 3;
+  failed.payload.model = "small";
+  failed.payload.fallback = "large";
+  retryWork(failed);
+  expect(failed.attempt).toBe(2);
+  expect(failed.payload.model).toBe("large");
+});
+
+test("a failed item with attempt 0, maxAttempts 3, model small, and fallback large retries to attempt 1 and model small", () => {
+  const failed = queuedWork("repo#1");
+  failed.state = "failed";
+  failed.claimedBy = "worker-a";
+  failed.failure = "not_found";
+  failed.attempt = 0;
+  failed.maxAttempts = 3;
+  failed.payload.model = "small";
+  failed.payload.fallback = "large";
+  retryWork(failed);
+  expect(failed.attempt).toBe(1);
+  expect(failed.payload.model).toBe("small");
+});
+
 test("a failed item with attempt 2 and maxAttempts 3 throws work budget and stays failed with attempt 2", () => {
   const failed = queuedWork("repo#1");
   failed.state = "failed";

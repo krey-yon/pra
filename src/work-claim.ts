@@ -59,6 +59,10 @@ export function retryWork(item: TrackedWork): void {
   item.claimedBy = null;
   item.failure = null;
   item.attempt = item.attempt + 1;
+  const fallback = item.payload.fallback;
+  if (item.attempt >= 2 && typeof fallback === "string" && fallback.length > 0) {
+    item.payload.model = fallback;
+  }
 }
 
 export function releaseInfrastructureFailure(item: TrackedWork): void {
