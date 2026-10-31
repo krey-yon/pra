@@ -1,8 +1,7 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
+import { loadConfig, type Config } from "./config.ts";
 import { startWorkerProcess } from "./worker.ts";
-
-const defaultListenPort = 7224;
 
 export function createHttpServer(): Server {
   return createServer((_request, response) => {
@@ -10,9 +9,9 @@ export function createHttpServer(): Server {
   });
 }
 
-export function startHttpServer(): Server {
+export function startHttpServer(port: number): Server {
   const server = createHttpServer();
-  listenOnPort(server, readListenPort());
+  listenOnPort(server, port);
   return server;
 }
 
@@ -27,25 +26,6 @@ function listenOnPort(server: Server, port: number): void {
   });
 }
 
-function readListenPort(): number {
-  const portText = process.env.PORT;
-  if (portText === undefined) {
-    return defaultListenPort;
-  }
-  return parseListenPort(portText);
-}
-
-function parseListenPort(portText: string): number {
-  if (isPositiveIntegerText(portText)) {
-    return Number(portText);
-  }
-  return defaultListenPort;
-}
-
-function isPositiveIntegerText(portText: string): boolean {
-  return /^[1-9]\d*$/.test(portText) && Number.isSafeInteger(Number(portText));
-}
-
 function isProcessEntryPoint(): boolean {
   const entryScript = process.argv[1];
   if (entryScript === undefined) {
@@ -54,25 +34,27 @@ function isProcessEntryPoint(): boolean {
   return import.meta.url === pathToFileURL(entryScript).href;
 }
 
-function startSelectedRole(): void {
-  const role = readRole();
-  if (role === "web") {
-    startHttpServer();
+function startSelectedRole(config: Config): void {
+  if (isUnknownRole(process.env.ROLE)) {
+    exitUnknownRole();
     return;
   }
-  if (role === "worker") {
-    startWorkerProcess();
-    return;
-  }
-  exitUnknownRole();
+  startKnownRole(config);
 }
 
-function readRole(): string {
-  const role = process.env.ROLE;
-  if (role === undefined) {
-    return "web";
+function startKnownRole(config: Config): void {
+  if (config.role === "web") {
+    startHttpServer(config.port);
+    return;
   }
-  return role;
+  startWorkerProcess();
+}
+
+function isUnknownRole(role: string | undefined): boolean {
+  if (role === undefined || role === "web" || role === "worker") {
+    return false;
+  }
+  return true;
 }
 
 function exitUnknownRole(): void {
@@ -81,5 +63,5 @@ function exitUnknownRole(): void {
 }
 
 if (isProcessEntryPoint()) {
-  startSelectedRole();
+  startSelectedRole(loadConfig());
 }
