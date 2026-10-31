@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: pra-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_USER: pra
+      POSTGRES_PASSWORD: pra
+      POSTGRES_DB: pra
+    volumes:
+      - pra-postgres-dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pra -d pra"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  pra-web:
+    build: .
+    environment:
+      ROLE: web
+      PORT: "7224"
+      DATABASE_URL: postgres://pra:pra@postgres:5432/pra
+    depends_on:
+      - postgres
+    ports:
+      - "127.0.0.1:7224:7224"
+
+  pra-worker:
+    build: .
+    environment:
+      ROLE: worker
+      DATABASE_URL: postgres://pra:pra@postgres:5432/pra
+    depends_on:
+      - postgres
+
+volumes:
+  pra-postgres-dev:
