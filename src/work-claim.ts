@@ -9,6 +9,8 @@ export type TrackedWork = WorkItem & {
   state: "queued" | "claimed" | "running" | "completed" | "failed";
   claimedBy: string | null;
   failure: GithubMutationFailure | null;
+  attempt: number;
+  maxAttempts: number;
 };
 
 export function claimQueuedWork(items: TrackedWork[], workerId: string): TrackedWork | null {
@@ -44,4 +46,17 @@ export function failWork(item: TrackedWork, error: unknown): void {
   }
   item.state = "failed";
   item.failure = classifyGithubMutationError(error);
+}
+
+export function retryWork(item: TrackedWork): void {
+  if (item.state !== "failed") {
+    throw new AppError("invalid_work_state", "invalid work state");
+  }
+  if (item.attempt + 1 >= item.maxAttempts) {
+    throw new AppError("work_budget", "work budget");
+  }
+  item.state = "queued";
+  item.claimedBy = null;
+  item.failure = null;
+  item.attempt = item.attempt + 1;
 }

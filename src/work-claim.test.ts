@@ -5,6 +5,7 @@ import {
   completeWork,
   failWork,
   markWorkRunning,
+  retryWork,
   type TrackedWork,
 } from "./work-claim.ts";
 import { createWorkItem } from "./work-item.ts";
@@ -79,6 +80,40 @@ test("a running item becomes completed and a claimed item throws invalid work st
   });
 });
 
+test("a failed item with attempt 0 and maxAttempts 3 becomes queued with attempt 1, claimedBy null, and failure null", () => {
+  const failed = queuedWork("repo#1");
+  failed.state = "failed";
+  failed.claimedBy = "worker-a";
+  failed.failure = "not_found";
+  failed.attempt = 0;
+  failed.maxAttempts = 3;
+  retryWork(failed);
+  expect(failed.state).toBe("queued");
+  expect(failed.attempt).toBe(1);
+  expect(failed.claimedBy).toBeNull();
+  expect(failed.failure).toBeNull();
+});
+
+test("a failed item with attempt 2 and maxAttempts 3 throws work budget and stays failed with attempt 2", () => {
+  const failed = queuedWork("repo#1");
+  failed.state = "failed";
+  failed.claimedBy = "worker-a";
+  failed.failure = "not_found";
+  failed.attempt = 2;
+  failed.maxAttempts = 3;
+  const error = errorFromRetry(failed);
+  expect(error).toBeInstanceOf(AppError);
+  expect(error).toMatchObject({
+    name: "AppError",
+    code: "work_budget",
+    message: "work budget",
+  });
+  expect(failed.state).toBe("failed");
+  expect(failed.attempt).toBe(2);
+  expect(failed.claimedBy).toBe("worker-a");
+  expect(failed.failure).toBe("not_found");
+});
+
 function errorFromFail(item: TrackedWork): unknown {
   try {
     failWork(item, { status: 404 });
@@ -106,6 +141,15 @@ function errorFromMarkRunning(item: TrackedWork): unknown {
   return undefined;
 }
 
+function errorFromRetry(item: TrackedWork): unknown {
+  try {
+    retryWork(item);
+  } catch (error: unknown) {
+    return error;
+  }
+  return undefined;
+}
+
 function queuedWork(dedupeKey: string): TrackedWork {
   return {
     ...createWorkItem({
@@ -116,5 +160,7 @@ function queuedWork(dedupeKey: string): TrackedWork {
     state: "queued",
     claimedBy: null,
     failure: null,
+    attempt: 0,
+    maxAttempts: 3,
   };
 }
