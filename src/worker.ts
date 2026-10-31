@@ -1,23 +1,24 @@
 import { type Pool } from "pg";
 import { openDatabasePool } from "./database.ts";
 import { logError, logInfo } from "./log.ts";
-import { openWorkQueue, startWorkQueue } from "./work-queue.ts";
+import { drainWorkQueue, openWorkQueue, startWorkQueue } from "./work-queue.ts";
 
 const workerHoldMs = 2 ** 30;
 
 export function startWorkerProcess(databaseUrl: string): void {
   const pool = openDatabasePool(databaseUrl);
+  const boss = openWorkQueue(databaseUrl);
   logInfo("worker ready");
-  void startWorkQueue(openWorkQueue(databaseUrl)).catch(() => {
+  void startWorkQueue(boss).catch(() => {
     logError("work queue failed");
   });
-  stayAliveUntilStop(pool);
+  stayAliveUntilStop(pool, boss);
 }
 
-function stayAliveUntilStop(pool: Pool): void {
+function stayAliveUntilStop(pool: Pool, boss: WorkQueue): void {
   const hold = setInterval(keepWorkerScheduled, workerHoldMs);
-  exitWorkerOn("SIGINT", hold, pool);
-  exitWorkerOn("SIGTERM", hold, pool);
+  exitWorkerOn("SIGINT", hold, pool, boss);
+  exitWorkerOn("SIGTERM", hold, pool, boss);
 }
 
 function keepWorkerScheduled(): void {
@@ -28,14 +29,24 @@ function exitWorkerOn(
   signal: NodeJS.Signals,
   hold: ReturnType<typeof setInterval>,
   pool: Pool,
+  boss: WorkQueue,
 ): void {
   process.once(signal, () => {
     clearInterval(hold);
-    void closePoolThenExit(pool);
+    void closePoolThenExit(pool, boss);
   });
 }
 
-async function closePoolThenExit(pool: Pool): Promise<void> {
+async function closePoolThenExit(pool: Pool, boss: WorkQueue): Promise<void> {
+  try {
+    await drainWorkQueue(boss);
+  } catch {
+    logError("work queue drain failed");
+  }
   await pool.end();
   process.exit(0);
 }
+
+type WorkQueue = {
+  stop: () => Promise<void>;
+};

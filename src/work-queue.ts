@@ -6,6 +6,10 @@ export async function startWorkQueue(boss: { start: () => Promise<unknown> }): P
   await boss.start();
 }
 
+export async function drainWorkQueue(boss: { stop: () => Promise<void> }): Promise<void> {
+  await boss.stop();
+}
+
 export function openWorkQueue(databaseUrl: string): PgBoss {
   return new PgBoss(databaseUrl);
 }
