@@ -4,6 +4,16 @@ import { dispatchWebhook } from "./dispatch-webhook.ts";
 
 const secret = "top-secret";
 
+test("the dispatcher ignores an unsigned request", () => {
+  const result = dispatchWebhook({
+    event: "pull_request",
+    signatureHeader: undefined,
+    rawBody: Buffer.from("{"),
+    secret: "s",
+  });
+  expect(result).toEqual({ kind: "unmatched" });
+});
+
 test("a wrong signature and a non-JSON body returns unmatched", () => {
   const rawBody = Buffer.from("not-json");
   const result = dispatchWebhook({
