@@ -1,12 +1,16 @@
 import { type Pool } from "pg";
 import { openDatabasePool } from "./database.ts";
-import { logInfo } from "./log.ts";
+import { logError, logInfo } from "./log.ts";
+import { openWorkQueue, startWorkQueue } from "./work-queue.ts";
 
 const workerHoldMs = 2 ** 30;
 
 export function startWorkerProcess(databaseUrl: string): void {
   const pool = openDatabasePool(databaseUrl);
   logInfo("worker ready");
+  void startWorkQueue(openWorkQueue(databaseUrl)).catch(() => {
+    logError("work queue failed");
+  });
   stayAliveUntilStop(pool);
 }
 
