@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { AppError } from "./app-error.ts";
-import { claimQueuedWork, markWorkRunning, type TrackedWork } from "./work-claim.ts";
+import { claimQueuedWork, completeWork, markWorkRunning, type TrackedWork } from "./work-claim.ts";
 import { createWorkItem } from "./work-item.ts";
 
 test("first claim returns the first id, second claim returns the second id, and a third claim returns null", () => {
@@ -37,6 +37,33 @@ test("a claimed item becomes running and a queued item throws invalid work state
     message: "invalid work state",
   });
 });
+
+test("a running item becomes completed and a claimed item throws invalid work state", () => {
+  const running = queuedWork("repo#1");
+  running.state = "running";
+  running.claimedBy = "worker-a";
+  completeWork(running);
+  expect(running.state).toBe("completed");
+  const claimed = queuedWork("repo#2");
+  claimed.state = "claimed";
+  claimed.claimedBy = "worker-a";
+  const error = errorFromComplete(claimed);
+  expect(error).toBeInstanceOf(AppError);
+  expect(error).toMatchObject({
+    name: "AppError",
+    code: "invalid_work_state",
+    message: "invalid work state",
+  });
+});
+
+function errorFromComplete(item: TrackedWork): unknown {
+  try {
+    completeWork(item);
+  } catch (error: unknown) {
+    return error;
+  }
+  return undefined;
+}
 
 function errorFromMarkRunning(item: TrackedWork): unknown {
   try {
