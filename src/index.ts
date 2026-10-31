@@ -4,11 +4,19 @@ import { type Pool } from "pg";
 import { AppError } from "./app-error.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { connectDatabase, openDatabasePool } from "./database.ts";
+import { dispatchWebhook, type WebhookDispatch } from "./dispatch-webhook.ts";
 import { logError, logInfo } from "./log.ts";
+import { keepRawBody, readRawBody } from "./raw-body.ts";
 import { startWorkerProcess } from "./worker.ts";
 
 type DatabaseConnect = (pool: Pool) => Promise<void>;
 type DatabaseProbe = () => Promise<void>;
+type WebhookRequest = {
+  event: string | undefined;
+  signatureHeader: string | undefined;
+  rawBody: Buffer;
+  secret: string;
+};
 
 export function createHttpServer(pool: Pool, connect: DatabaseConnect): Server {
   return createServer((request, response) => {
@@ -21,7 +29,12 @@ export async function handleHttpRequest(
   response: ServerResponse,
   pool: Pool,
   connect: DatabaseConnect,
+  webhookSecret: string = process.env.WEBHOOK_SECRET ?? "",
 ): Promise<void> {
+  if (isWebhookPath(request.method, request.url)) {
+    await respondToWebhook(request, response, webhookSecret);
+    return;
+  }
   await respondForPath(response, request.method, request.url, probeDatabase(pool, connect));
 }
 
@@ -46,6 +59,75 @@ async function respondForPath(
     return;
   }
   respondNotFound(response);
+}
+
+function isWebhookPath(method: string | undefined, url: string | undefined): boolean {
+  return method === "POST" && url === "/webhooks";
+}
+
+async function respondToWebhook(
+  request: IncomingMessage,
+  response: ServerResponse,
+  secret: string,
+): Promise<void> {
+  try {
+    await acceptWebhook(request, response, secret);
+  } catch (error: unknown) {
+    writeWebhookError(response, error);
+  }
+}
+
+async function acceptWebhook(
+  request: IncomingMessage,
+  response: ServerResponse,
+  secret: string,
+): Promise<void> {
+  const body = await readRawBody(request);
+  keepRawBody(request, body);
+  writeWebhookStatus(response, dispatchWebhook(webhookInput(request, body, secret)));
+}
+
+function webhookInput(request: IncomingMessage, body: Buffer, secret: string): WebhookRequest {
+  return {
+    event: firstHeader(request.headers["x-github-event"]),
+    signatureHeader: firstHeader(request.headers["x-hub-signature-256"]),
+    rawBody: body,
+    secret,
+  };
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value === undefined) {
+    return undefined;
+  }
+  return value[0];
+}
+
+function writeWebhookStatus(response: ServerResponse, result: WebhookDispatch): void {
+  if (result.kind === "unmatched") {
+    writePlain(response, 401, "unauthorized");
+    return;
+  }
+  writePlain(response, 202, "accepted");
+}
+
+function writeWebhookError(response: ServerResponse, error: unknown): void {
+  if (isAppError(error, "payload_too_large")) {
+    writePlain(response, 413, "payload too large");
+    return;
+  }
+  if (isAppError(error, "invalid_payload")) {
+    writePlain(response, 400, "invalid payload");
+    return;
+  }
+  throw error;
+}
+
+function isAppError(error: unknown, code: string): error is AppError {
+  return error instanceof AppError && error.code === code;
 }
 
 function isHealthPath(method: string | undefined, url: string | undefined): boolean {

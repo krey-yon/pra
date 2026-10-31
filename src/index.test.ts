@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { type Pool } from "pg";
 import { expect, test } from "vitest";
@@ -54,8 +55,46 @@ test("other requests return not found", async () => {
   expect(postReady.body()).toBe("not found");
 });
 
+test("POST /webhooks returns unauthorized when the signature does not match", async () => {
+  const response = captureResponse();
+  const request = webhookRequest(Buffer.from("no"), { "x-hub-signature-256": "sha256=ab" });
+  await handleHttpRequest(request, response.object(), fakePool(), rejectConnect, "s");
+  expect(response.statusCode()).toBe(401);
+  expect(response.contentType()).toBe("text/plain");
+  expect(response.body()).toBe("unauthorized");
+});
+
+test("POST /webhooks returns accepted when the signature matches", async () => {
+  const response = captureResponse();
+  const body = Buffer.from("no");
+  const secret = "s";
+  const request = webhookRequest(body, {
+    "x-hub-signature-256": signedHeader(body, secret),
+    "x-github-event": "ping",
+  });
+  await handleHttpRequest(request, response.object(), fakePool(), rejectConnect, secret);
+  expect(response.statusCode()).toBe(202);
+  expect(response.contentType()).toBe("text/plain");
+  expect(response.body()).toBe("accepted");
+});
+
 function incoming(method: string, url: string): IncomingMessage {
   return { method, url } as IncomingMessage;
+}
+
+function webhookRequest(body: Buffer, headers: Record<string, string>): IncomingMessage {
+  return {
+    method: "POST",
+    url: "/webhooks",
+    headers,
+    async *[Symbol.asyncIterator](): AsyncGenerator<Uint8Array> {
+      yield body;
+    },
+  } as IncomingMessage;
+}
+
+function signedHeader(body: Buffer, secret: string): string {
+  return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }
 
 function fakePool(): Pool {
