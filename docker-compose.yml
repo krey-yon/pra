@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: pra-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_USER: pra
+      POSTGRES_PASSWORD: pra
+      POSTGRES_DB: pra
+    volumes:
+      - pra-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pra -d pra"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pra-postgres:
