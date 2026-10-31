@@ -6,6 +6,7 @@ import {
   failWork,
   markWorkRunning,
   releaseInfrastructureFailure,
+  retainWork,
   retryWork,
   sweepVanishedWork,
   type TrackedWork,
@@ -193,6 +194,29 @@ test("a running item with heartbeat 0, a claimed item with heartbeat 900, and a 
   expect(claimed.state).toBe("claimed");
   expect(claimed.claimedBy).toBe("worker-b");
   expect(completed.state).toBe("completed");
+});
+
+test("completed heartbeat 1 is dropped at cutoff 10, queued heartbeat 1 is kept, and failed heartbeat 20 is kept", () => {
+  const completed = queuedWork("repo#1");
+  completed.state = "completed";
+  completed.heartbeatMs = 1;
+  const queued = queuedWork("repo#2");
+  queued.heartbeatMs = 1;
+  const failed = queuedWork("repo#3");
+  failed.state = "failed";
+  failed.heartbeatMs = 20;
+  const items = [completed, queued, failed];
+  const retained = retainWork(items, 10);
+  expect(retained).toEqual([queued, failed]);
+  expect(retained[0]).toBe(queued);
+  expect(retained[1]).toBe(failed);
+  expect(items).toEqual([completed, queued, failed]);
+  expect(completed.heartbeatMs).toBe(1);
+  expect(completed.state).toBe("completed");
+  expect(queued.heartbeatMs).toBe(1);
+  expect(queued.state).toBe("queued");
+  expect(failed.heartbeatMs).toBe(20);
+  expect(failed.state).toBe("failed");
 });
 
 function errorFromFail(item: TrackedWork): unknown {

@@ -93,3 +93,15 @@ export function sweepVanishedWork(items: TrackedWork[], nowMs: number, staleMs: 
   }
   return swept;
 }
+
+export function retainWork(items: readonly TrackedWork[], cutoffMs: number): TrackedWork[] {
+  const retained: TrackedWork[] = [];
+  for (const item of items) {
+    const terminal = item.state === "completed" || item.state === "failed";
+    if (terminal && item.heartbeatMs < cutoffMs) {
+      continue;
+    }
+    retained.push(item);
+  }
+  return retained;
+}
