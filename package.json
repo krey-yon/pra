@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings",
     "fmt": "oxfmt",
-    "dev:local": "node dev/boot-local.ts"
+    "dev:local": "node dev/boot-local.ts",
+    "print:webhook": "node dev/print-public-webhook-url.ts"
   },
   "repository": {
     "type": "git",
