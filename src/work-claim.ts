@@ -11,6 +11,7 @@ export type TrackedWork = WorkItem & {
   failure: GithubMutationFailure | null;
   attempt: number;
   maxAttempts: number;
+  heartbeatMs: number;
 };
 
 export function claimQueuedWork(items: TrackedWork[], workerId: string): TrackedWork | null {
@@ -72,4 +73,23 @@ export function releaseInfrastructureFailure(item: TrackedWork): void {
   item.state = "queued";
   item.claimedBy = null;
   item.failure = null;
+}
+
+export function sweepVanishedWork(items: TrackedWork[], nowMs: number, staleMs: number): number {
+  if (!Number.isInteger(staleMs) || staleMs < 1) {
+    throw new AppError("invalid_stale_window", "invalid stale window");
+  }
+  let swept = 0;
+  for (const item of items) {
+    if (item.state !== "claimed" && item.state !== "running") {
+      continue;
+    }
+    if (nowMs - item.heartbeatMs < staleMs) {
+      continue;
+    }
+    item.state = "queued";
+    item.claimedBy = null;
+    swept = swept + 1;
+  }
+  return swept;
 }

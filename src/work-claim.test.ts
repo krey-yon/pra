@@ -7,6 +7,7 @@ import {
   markWorkRunning,
   releaseInfrastructureFailure,
   retryWork,
+  sweepVanishedWork,
   type TrackedWork,
 } from "./work-claim.ts";
 import { createWorkItem } from "./work-item.ts";
@@ -171,6 +172,29 @@ test("a failed item with failure unavailable and attempt 2 becomes queued with a
   expect(notFound.failure).toBe("not_found");
 });
 
+test("a running item with heartbeat 0, a claimed item with heartbeat 900, and a completed item with heartbeat 0 sweeps the running item to queued", () => {
+  const running = queuedWork("repo#1");
+  running.state = "running";
+  running.claimedBy = "worker-a";
+  running.heartbeatMs = 0;
+  const claimed = queuedWork("repo#2");
+  claimed.state = "claimed";
+  claimed.claimedBy = "worker-b";
+  claimed.heartbeatMs = 900;
+  const completed = queuedWork("repo#3");
+  completed.state = "completed";
+  completed.heartbeatMs = 0;
+  const items = [running, claimed, completed];
+  expect(sweepVanishedWork(items, 1000, 1000)).toBe(1);
+  expect(running.state).toBe("queued");
+  expect(running.claimedBy).toBeNull();
+  expect(running.attempt).toBe(0);
+  expect(running.failure).toBeNull();
+  expect(claimed.state).toBe("claimed");
+  expect(claimed.claimedBy).toBe("worker-b");
+  expect(completed.state).toBe("completed");
+});
+
 function errorFromFail(item: TrackedWork): unknown {
   try {
     failWork(item, { status: 404 });
@@ -228,5 +252,6 @@ function queuedWork(dedupeKey: string): TrackedWork {
     failure: null,
     attempt: 0,
     maxAttempts: 3,
+    heartbeatMs: 0,
   };
 }
