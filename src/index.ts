@@ -2,32 +2,45 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { pathToFileURL } from "node:url";
 import { type Pool } from "pg";
 import { loadConfig, type Config } from "./config.ts";
-import { openDatabasePool } from "./database.ts";
+import { connectDatabase, openDatabasePool } from "./database.ts";
 import { startWorkerProcess } from "./worker.ts";
 
-export function createHttpServer(): Server {
+type DatabaseConnect = (pool: Pool) => Promise<void>;
+type DatabaseProbe = () => Promise<void>;
+
+export function createHttpServer(pool: Pool, connect: DatabaseConnect): Server {
   return createServer((request, response) => {
-    handleHttpRequest(request, response);
+    void handleHttpRequest(request, response, pool, connect);
   });
 }
 
-export function handleHttpRequest(request: IncomingMessage, response: ServerResponse): void {
-  respondForPath(response, request.method, request.url);
+export async function handleHttpRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pool: Pool,
+  connect: DatabaseConnect,
+): Promise<void> {
+  await respondForPath(response, request.method, request.url, probeDatabase(pool, connect));
 }
 
-export function startHttpServer(port: number): Server {
-  const server = createHttpServer();
+export function startHttpServer(port: number, pool: Pool, connect: DatabaseConnect): Server {
+  const server = createHttpServer(pool, connect);
   listenOnPort(server, port);
   return server;
 }
 
-function respondForPath(
+async function respondForPath(
   response: ServerResponse,
   method: string | undefined,
   url: string | undefined,
-): void {
+  probe: DatabaseProbe,
+): Promise<void> {
   if (isHealthPath(method, url)) {
     respondWithOk(response);
+    return;
+  }
+  if (isReadyPath(method, url)) {
+    await respondWithReady(response, probe);
     return;
   }
   respondNotFound(response);
@@ -37,8 +50,41 @@ function isHealthPath(method: string | undefined, url: string | undefined): bool
   return method === "GET" && url === "/health";
 }
 
+function isReadyPath(method: string | undefined, url: string | undefined): boolean {
+  return method === "GET" && url === "/ready";
+}
+
+function probeDatabase(pool: Pool, connect: DatabaseConnect): DatabaseProbe {
+  return () => connect(pool);
+}
+
 function respondWithOk(response: ServerResponse): void {
   writePlain(response, 200, "ok");
+}
+
+async function respondWithReady(response: ServerResponse, probe: DatabaseProbe): Promise<void> {
+  if (await connectSucceeded(probe)) {
+    respondReady(response);
+    return;
+  }
+  respondUnavailable(response);
+}
+
+async function connectSucceeded(probe: DatabaseProbe): Promise<boolean> {
+  try {
+    await probe();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function respondReady(response: ServerResponse): void {
+  writePlain(response, 200, "ready");
+}
+
+function respondUnavailable(response: ServerResponse): void {
+  writePlain(response, 503, "unavailable");
 }
 
 function respondNotFound(response: ServerResponse): void {
@@ -82,7 +128,7 @@ function startKnownRole(config: Config): void {
 
 function startWebProcess(config: Config): void {
   const pool = openDatabasePool(config.databaseUrl);
-  startHttpServer(config.port);
+  startHttpServer(config.port, pool, connectDatabase);
   exitWebOn("SIGINT", pool);
   exitWebOn("SIGTERM", pool);
 }
