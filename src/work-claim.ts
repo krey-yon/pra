@@ -5,12 +5,15 @@ import {
 } from "./github-mutation-error.ts";
 import type { WorkItem } from "./work-item.ts";
 
+export const workAttemptBudget = 3;
+
+export const dropMaxAttemptsColumnSql = "alter table work_item drop column if exists max_attempts";
+
 export type TrackedWork = WorkItem & {
   state: "queued" | "claimed" | "running" | "completed" | "failed";
   claimedBy: string | null;
   failure: GithubMutationFailure | null;
   attempt: number;
-  maxAttempts: number;
   heartbeatMs: number;
 };
 
@@ -53,7 +56,7 @@ export function retryWork(item: TrackedWork): void {
   if (item.state !== "failed") {
     throw new AppError("invalid_work_state", "invalid work state");
   }
-  if (item.attempt + 1 >= item.maxAttempts) {
+  if (item.attempt + 1 >= workAttemptBudget) {
     throw new AppError("work_budget", "work budget");
   }
   item.state = "queued";
