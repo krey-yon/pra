@@ -1,4 +1,4 @@
-import { createServer, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { type Pool } from "pg";
 import { loadConfig, type Config } from "./config.ts";
@@ -6,9 +6,13 @@ import { openDatabasePool } from "./database.ts";
 import { startWorkerProcess } from "./worker.ts";
 
 export function createHttpServer(): Server {
-  return createServer((_request, response) => {
-    respondWithOk(response);
+  return createServer((request, response) => {
+    handleHttpRequest(request, response);
   });
+}
+
+export function handleHttpRequest(request: IncomingMessage, response: ServerResponse): void {
+  respondForPath(response, request.method, request.url);
 }
 
 export function startHttpServer(port: number): Server {
@@ -17,9 +21,33 @@ export function startHttpServer(port: number): Server {
   return server;
 }
 
+function respondForPath(
+  response: ServerResponse,
+  method: string | undefined,
+  url: string | undefined,
+): void {
+  if (isHealthPath(method, url)) {
+    respondWithOk(response);
+    return;
+  }
+  respondNotFound(response);
+}
+
+function isHealthPath(method: string | undefined, url: string | undefined): boolean {
+  return method === "GET" && url === "/health";
+}
+
 function respondWithOk(response: ServerResponse): void {
-  response.writeHead(200, { "content-type": "text/plain" });
-  response.end("ok");
+  writePlain(response, 200, "ok");
+}
+
+function respondNotFound(response: ServerResponse): void {
+  writePlain(response, 404, "not found");
+}
+
+function writePlain(response: ServerResponse, statusCode: number, body: string): void {
+  response.writeHead(statusCode, { "content-type": "text/plain" });
+  response.end(body);
 }
 
 function listenOnPort(server: Server, port: number): void {
