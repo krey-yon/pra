@@ -33,5 +33,9 @@
       "version": ">=11.19.1 <12",
       "onFail": "error"
     }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2"
   }
 }
