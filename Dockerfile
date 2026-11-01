@@ -17,4 +17,4 @@ USER pra
 
 EXPOSE 7224
 
-CMD ["node", "src/index.ts"]
+CMD ["node", "src/app/index.ts"]

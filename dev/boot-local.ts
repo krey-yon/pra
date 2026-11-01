@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { fillMissingLocalAppKey } from "../src/local-app-key.ts";
+import { fillMissingLocalAppKey } from "../src/config/local-app-key.ts";
 
 fillMissingLocalAppKey(process.env);
 const child = spawnLocalServer();
@@ -7,7 +7,7 @@ forwardStopSignals(child);
 exitWithChildCode(child);
 
 function spawnLocalServer(): ChildProcess {
-  return spawn(process.execPath, ["src/index.ts"], {
+  return spawn(process.execPath, ["src/app/index.ts"], {
     stdio: "inherit",
     env: process.env,
   });
