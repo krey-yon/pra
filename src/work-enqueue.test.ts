@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { AppError } from "./app-error.ts";
 import { insertWorkAndEnqueue, type WorkUnit } from "./work-enqueue.ts";
 import { createWorkItem } from "./work-item.ts";
 import type { WorkItem } from "./work-item.ts";
@@ -34,6 +35,27 @@ test("insert reject does not call enqueue or rollback", async () => {
   await expect(insertWorkAndEnqueue(unit, item)).rejects.toBe(failure);
   expect(calls.enqueue).toBe(0);
   expect(calls.rollback).toBe(0);
+});
+
+test("non-string payload rejects invalid work item and does not call insert enqueue or rollback", async () => {
+  const item = createWorkItem({
+    kind: "review",
+    dedupeKey: "repo#1",
+    payload: { headSha: "abc" },
+  });
+  const forged = { ...item, payload: { n: 1 } } as unknown as WorkItem;
+  const calls = trackCalls();
+  await expect(insertWorkAndEnqueue(unitFrom(calls, forged), forged)).rejects.toMatchObject({
+    name: "AppError",
+    code: "invalid_work_item",
+    message: "invalid work item",
+  });
+  expect(calls.insert).toBe(0);
+  expect(calls.enqueue).toBe(0);
+  expect(calls.rollback).toBe(0);
+  await expect(insertWorkAndEnqueue(unitFrom(calls, forged), forged)).rejects.toBeInstanceOf(
+    AppError,
+  );
 });
 
 type Calls = {
