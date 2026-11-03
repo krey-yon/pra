@@ -150,3 +150,7 @@ vite.config.ts.timestamp-*
 
 # Turbo Repo
 .turbo
+
+# verification artifacts
+.verification/
+*.verification.json
