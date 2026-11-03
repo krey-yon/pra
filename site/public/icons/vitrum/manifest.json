@@ -1,0 +1,31 @@
+{
+  "studio": "https://vitrum-3d.vercel.app/studio",
+  "sourceShapes": "lucide-react 1.66.0 (ISC license)",
+  "finish": "Copper metal",
+  "view": "Front",
+  "export": "Transparent PNG from Vitrum renderer, trimmed and resized to lossless 144px WebP",
+  "icons": [
+    "Check",
+    "Copy",
+    "ChevronRight",
+    "Plus",
+    "Gauge",
+    "GitPullRequest",
+    "MessageSquare",
+    "ScanSearch",
+    "Server",
+    "ArrowUpRight",
+    "Menu",
+    "X",
+    "ArrowDown",
+    "FileCode2",
+    "GitBranch",
+    "ScanLine",
+    "ShieldCheck",
+    "Sparkles",
+    "KeyRound",
+    "Terminal",
+    "Shield",
+    "Wallet"
+  ]
+}

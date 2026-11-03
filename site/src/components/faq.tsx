@@ -1,0 +1,48 @@
+import { Plus } from "@/components/vitrum-icons";
+import { ButtonLink } from "@/components/button";
+import { Section, SectionTitle } from "@/components/section";
+import { FAQ_ITEMS } from "@/lib/content";
+
+export function Faq() {
+  return (
+    <Section id="faq" labelledBy="faq-heading">
+      <div className="grid gap-10 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] lg:gap-16">
+        <div className="lg:sticky lg:top-28 lg:self-start">
+          <SectionTitle id="faq-heading" eyebrow="FAQ">
+            Questions teams ask before they deploy
+          </SectionTitle>
+          <p className="mt-4 max-w-[40ch] text-base leading-relaxed text-text-secondary sm:text-lead">
+            If your question is missing, email us and we will add the answer here.
+          </p>
+          <div className="mt-8">
+            <ButtonLink href="mailto:hello@strivon.dev">Email hello@strivon.dev</ButtonLink>
+          </div>
+        </div>
+
+        <div className="card px-5 sm:px-6">
+          {FAQ_ITEMS.map((item, index) => (
+            <details
+              key={item.question}
+              name="faq"
+              open={index === 0}
+              className="disclosure group border-b border-line last:border-b-0"
+            >
+              <summary className="group/summary flex items-center justify-between gap-6 py-5 text-ui font-medium text-text">
+                <h3 className="font-medium">{item.question}</h3>
+                <span
+                  aria-hidden="true"
+                  className="grid size-8 shrink-0 place-items-center rounded-full text-text-tertiary transition-colors duration-150 group-open:bg-surface-raised group-open:text-text group-hover/summary:text-text"
+                >
+                  <Plus className="disclosure-icon size-4" />
+                </span>
+              </summary>
+              <p className="max-w-[52ch] pb-5 text-ui leading-relaxed text-text-secondary">
+                {item.answer}
+              </p>
+            </details>
+          ))}
+        </div>
+      </div>
+    </Section>
+  );
+}

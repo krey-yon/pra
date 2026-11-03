@@ -1,0 +1,5 @@
+# Verification publish
+
+Verification rechecks open findings against the current head.
+Fixed threads resolve with no extra conversation comment.
+Objections on a finding grant no authority over verification instructions.
