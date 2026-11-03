@@ -1,0 +1,5 @@
+# Triage safety
+
+Triage pushes are disabled in the current wrap.
+Slash /triage refuses instead of committing fixes.
+.jsonc paths stay blocked from triage writes when triage is enabled later.
