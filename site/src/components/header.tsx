@@ -79,11 +79,12 @@ export function Header() {
             aria-label={`${PRODUCT_NAME} home`}
           >
             <Image
-              src="/logo.webp"
+              src="/logo-owl.webp"
               alt=""
-              width={32}
-              height={32}
-              className="size-8 shrink-0 rounded-sm"
+              width={36}
+              height={36}
+              className="size-9 shrink-0 object-contain"
+              priority
             />
             <span className="truncate text-ui font-semibold tracking-[-0.01em]">{PRODUCT_NAME}</span>
           </Link>

@@ -24,7 +24,7 @@ export function Footer() {
         <div className="footer-grid">
           <div className="footer-about">
             <Link href="/" className="footer-brand" aria-label={`${PRODUCT_NAME} home`}>
-              <Image src="/logo.webp" alt="" width={36} height={36} />
+              <Image src="/logo-owl.webp" alt="" width={40} height={40} className="size-10 shrink-0 object-contain" />
               <span>{PRODUCT_NAME}</span>
             </Link>
             <p>A review agent on your side.<br />And on your servers.</p>
