@@ -18,12 +18,20 @@ export const metadata: Metadata = {
   description:
     "Strivon reviews GitHub pull requests on servers you run. No per-seat fee, bring your own model keys.",
   applicationName: "Strivon",
+  manifest: "/site.webmanifest",
   openGraph: {
     title: "Strivon",
     description: "Self-hosted AI PR reviews for GitHub.",
     url: "https://strivon.dev",
     siteName: "Strivon",
     type: "website",
+    images: [{ url: "/icon.png", width: 512, height: 512, alt: "Strivon owl logo" }],
+  },
+  twitter: {
+    card: "summary",
+    title: "Strivon",
+    description: "Self-hosted AI PR reviews for GitHub.",
+    images: ["/icon.png"],
   },
   alternates: {
     canonical: "https://strivon.dev",

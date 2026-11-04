@@ -79,7 +79,7 @@ export function Header() {
             aria-label={`${PRODUCT_NAME} home`}
           >
             <Image
-              src="/logo.svg"
+              src="/logo.webp"
               alt=""
               width={32}
               height={32}
