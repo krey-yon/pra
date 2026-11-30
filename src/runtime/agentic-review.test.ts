@@ -13,6 +13,7 @@ import { createGeneration } from "./generation.ts";
 import { parseAndAnchorReview } from "./line-anchor.ts";
 import { fingerprintFinding, parseLearningIntent } from "./memory.ts";
 import { reviewBudget } from "./model-budget.ts";
+import { formatContextPrompt } from "./prompts.ts";
 import { matchGlob, parseRepoPolicyYaml } from "./repo-policy.ts";
 import { filterFindings, reflectOnFindings } from "./verifier.ts";
 
@@ -480,5 +481,149 @@ test("createGeneration runs ReAct + reflection cleanly when repoTools are suppli
   expect(out.body).toBe("Verified agentic review");
   expect(out.findings).toEqual([
     { path: "src/a.ts", line: 1, body: "Missing validation", severity: "high" },
+  ]);
+});
+
+test("risk profiler activates domain passes matching changed paths and APIs", async () => {
+  const { buildRiskProfile } = await import("./risk-profile.ts");
+  const risk = buildRiskProfile([
+    {
+      path: "src/auth/session.ts",
+      patch: "@@ -1 +1 @@\n+export async function verifySession(token: string) { await Promise.all([]); }",
+      changedLines: [1],
+    },
+    {
+      path: "src/api/routes.ts",
+      patch: "@@ -1 +1 @@\n+export interface UserPayload { id: string }",
+      changedLines: [1],
+    },
+  ]);
+
+  expect(risk.categories).toContain("security_auth");
+  expect(risk.categories).toContain("concurrency_state");
+  expect(risk.categories).toContain("api_contract");
+  expect(risk.categories).toContain("test_gaps");
+  expect(risk.guidance.some((g) => g.includes("SECURITY PASS"))).toBe(true);
+});
+
+test("symbol impact pre-pass resolves callers and test files into <change_impact_summary>", async () => {
+  const { buildSymbolImpactSummary, extractChangedSymbols } = await import("./symbol-impact.ts");
+  const files = [
+    {
+      path: "src/billing/charge.ts",
+      patch: "@@ -10,2 +10,3 @@\n+export async function chargeCustomer(id: string) {\n+  return id;\n+}",
+      changedLines: [10, 11, 12],
+    },
+  ];
+  expect(extractChangedSymbols(files).map((s) => s.name)).toContain("chargeCustomer");
+
+  const summary = await buildSymbolImpactSummary({
+    files,
+    signal: AbortSignal.timeout(1000),
+    repoTools: {
+      readFile: async () => null,
+      listDirectory: async () => [],
+      searchCode: async (q) =>
+        q === "chargeCustomer"
+          ? [
+              { path: "src/billing/charge.ts", fragment: "def" },
+              { path: "src/api/checkout.ts", fragment: "await chargeCustomer(id)" },
+              { path: "src/billing/charge.test.ts", fragment: "expect(chargeCustomer" },
+            ]
+          : [],
+    },
+  });
+
+  expect(summary).toContain("chargeCustomer");
+  expect(summary).toContain("src/api/checkout.ts");
+  expect(summary).toContain("src/billing/charge.test.ts");
+
+  const prompt = formatContextPrompt({
+    run: baseRun,
+    snapshot: {
+      headSha: "h1",
+      baseSha: "b1",
+      title: "Billing",
+      body: "",
+      state: "open",
+      isFork: false,
+      draft: false,
+      files,
+      partial: false,
+      trustedInstructions: "",
+      impactSummary: summary,
+    },
+    files,
+    budgetBytes: 20_000,
+  });
+  expect(prompt.text).toContain("<change_impact_summary>");
+  expect(prompt.text).toContain("src/api/checkout.ts");
+});
+
+test("evidence verification drops refuted and unverified findings lacking trigger condition", async () => {
+  const res = await reflectOnFindings({
+    findings: [
+      { path: "src/a.ts", line: 1, body: "Confirmed bug", severity: "medium" },
+      { path: "src/a.ts", line: 2, body: "Speculative guess", severity: "low" },
+      { path: "src/a.ts", line: 3, body: "False claim", severity: "high" },
+    ],
+    snapshot: {
+      headSha: "h1",
+      baseSha: "b1",
+      title: "Test",
+      body: "",
+      state: "open",
+      isFork: false,
+      draft: false,
+      files: [{ path: "src/a.ts", patch: "@@ -1 +1 @@\n+x", changedLines: [1] }],
+      partial: false,
+      trustedInstructions: "",
+    },
+    model: {
+      id: "fixture-model",
+      name: "fixture-model",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    signal: AbortSignal.timeout(1000),
+    complete: async () => msg([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            {
+              index: 0,
+              keep: true,
+              evidence_status: "confirmed",
+              trigger_condition: "Empty payload throws TypeError",
+              severity: "high",
+            },
+            {
+              index: 1,
+              keep: true,
+              evidence_status: "unverified",
+              trigger_condition: "",
+            },
+            {
+              index: 2,
+              keep: true,
+              evidence_status: "refuted",
+              trigger_condition: "Guarded above",
+            },
+          ],
+        }),
+      },
+    ]),
+  });
+
+  expect(res.droppedCount).toBe(2);
+  expect(res.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Confirmed bug", severity: "high" },
   ]);
 });

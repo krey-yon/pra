@@ -33,6 +33,8 @@ import {
 } from "./prompts.ts";
 import { factories } from "./provider-catalog.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
+import { buildRiskProfile } from "./risk-profile.ts";
+import { buildSymbolImpactSummary } from "./symbol-impact.ts";
 import { filterFindings, reflectOnFindings } from "./verifier.ts";
 
 export type Completion = (
@@ -234,10 +236,21 @@ async function generateReview(options: {
     signal,
   } = options;
 
+  const riskProfile = buildRiskProfile(snapshot.files);
+  if (hasTools && !snapshot.impactSummary && snapshot.files.length > 0 && !signal.aborted) {
+    const impact = await buildSymbolImpactSummary({
+      files: snapshot.files,
+      repoTools: snapshot.repoTools,
+      signal,
+    });
+    if (impact) snapshot.impactSummary = impact;
+  }
+
   const systemPrompt = buildReviewSystemPrompt({
     mode: run.reviewMode === "improve" ? "improve" : "review",
     enableSuggestions: policy.enableSuggestions,
     hasTools,
+    riskGuidance: riskProfile.guidance,
   });
 
   // Divide-and-conquer file bundles for large PRs when tools/live runtime are enabled;

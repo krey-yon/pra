@@ -164,16 +164,27 @@ export async function reflectOnFindings(options: {
       return { findings, droppedCount: 0, usageDelta: null };
     }
 
-    const decisionByIndex = new Map<number, { keep: boolean; severity?: Finding["severity"] }>();
+    const decisionByIndex = new Map<
+      number,
+      { keep: boolean; severity?: Finding["severity"] }
+    >();
     for (const d of parsed.decisions) {
       if (!d || typeof d !== "object") continue;
       const item = d as Record<string, unknown>;
       if (typeof item.index === "number" && typeof item.keep === "boolean") {
+        const evidenceStatus =
+          typeof item.evidence_status === "string" ? item.evidence_status.toLowerCase() : undefined;
+        const trigger =
+          typeof item.trigger_condition === "string" ? item.trigger_condition.trim() : undefined;
+        const keep =
+          item.keep &&
+          evidenceStatus !== "refuted" &&
+          !(evidenceStatus === "unverified" && (!trigger || trigger.length < 4));
         const sev =
           item.severity === "low" || item.severity === "medium" || item.severity === "high"
             ? item.severity
             : undefined;
-        decisionByIndex.set(item.index, { keep: item.keep, severity: sev });
+        decisionByIndex.set(item.index, { keep, severity: sev });
       }
     }
 
