@@ -1,0 +1,482 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { expect, test, vi } from "vitest";
+import type { RepoToolGateway, Run, Snapshot } from "../execution/contracts.ts";
+import { compactMessages, runBoundedAgentLoop } from "./agent-loop.ts";
+import {
+  classifyIgnoredPath,
+  formatNumberedPatch,
+  groupFilesForReview,
+  parsePatchHunks,
+  prioritizeFiles,
+} from "./diff-context.ts";
+import { createGeneration } from "./generation.ts";
+import { parseAndAnchorReview } from "./line-anchor.ts";
+import { fingerprintFinding, parseLearningIntent } from "./memory.ts";
+import { reviewBudget } from "./model-budget.ts";
+import { matchGlob, parseRepoPolicyYaml } from "./repo-policy.ts";
+import { filterFindings, reflectOnFindings } from "./verifier.ts";
+
+function msg(
+  content: AssistantMessage["content"],
+  stopReason: AssistantMessage["stopReason"] = "stop",
+  tokens = { input: 50, output: 20 },
+): AssistantMessage {
+  return {
+    role: "assistant",
+    api: "openai-completions",
+    provider: "custom",
+    model: "fixture-model",
+    responseModel: "fixture-model",
+    content,
+    stopReason,
+    timestamp: Date.now(),
+    usage: {
+      input: tokens.input,
+      output: tokens.output,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: tokens.input + tokens.output,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  } as AssistantMessage;
+}
+
+const baseRun: Run = {
+  id: "run-1",
+  sourceHost: "github.com",
+  installationId: 1,
+  owner: "acme",
+  repository: "app",
+  prNumber: 7,
+  command: "review",
+  requestedHead: "head-sha",
+  headSha: "head-sha",
+  actor: null,
+  question: null,
+  dedupeKey: "auto:review:head-sha",
+  status: "running",
+  output: null,
+  attempts: 1,
+};
+
+test("reviewBudget scales with large context windows instead of capping at 100 KB", () => {
+  const small = reviewBudget(32_000, 4096);
+  const large = reviewBudget(200_000, 8192);
+  expect(small.inputBytes).toBeLessThan(100_000);
+  expect(large.inputBytes).toBeGreaterThan(300_000);
+  expect(large.inputBytes).toBeLessThanOrEqual(480_000);
+});
+
+test("repo policy parser and glob matcher handle .strivon.yml rules safely", () => {
+  const policy = parseRepoPolicyYaml(`
+# Repo review policy
+ignore:
+  - "**/generated/**"
+  - docs/*.md
+min_severity: medium
+max_findings: 8
+verify_findings: true
+enable_suggestions: false
+extra_instructions: |
+  Always enforce org_id tenant checks on queries.
+  Flag any unvalidated external URL fetches.
+`);
+  expect(policy.minSeverity).toBe("medium");
+  expect(policy.maxFindings).toBe(8);
+  expect(policy.verifyFindings).toBe(true);
+  expect(policy.enableSuggestions).toBe(false);
+  expect(policy.ignorePatterns).toEqual(["**/generated/**", "docs/*.md"]);
+  expect(policy.extraInstructions).toContain("org_id tenant checks");
+  expect(matchGlob("**/generated/**", "src/generated/client.ts")).toBe(true);
+  expect(matchGlob("docs/*.md", "docs/guide.md")).toBe(true);
+  expect(matchGlob("docs/*.md", "src/index.ts")).toBe(false);
+});
+
+test("diff context filters lockfiles/assets, numbers hunks, prioritizes, and groups large PRs", () => {
+  expect(classifyIgnoredPath("package-lock.json")).toBe("lockfile");
+  expect(classifyIgnoredPath("dist/bundle.min.js")).toBe("generated/build artifact");
+  expect(classifyIgnoredPath("assets/logo.png")).toBe("binary/media asset");
+  expect(classifyIgnoredPath("src/app.ts")).toBeNull();
+
+  const patch = "@@ -10,3 +10,4 @@ function check()\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;\n return a;";
+  const hunks = parsePatchHunks(patch);
+  expect(hunks.changedLines).toEqual([11, 12]);
+  expect(hunks.hunkRightLines).toEqual([10, 11, 12, 13]);
+  expect(hunks.deletedLines).toEqual([11]);
+
+  const numbered = formatNumberedPatch(patch);
+  expect(numbered).toContain("+  11 | const b = 3;");
+  expect(numbered).toContain("+  12 | const c = 4;");
+  expect(numbered).toContain("   13 | return a;");
+
+  const prioritized = prioritizeFiles([
+    { path: "README.md", patch: "a", changedLines: [1] },
+    { path: "src/auth/verify.ts", patch: "a", changedLines: [1] },
+    { path: "src/app.test.ts", patch: "a", changedLines: [1] },
+  ]);
+  expect(prioritized[0]?.path).toBe("src/auth/verify.ts");
+
+  const largeFiles = Array.from({ length: 14 }, (_, i) => ({
+    path: `src/mod${i % 3}/file${i}.ts`,
+    patch: "x".repeat(400),
+    changedLines: [1],
+  }));
+  const bundles = groupFilesForReview(largeFiles, 2_000, 6);
+  expect(bundles.length).toBeGreaterThanOrEqual(3);
+  expect(bundles.flat()).toHaveLength(14);
+});
+
+test("parseAndAnchorReview parses fenced JSON and allows hunk context lines while rejecting unanchored lines", () => {
+  const files = [
+    {
+      path: "src/auth.ts",
+      patch: "@@ -10,3 +10,4 @@\n context()\n+added()\n tail()",
+      changedLines: [11],
+      hunkRightLines: [10, 11, 12],
+    },
+  ];
+  const fenced = [
+    "Here is the review:",
+    "```json",
+    JSON.stringify({
+      summary: "Found issue<!-- strip-me -->",
+      findings: [
+        { path: "./src/auth.ts", line: 10, body: "Missing auth guard before call", severity: "high" },
+      ],
+    }),
+    "```",
+  ].join("\n");
+  const parsed = parseAndAnchorReview(fenced, files);
+  expect(parsed.body).toBe("Found issue");
+  expect(parsed.findings).toEqual([
+    { path: "src/auth.ts", line: 10, body: "Missing auth guard before call", severity: "high" },
+  ]);
+
+  expect(() =>
+    parseAndAnchorReview(
+      JSON.stringify({
+        summary: "Bad anchor",
+        findings: [{ path: "src/auth.ts", line: 99, body: "Wrong line", severity: "low" }],
+      }),
+      files,
+    ),
+  ).toThrow(/anchored/);
+});
+
+test("agent loop executes repo tools across multiple turns, compacts stale outputs, and wraps up on budget", async () => {
+  const repoTools: RepoToolGateway = {
+    readFile: vi.fn(async (path) => ({
+      path,
+      ref: "head" as const,
+      totalLines: 50,
+      content: "  1 | export function checkTenant(id: string) {\n  2 | " + "x".repeat(500),
+    })),
+    searchCode: vi.fn(async () => [{ path: "src/caller.ts", fragment: "checkTenant(input.id)" }]),
+    listDirectory: vi.fn(async () => [{ name: "auth.ts", path: "src/auth.ts", type: "file" as const }]),
+  };
+
+  let callCount = 0;
+  const complete = vi.fn(async () => {
+    callCount++;
+    if (callCount === 1) {
+      return msg(
+        [
+          { type: "toolCall", id: "tc-1", name: "read_file", arguments: { path: "src/auth.ts" } },
+          { type: "toolCall", id: "tc-2", name: "search_code", arguments: { query: "checkTenant" } },
+        ],
+        "toolUse",
+        { input: 100, output: 30 },
+      );
+    }
+    return msg(
+      [
+        {
+          type: "text",
+          text: JSON.stringify({
+            summary: "Verified with full context",
+            findings: [
+              {
+                path: "src/caller.ts",
+                line: 2,
+                body: "Missing tenant validation verified in caller.ts",
+                severity: "high",
+              },
+            ],
+          }),
+        },
+      ],
+      "stop",
+      { input: 180, output: 40 },
+    );
+  });
+
+  const result = await runBoundedAgentLoop({
+    model: {
+      id: "fixture-model",
+      name: "fixture-model",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 2048,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 4,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(callCount).toBe(2);
+  expect(repoTools.readFile).toHaveBeenCalledTimes(1);
+  expect(repoTools.searchCode).toHaveBeenCalledTimes(1);
+  expect(result.usage?.inputTokens).toBe(280);
+  expect(result.usage?.outputTokens).toBe(70);
+
+  // Verify message compaction trims older bulky tool outputs cleanly while preserving last 2 turns.
+  const longHistory = [
+    { role: "user" as const, content: "initial prompt", timestamp: 1 },
+    msg([{ type: "toolCall", id: "1", name: "read_file", arguments: {} }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "1",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: "line\n" + "a".repeat(1200) }],
+      isError: false,
+      timestamp: 2,
+    },
+    msg([{ type: "toolCall", id: "2", name: "read_file", arguments: {} }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "2",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: "middle read" }],
+      isError: false,
+      timestamp: 3,
+    },
+    msg([{ type: "toolCall", id: "3", name: "read_file", arguments: {} }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "3",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: "latest short read" }],
+      isError: false,
+      timestamp: 4,
+    },
+    msg([{ type: "text", text: "ok" }], "stop"),
+  ];
+  const compacted = compactMessages(longHistory, 200);
+  const oldTool = compacted[2] as Extract<(typeof compacted)[number], { role: "toolResult" }>;
+  expect((oldTool.content[0] as { text: string }).text).toContain("Compacted earlier read_file output");
+});
+
+test("filterFindings deduplicates prior memory/bot comments and reflectOnFindings drops false positives", async () => {
+  const repeatedFp = fingerprintFinding("src/db.ts", "SQL query concatenates userId on line 14");
+  const snapshot: Snapshot = {
+    headSha: "head",
+    baseSha: "base",
+    title: "Update DB",
+    body: "",
+    state: "open",
+    isFork: false,
+    draft: false,
+    files: [
+      { path: "src/db.ts", patch: "@@ -1 +1 @@\n+query()", changedLines: [1] },
+      { path: "src/auth.ts", patch: "@@ -1 +1 @@\n+verify()", changedLines: [1] },
+    ],
+    partial: false,
+    trustedInstructions: "",
+    memory: {
+      prFindings: [
+        {
+          fingerprint: repeatedFp,
+          path: "src/db.ts",
+          line: 14,
+          severity: "high",
+          body: "SQL query concatenates userId",
+          status: "open",
+          headSha: "old",
+        },
+      ],
+      repoRules: [],
+    },
+    priorReviewComments: [
+      {
+        id: 101,
+        author: "strivon[bot]",
+        isBot: true,
+        path: "src/auth.ts",
+        line: 1,
+        body: "**medium** — Token signature check skips expiry verification",
+      },
+    ],
+  };
+
+  const candidates = [
+    { path: "src/db.ts", line: 16, body: "SQL query concatenates userId on line 16", severity: "high" as const },
+    { path: "src/auth.ts", line: 1, body: "Token signature check skips expiry verification", severity: "medium" as const },
+    { path: "src/auth.ts", line: 5, body: "Unchecked redirect allows SSRF to internal metadata", severity: "high" as const },
+    { path: "src/auth.ts", line: 8, body: "Minor variable naming inconsistency", severity: "low" as const },
+  ];
+
+  const { findings, suppressedCount } = filterFindings(candidates, snapshot, {
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 10,
+    minSeverity: "medium",
+    verifyFindings: true,
+    enableSuggestions: true,
+  });
+
+  expect(suppressedCount).toBe(3);
+  expect(findings).toHaveLength(1);
+  expect(findings[0]?.path).toBe("src/auth.ts");
+
+  const reflected = await reflectOnFindings({
+    findings: [
+      ...findings,
+      { path: "src/db.ts", line: 1, body: "Speculative claim", severity: "medium" },
+    ],
+    snapshot,
+    model: {
+      id: "fixture-model",
+      name: "fixture-model",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    complete: async () =>
+      msg([
+        {
+          type: "text",
+          text: JSON.stringify({
+            decisions: [
+              { index: 0, keep: true, severity: "high", reason: "Verified SSRF" },
+              { index: 1, keep: false, reason: "False positive" },
+            ],
+          }),
+        },
+      ]),
+    signal: AbortSignal.timeout(1_000),
+  });
+  expect(reflected.droppedCount).toBe(1);
+  expect(reflected.findings).toHaveLength(1);
+  expect(reflected.findings[0]?.severity).toBe("high");
+});
+
+test("parseLearningIntent detects /remember, /forget, and dismissal feedback", () => {
+  expect(parseLearningIntent("/remember Never log raw session tokens")).toEqual({
+    kind: "remember",
+    ruleText: "Never log raw session tokens",
+  });
+  expect(parseLearningIntent("/forget session tokens")).toEqual({
+    kind: "forget",
+    patternText: "session tokens",
+  });
+  expect(parseLearningIntent("False positive — this endpoint is public by design")).toMatchObject({
+    kind: "dismiss",
+  });
+  expect(parseLearningIntent("Why does this function return null?")).toEqual({ kind: "none" });
+});
+
+test("createGeneration runs ReAct + reflection cleanly when repoTools are supplied", async () => {
+  const repoTools: RepoToolGateway = {
+    readFile: vi.fn(async () => ({
+      path: "src/a.ts",
+      ref: "head" as const,
+      totalLines: 10,
+      content: "   1 | after",
+    })),
+    searchCode: vi.fn(async () => []),
+    listDirectory: vi.fn(async () => []),
+  };
+  let turn = 0;
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return msg([
+        { type: "toolCall", id: "t1", name: "read_file", arguments: { path: "src/a.ts" } },
+      ], "toolUse");
+    }
+    if (turn === 2) {
+      return msg([
+        {
+          type: "text",
+          text: JSON.stringify({
+            summary: "Verified agentic review",
+            findings: [
+              { path: "src/a.ts", line: 1, body: "Missing validation", severity: "medium" },
+              { path: "src/a.ts", line: 2, body: "Nitpick style", severity: "low" },
+            ],
+          }),
+        },
+      ]);
+    }
+    return msg([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            { index: 0, keep: true, severity: "high", reason: "Verified in full file" },
+            { index: 1, keep: false, reason: "Style nit" },
+          ],
+        }),
+      },
+    ]);
+  });
+
+  const gateway = createGeneration(
+    {
+      provider: "custom",
+      modelId: "fixture-model",
+      apiKey: "key",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      contextWindow: 64_000,
+      maxTokens: 4096,
+    },
+    complete,
+  );
+  const out = await gateway.generate(
+    baseRun,
+    {
+      headSha: "head",
+      baseSha: "base",
+      title: "Fix auth",
+      body: "",
+      state: "open",
+      isFork: false,
+      draft: false,
+      files: [
+        {
+          path: "src/a.ts",
+          patch: "@@ -1,2 +1,2 @@\n-before\n+after\n tail",
+          changedLines: [1],
+          hunkRightLines: [1, 2],
+        },
+      ],
+      partial: false,
+      trustedInstructions: "",
+      repoTools,
+    },
+    AbortSignal.timeout(2_000),
+  );
+  expect(turn).toBe(3);
+  expect(out.body).toBe("Verified agentic review");
+  expect(out.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Missing validation", severity: "high" },
+  ]);
+});
