@@ -1,0 +1,461 @@
+import type { Pool, PoolClient } from "pg";
+import { AppError } from "../errors/app-error.ts";
+import { inTransaction } from "../db/transaction.ts";
+import type {
+  GeneratedOutput,
+  OutboxClaim,
+  Publication,
+  Run,
+  RunInput,
+  RunLease,
+  RunStatus,
+} from "./contracts.ts";
+
+type RunRow = {
+  id: string;
+  input: RunInput;
+  status: RunStatus;
+  head_sha: string | null;
+  output: GeneratedOutput | null;
+  attempts: number;
+  owner_token: string;
+  fence: string;
+};
+type PublicationRow = {
+  id: string;
+  run_id: string;
+  marker: string;
+  status: Publication["status"];
+  external_id: string | null;
+};
+const terminal = "'completed','held','superseded','failed'";
+
+/** Application state is durable; no SQL transaction spans an external call. */
+export class ExecutionStore {
+  private readonly pool: Pool;
+  constructor(pool: Pool) {
+    this.pool = pool;
+  }
+
+  async claimOutbox(limit = 20): Promise<OutboxClaim[]> {
+    boundedLimit(limit);
+    return inTransaction(this.pool, async (client) => {
+      await client.query(`UPDATE strivon.outbox_message SET failed_at=clock_timestamp(),last_error_code='dispatch_exhausted'
+        WHERE consumer_accepted_at IS NULL AND failed_at IS NULL AND attempts>=8
+        AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
+        AND (dispatched_at IS NULL OR dispatched_at<clock_timestamp()-interval '30 seconds')`);
+      const result = await client.query<{
+        id: string;
+        lease_token: string;
+        attempts: number;
+        queue_job_id: string | null;
+      }>(
+        `WITH eligible AS (
+        SELECT id FROM strivon.outbox_message WHERE consumer_accepted_at IS NULL AND failed_at IS NULL AND attempts<8
+        AND available_at<=clock_timestamp() AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
+        AND (dispatched_at IS NULL OR dispatched_at<clock_timestamp()-interval '30 seconds')
+        ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT $1)
+        UPDATE strivon.outbox_message m SET lease_token=gen_random_uuid(),lease_expires_at=clock_timestamp()+interval '30 seconds',attempts=attempts+1
+        FROM eligible e WHERE m.id=e.id RETURNING m.id,m.lease_token,m.attempts,m.queue_job_id`,
+        [limit],
+      );
+      return result.rows.map((row) => ({
+        id: row.id,
+        token: row.lease_token,
+        attempts: row.attempts,
+        queueJobId: row.queue_job_id,
+      }));
+    });
+  }
+
+  async dispatched(claim: OutboxClaim, jobId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE strivon.outbox_message SET queue_job_id=$3,dispatched_at=clock_timestamp(),
+      lease_token=NULL,lease_expires_at=NULL,last_error_code=NULL WHERE id=$1 AND lease_token=$2
+      AND lease_expires_at>clock_timestamp()`,
+      [claim.id, claim.token, jobId],
+    );
+    return result.rowCount === 1;
+  }
+
+  async releaseOutbox(claim: OutboxClaim, code: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE strivon.outbox_message SET lease_token=NULL,lease_expires_at=NULL,
+      available_at=clock_timestamp()+make_interval(secs=>LEAST(60,power(2,attempts)::integer)),last_error_code=$3
+      WHERE id=$1 AND lease_token=$2 AND lease_expires_at>clock_timestamp()`,
+      [claim.id, claim.token, safeCode(code)],
+    );
+  }
+
+  async loadEnvelope(outboxId: string): Promise<{ sourceHost: string; dispatch: unknown }> {
+    const result = await this.pool.query<{
+      source_host: string;
+      schema_version: number;
+      payload: { schemaVersion?: unknown; dispatch?: unknown };
+    }>(
+      `SELECT d.source_host,o.schema_version,o.payload FROM strivon.outbox_message o
+       JOIN strivon.webhook_delivery d ON d.id=o.delivery_id WHERE o.id=$1`,
+      [outboxId],
+    );
+    const row = result.rows[0];
+    if (
+      !row ||
+      row.schema_version !== 1 ||
+      row.payload.schemaVersion !== 1 ||
+      !row.payload.dispatch
+    ) {
+      throw new AppError("invalid_work_envelope", "invalid persisted work envelope");
+    }
+    return { sourceHost: row.source_host, dispatch: row.payload.dispatch };
+  }
+
+  async accept(outboxId: string, inputs: RunInput[]): Promise<string[]> {
+    for (const input of inputs) validateInput(input);
+    return inTransaction(this.pool, async (client) => {
+      const outbox = await client.query<{ consumer_accepted_at: Date | null }>(
+        "SELECT consumer_accepted_at FROM strivon.outbox_message WHERE id=$1 FOR UPDATE",
+        [outboxId],
+      );
+      if (!outbox.rows[0]) throw new AppError("work_not_found", "persisted work not found");
+      if (outbox.rows[0].consumer_accepted_at === null) {
+        for (const input of inputs) {
+          const inserted = await client.query<{ id: string }>(
+            `INSERT INTO strivon.review_run
+            (source_host,installation_id,owner,repository,pr_number,command,dedupe_key,input)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) ON CONFLICT ON CONSTRAINT run_identity DO NOTHING RETURNING id`,
+            [...identity(input), input.command, input.dedupeKey, JSON.stringify(input)],
+          );
+          let runId = inserted.rows[0]?.id;
+          if (!runId) {
+            const existing = await client.query<{ id: string }>(
+              `SELECT id FROM strivon.review_run
+              WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5 AND command=$6 AND dedupe_key=$7`,
+              [...identity(input), input.command, input.dedupeKey],
+            );
+            runId = existing.rows[0]?.id;
+          }
+          if (!runId) throw new AppError("run_not_found", "logical run unavailable");
+          await client.query(
+            "INSERT INTO strivon.outbox_run(outbox_id,run_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+            [outboxId, runId],
+          );
+          if (inserted.rows.length) await event(client, runId, "queued");
+        }
+        await client.query(
+          `UPDATE strivon.outbox_message SET consumer_accepted_at=clock_timestamp(),
+          failed_at=NULL,last_error_code=NULL,lease_token=NULL,lease_expires_at=NULL WHERE id=$1`,
+          [outboxId],
+        );
+      }
+      const linked = await client.query<{ run_id: string }>(
+        "SELECT run_id FROM strivon.outbox_run WHERE outbox_id=$1 ORDER BY run_id",
+        [outboxId],
+      );
+      return linked.rows.map((row) => row.run_id);
+    });
+  }
+
+  async claimRun(runId: string): Promise<RunLease | null> {
+    return inTransaction(this.pool, async (client) => {
+      const exhausted = await client.query<{ id: string }>(
+        `UPDATE strivon.review_run SET status='failed',terminal_at=clock_timestamp(),
+        owner_token=NULL,lease_expires_at=NULL,last_error_code='attempts_exhausted' WHERE id=$1 AND status IN ('queued','running')
+        AND output IS NULL AND attempts>=3 AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp()) RETURNING id`,
+        [runId],
+      );
+      if (exhausted.rowCount) {
+        await event(client, runId, "failed", { code: "attempts_exhausted" });
+        return null;
+      }
+      const result = await client.query<RunRow>(
+        `UPDATE strivon.review_run SET owner_token=gen_random_uuid(),fence=fence+1,
+        lease_expires_at=clock_timestamp()+interval '60 seconds',first_started_at=COALESCE(first_started_at,clock_timestamp()),
+        attempts=attempts+CASE WHEN output IS NULL THEN 1 ELSE 0 END,
+        status=CASE WHEN output IS NULL THEN 'running' ELSE status END
+        WHERE id=$1 AND status NOT IN (${terminal}) AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp()) RETURNING *`,
+        [runId],
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      await event(client, runId, "claimed", { fence: Number(row.fence) });
+      return { run: mapRun(row), token: row.owner_token, fence: Number(row.fence) };
+    });
+  }
+
+  async renew(lease: RunLease): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE strivon.review_run SET lease_expires_at=clock_timestamp()+interval '60 seconds'
+      WHERE id=$1 AND owner_token=$2 AND fence=$3 AND lease_expires_at>clock_timestamp() AND status NOT IN (${terminal})`,
+      leaseArgs(lease),
+    );
+    return result.rowCount === 1;
+  }
+
+  async setHead(lease: RunLease, head: string): Promise<void> {
+    if (!head || head.length > 128) throw new AppError("invalid_head", "invalid review head");
+    await this.change(
+      lease,
+      "UPDATE strivon.review_run SET head_sha=$4",
+      [head],
+      "head_selected",
+      {},
+      "AND status='running'",
+    );
+    lease.run.headSha = head;
+  }
+
+  async saveOutput(lease: RunLease, output: GeneratedOutput): Promise<void> {
+    const value = JSON.stringify(output);
+    if (Buffer.byteLength(value) > 262_144)
+      throw new AppError("output_too_large", "generated output too large");
+    await this.change(
+      lease,
+      "UPDATE strivon.review_run SET output=$4::jsonb,status='prepared'",
+      [value],
+      "prepared",
+      {},
+      "AND status='running' AND output IS NULL AND head_sha IS NOT NULL",
+    );
+    lease.run.output = output;
+    lease.run.status = "prepared";
+  }
+
+  async finish(
+    lease: RunLease,
+    status: "held" | "superseded" | "failed",
+    code: string,
+  ): Promise<void> {
+    await this.change(
+      lease,
+      "UPDATE strivon.review_run SET status=$4,last_error_code=$5,terminal_at=clock_timestamp(),owner_token=NULL,lease_expires_at=NULL",
+      [status, safeCode(code)],
+      status,
+      { code: safeCode(code) },
+      "AND status NOT IN ('publishing','reconciling')",
+    );
+    lease.run.status = status;
+  }
+
+  async releaseRun(lease: RunLease, code: string): Promise<void> {
+    await this.change(
+      lease,
+      `UPDATE strivon.review_run SET status=CASE WHEN status IN ('publishing','reconciling') THEN 'reconciling'
+      WHEN output IS NOT NULL THEN 'prepared' ELSE 'queued' END,owner_token=NULL,lease_expires_at=NULL,last_error_code=$4`,
+      [safeCode(code)],
+      "released",
+      { code: safeCode(code) },
+    );
+  }
+
+  async preparePublication(lease: RunLease): Promise<Publication | null> {
+    return inTransaction(this.pool, async (client) => {
+      const row = await requireLease(client, lease);
+      const existing = await client.query<PublicationRow>(
+        "SELECT * FROM strivon.publication_intent WHERE run_id=$1",
+        [lease.run.id],
+      );
+      if (existing.rows[0]) return mapPublication(existing.rows[0]);
+      if (row.status !== "prepared" || row.output === null || row.head_sha === null) {
+        throw new AppError("run_not_prepared", "review output is not ready for publication");
+      }
+      const gate = await client.query(
+        `INSERT INTO strivon.publication_gate
+        (source_host,installation_id,owner,repository,pr_number,run_id) VALUES ($1,$2,$3,$4,$5,$6)
+        ON CONFLICT DO NOTHING RETURNING run_id`,
+        [...identity(row.input), row.id],
+      );
+      if (!gate.rowCount) return null;
+      const intent = await client.query<PublicationRow>(
+        `INSERT INTO strivon.publication_intent(run_id,marker,status)
+        VALUES ($1,$2,'inflight') RETURNING *`,
+        [row.id, `<!-- strivon:run:${row.id} -->`],
+      );
+      await client.query("UPDATE strivon.review_run SET status='publishing' WHERE id=$1", [row.id]);
+      await event(client, row.id, "publishing");
+      lease.run.status = "publishing";
+      return mapPublication(intent.rows[0]!);
+    });
+  }
+
+  async getPublication(runId: string): Promise<Publication | null> {
+    const result = await this.pool.query<PublicationRow>(
+      "SELECT * FROM strivon.publication_intent WHERE run_id=$1",
+      [runId],
+    );
+    return result.rows[0] ? mapPublication(result.rows[0]) : null;
+  }
+
+  async unknown(lease: RunLease): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      await requireLease(client, lease);
+      const result = await client.query(
+        `UPDATE strivon.publication_intent SET status='uncertain',uncertain_at=clock_timestamp()
+        WHERE run_id=$1 AND status IN ('inflight','uncertain')`,
+        [lease.run.id],
+      );
+      if (result.rowCount !== 1)
+        throw new AppError("publication_not_found", "publication intent unavailable");
+      await client.query(
+        `UPDATE strivon.review_run SET status='reconciling',owner_token=NULL,lease_expires_at=NULL WHERE id=$1`,
+        [lease.run.id],
+      );
+      await event(client, lease.run.id, "publication_uncertain");
+      lease.run.status = "reconciling";
+    });
+  }
+
+  /** Only for a proven local/preflight failure before any remote mutation was started. */
+  async rejectPublication(lease: RunLease, code: string): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      const run = await requireLease(client, lease);
+      const intent = await client.query<PublicationRow>(
+        "SELECT * FROM strivon.publication_intent WHERE run_id=$1 FOR UPDATE",
+        [lease.run.id],
+      );
+      if (run.status !== "publishing" || intent.rows[0]?.status !== "inflight") {
+        throw new AppError(
+          "publication_not_rejectable",
+          "publication outcome requires reconciliation",
+        );
+      }
+      await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]);
+      await client.query("DELETE FROM strivon.publication_intent WHERE run_id=$1", [lease.run.id]);
+      await client.query(
+        `UPDATE strivon.review_run SET status='prepared',owner_token=NULL,
+        lease_expires_at=NULL,last_error_code=$2 WHERE id=$1`,
+        [lease.run.id, safeCode(code)],
+      );
+      await event(client, lease.run.id, "publication_not_sent", { code: safeCode(code) });
+      lease.run.status = "prepared";
+    });
+  }
+
+  async acknowledge(lease: RunLease, externalId: string): Promise<void> {
+    if (!externalId || externalId.length > 256)
+      throw new AppError("invalid_acknowledgement", "invalid publication acknowledgement");
+    await inTransaction(this.pool, async (client) => {
+      await requireLease(client, lease);
+      const intent = await client.query(
+        `UPDATE strivon.publication_intent SET status='acknowledged',external_id=$2,
+        acknowledged_at=clock_timestamp() WHERE run_id=$1 AND status IN ('inflight','uncertain') RETURNING id`,
+        [lease.run.id, externalId],
+      );
+      if (intent.rowCount !== 1)
+        throw new AppError("publication_not_found", "publication intent unavailable");
+      await client.query(
+        `UPDATE strivon.review_run SET status='completed',terminal_at=clock_timestamp(),published_at=clock_timestamp(),
+        owner_token=NULL,lease_expires_at=NULL WHERE id=$1`,
+        [lease.run.id],
+      );
+      await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]);
+      await event(client, lease.run.id, "completed");
+      lease.run.status = "completed";
+    });
+  }
+
+  async pendingRunIds(limit = 20): Promise<string[]> {
+    boundedLimit(limit);
+    const result = await this.pool.query<{ id: string }>(
+      `WITH ready AS (
+      SELECT id FROM strivon.review_run WHERE status NOT IN (${terminal})
+      AND schedule_after<=clock_timestamp() AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
+      ORDER BY schedule_after,queued_at FOR UPDATE SKIP LOCKED LIMIT $1)
+      UPDATE strivon.review_run r SET schedule_after=clock_timestamp()+interval '30 seconds'
+      FROM ready WHERE r.id=ready.id RETURNING r.id`,
+      [limit],
+    );
+    return result.rows.map((row) => row.id);
+  }
+
+  private async change(
+    lease: RunLease,
+    update: string,
+    values: unknown[],
+    name: string,
+    payload: object,
+    extra = "",
+  ): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      const changed = await client.query(
+        `${update} WHERE id=$1 AND owner_token=$2 AND fence=$3
+        AND lease_expires_at>clock_timestamp() AND status NOT IN (${terminal}) ${extra}`,
+        [...leaseArgs(lease), ...values],
+      );
+      if (changed.rowCount !== 1) throw lostLease();
+      await event(client, lease.run.id, name, payload);
+    });
+  }
+}
+
+function identity(input: RunInput): [string, number, string, string, number] {
+  return [input.sourceHost, input.installationId, input.owner, input.repository, input.prNumber];
+}
+function leaseArgs(lease: RunLease): [string, string, number] {
+  return [lease.run.id, lease.token, lease.fence];
+}
+function mapRun(row: RunRow): Run {
+  return {
+    ...row.input,
+    id: row.id,
+    status: row.status,
+    headSha: row.head_sha,
+    output: row.output,
+    attempts: row.attempts,
+  };
+}
+function mapPublication(row: PublicationRow): Publication {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    marker: row.marker,
+    status: row.status,
+    externalId: row.external_id,
+  };
+}
+function lostLease(): AppError {
+  return new AppError("lease_lost", "execution ownership expired or changed");
+}
+function safeCode(code: string): string {
+  return /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : "execution_failed";
+}
+function boundedLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+    throw new AppError("invalid_limit", "invalid execution batch limit");
+}
+async function requireLease(client: PoolClient, lease: RunLease): Promise<RunRow> {
+  const result = await client.query<RunRow>(
+    `SELECT * FROM strivon.review_run WHERE id=$1 AND owner_token=$2 AND fence=$3
+    AND lease_expires_at>clock_timestamp() AND status NOT IN (${terminal}) FOR UPDATE`,
+    leaseArgs(lease),
+  );
+  if (!result.rows[0]) throw lostLease();
+  return result.rows[0];
+}
+async function event(
+  client: PoolClient,
+  runId: string,
+  name: string,
+  payload: object = {},
+): Promise<void> {
+  await client.query(
+    "INSERT INTO strivon.run_event(run_id,event,payload) VALUES ($1,$2,$3::jsonb)",
+    [runId, name, JSON.stringify(payload)],
+  );
+}
+function validateInput(input: RunInput): void {
+  if (
+    !["review", "describe", "ask"].includes(input.command) ||
+    !Number.isSafeInteger(input.installationId) ||
+    input.installationId < 1 ||
+    !Number.isSafeInteger(input.prNumber) ||
+    input.prNumber < 1 ||
+    !input.sourceHost ||
+    !input.owner ||
+    !input.repository ||
+    !input.dedupeKey ||
+    input.dedupeKey.length > 512 ||
+    JSON.stringify(input).length > 32_768
+  ) {
+    throw new AppError("invalid_run", "invalid logical run input");
+  }
+}
