@@ -1,0 +1,96 @@
+{
+  "name": "strivon",
+  "like": "neutral",
+  "mode": "light-only",
+  "settings": [
+    {
+      "thing": "accent",
+      "value": "#bc4724",
+      "source": "dial"
+    },
+    {
+      "thing": "neutral",
+      "value": "#766d60",
+      "source": "dial"
+    },
+    {
+      "thing": "--color-background-body",
+      "value": "#f8f6f1",
+      "source": "token",
+      "mode": "light"
+    },
+    {
+      "thing": "--color-border",
+      "value": "#e3dbce",
+      "source": "token",
+      "mode": "light"
+    },
+    {
+      "thing": "corners",
+      "value": "small",
+      "source": "dial"
+    },
+    {
+      "thing": "font",
+      "value": "\"Geist\", system-ui, sans-serif",
+      "source": "dial"
+    },
+    {
+      "thing": "font",
+      "value": "\"Geist Mono\", ui-monospace, monospace",
+      "source": "dial",
+      "on": "code"
+    },
+    {
+      "thing": "success",
+      "value": "#1a7f37",
+      "source": "dial"
+    },
+    {
+      "thing": "warning",
+      "value": "#9a6700",
+      "source": "dial"
+    },
+    {
+      "thing": "danger",
+      "value": "#c9262f",
+      "source": "dial"
+    },
+    {
+      "thing": "background-color",
+      "value": "#fbf5ec",
+      "source": "property",
+      "on": "side-nav-item",
+      "state": "selected",
+      "mode": "light"
+    },
+    {
+      "thing": "color",
+      "value": "#a43b1d",
+      "source": "property",
+      "on": "side-nav-item",
+      "state": "selected",
+      "mode": "light"
+    },
+    {
+      "thing": "background-color",
+      "value": "var(--color-accent-muted)",
+      "source": "property",
+      "on": "pagination-item",
+      "state": "selected"
+    },
+    {
+      "thing": "info",
+      "value": "#554e43",
+      "source": "dial"
+    },
+    {
+      "thing": "--color-text-primary",
+      "value": "#26231e",
+      "source": "token",
+      "mode": "light"
+    }
+  ],
+  "lifted": [],
+  "palette": "2af1dca5fa91dce6d7e591b64d84553ce5b2091d0e3c6a3a31346eff1f9ed522"
+}

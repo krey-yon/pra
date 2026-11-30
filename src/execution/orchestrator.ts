@@ -1,0 +1,135 @@
+import { AppError } from "../errors/app-error.ts";
+import { PublicationNotSent } from "./publication-error.ts";
+import type { RuntimeDependencies, RunLease } from "./contracts.ts";
+import type { ExecutionStore } from "./store.ts";
+
+const permanentErrors = new Set([
+  "invalid_model_output",
+  "invalid_runtime_config",
+  "scm_auth",
+  "scm_permission",
+  "model_auth",
+  "model_config",
+  "model_context_limit",
+]);
+
+/** One claim, persisted output, and at most one new remote publication per invocation. */
+export async function executeRun(
+  store: ExecutionStore,
+  runId: string,
+  dependencies: RuntimeDependencies,
+  parentSignal?: AbortSignal,
+): Promise<void> {
+  const lease = await store.claimRun(runId);
+  if (!lease) return;
+  const controller = new AbortController();
+  const signal = AbortSignal.any([
+    controller.signal,
+    AbortSignal.timeout(45_000),
+    ...(parentSignal ? [parentSignal] : []),
+  ]);
+  let renewal: Promise<unknown> | undefined;
+  const heartbeat = setInterval(() => {
+    if (renewal) return;
+    renewal = store
+      .renew(lease)
+      .then((ok) => {
+        if (!ok) controller.abort();
+      })
+      .catch(() => controller.abort())
+      .finally(() => {
+        renewal = undefined;
+      });
+  }, 10_000);
+  heartbeat.unref();
+  try {
+    await performRun(store, lease, dependencies, signal);
+  } catch (error) {
+    const code =
+      error instanceof AppError
+        ? error.code
+        : signal.aborted
+          ? "execution_aborted"
+          : "execution_failed";
+    // A lost owner cannot mutate state; a successor will recover the durable intent.
+    if (code !== "lease_lost") {
+      try {
+        const publication = await store.getPublication(lease.run.id);
+        if (error instanceof PublicationNotSent) await store.rejectPublication(lease, error.reason);
+        else if (publication && publication.status !== "acknowledged") await store.unknown(lease);
+        else if (["repository_disabled", "setup_incomplete"].includes(code))
+          await store.finish(lease, "held", code);
+        else if (permanentErrors.has(code)) await store.finish(lease, "failed", code);
+        else await store.releaseRun(lease, code);
+      } catch {
+        /* Ownership may have expired; never bypass its fence. */
+      }
+    }
+    throw new AppError(code, "run execution failed");
+  } finally {
+    clearInterval(heartbeat);
+    await renewal;
+  }
+}
+
+async function performRun(
+  store: ExecutionStore,
+  lease: RunLease,
+  deps: RuntimeDependencies,
+  signal: AbortSignal,
+): Promise<void> {
+  const run = lease.run;
+  const existing = await store.getPublication(run.id);
+  if (existing) {
+    if (existing.status === "acknowledged") return;
+    // Absence in a remote list cannot prove an earlier request will never land.
+    const result = await deps.scm.reconcile(run, existing.marker, signal);
+    if (result.kind === "found") await store.acknowledge(lease, result.externalId);
+    else await store.unknown(lease);
+    return;
+  }
+  signal.throwIfAborted();
+  const snapshot = await deps.scm.snapshot(run, signal);
+  if (
+    snapshot.state !== "open" ||
+    (run.requestedHead !== null && run.requestedHead !== snapshot.headSha)
+  ) {
+    await store.finish(lease, "superseded", "head_changed_or_closed");
+    return;
+  }
+  // Fork approval needs its own durable policy. Until then all fork work is held.
+  if (snapshot.isFork || snapshot.draft) {
+    await store.finish(lease, "held", "untrusted_fork_or_draft");
+    return;
+  }
+  if (!(await deps.scm.canExecute(run, signal))) {
+    await store.finish(lease, "held", "actor_permission_denied");
+    return;
+  }
+  if (run.output && run.headSha !== snapshot.headSha) {
+    await store.finish(lease, "superseded", "prepared_head_changed");
+    return;
+  }
+  if (!run.output) {
+    await store.setHead(lease, snapshot.headSha);
+    const output = await deps.generation.generate(run, snapshot, signal);
+    signal.throwIfAborted();
+    await store.saveOutput(lease, output);
+  }
+  const head = await deps.scm.currentHead(run, signal);
+  if (!head.open || head.headSha !== run.headSha || head.isFork) {
+    await store.finish(lease, "superseded", "publication_head_changed");
+    return;
+  }
+  if (!(await deps.scm.canExecute(run, signal))) {
+    await store.finish(lease, "held", "publication_permission_revoked");
+    return;
+  }
+  signal.throwIfAborted();
+  if (!(await store.renew(lease))) throw new AppError("lease_lost", "run ownership expired");
+  const publication = await store.preparePublication(lease);
+  if (!publication) throw new AppError("publication_blocked", "publication gate is occupied");
+  if (signal.aborted) throw new PublicationNotSent("execution_aborted");
+  const externalId = await deps.scm.publish(run, run.output!, publication.marker, signal);
+  await store.acknowledge(lease, externalId);
+}

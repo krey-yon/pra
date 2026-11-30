@@ -4,10 +4,15 @@ import { type Pool } from "pg";
 import { AppError } from "../errors/app-error.ts";
 import { loadConfig, type Config } from "../config/config.ts";
 import { connectDatabase, openDatabasePool } from "../db/database.ts";
-import { dispatchWebhook, type WebhookDispatch } from "../github/webhook/dispatch-webhook.ts";
+import { assertSchemaReady } from "../db/migrations.ts";
+import { acceptWebhookDelivery } from "../db/webhook-inbox.ts";
+import { recordWebhookDelivery } from "../github/webhook/webhook-delivery.ts";
+import { dispatchWebhook } from "../github/webhook/dispatch-webhook.ts";
 import { logError, logInfo } from "../log/log.ts";
 import { keepRawBody, readRawBody } from "../github/webhook/raw-body.ts";
 import { startWorkerProcess } from "./worker.ts";
+import { ConsoleServer } from "../console/server.ts";
+import { resolveHostSecret } from "../config/host-secret.ts";
 
 type DatabaseConnect = (pool: Pool) => Promise<void>;
 type DatabaseProbe = () => Promise<void>;
@@ -18,10 +23,37 @@ type WebhookRequest = {
   secret: string;
 };
 
-export function createHttpServer(pool: Pool, connect: DatabaseConnect): Server {
-  return createServer((request, response) => {
-    void handleHttpRequest(request, response, pool, connect);
+export type WebhookPersistence = typeof acceptWebhookDelivery;
+export type HttpOptions = {
+  webhookSecret: string;
+  persistWebhook?: WebhookPersistence;
+  console?: ConsoleServer;
+};
+
+export function createHttpServer(
+  pool: Pool,
+  connect: DatabaseConnect,
+  options: HttpOptions = { webhookSecret: "" },
+): Server {
+  const server = createServer((request, response) => {
+    void handleHttpRequest(
+      request,
+      response,
+      pool,
+      connect,
+      options.webhookSecret,
+      options.persistWebhook,
+      options.console,
+    ).catch(() => {
+      logError("http_request_failed");
+      if (!response.headersSent) writePlain(response, 500, "internal error");
+      else response.end();
+    });
   });
+  server.requestTimeout = 15_000;
+  server.headersTimeout = 10_000;
+  server.keepAliveTimeout = 5_000;
+  return server;
 }
 
 export async function handleHttpRequest(
@@ -29,17 +61,32 @@ export async function handleHttpRequest(
   response: ServerResponse,
   pool: Pool,
   connect: DatabaseConnect,
-  webhookSecret: string = process.env.WEBHOOK_SECRET ?? "",
+  webhookSecret: string = "",
+  persistWebhook: WebhookPersistence = acceptWebhookDelivery,
+  console?: ConsoleServer,
 ): Promise<void> {
   if (isWebhookPath(request.method, request.url)) {
-    await respondToWebhook(request, response, webhookSecret);
+    let secret = webhookSecret;
+    try {
+      if (console) secret = await console.webhookSecret();
+    } catch {
+      writePlain(response, 503, "temporarily unavailable");
+      return;
+    }
+    await respondToWebhook(request, response, secret, pool, persistWebhook);
     return;
   }
+  if (console && (await console.handle(request, response))) return;
   await respondForPath(response, request.method, request.url, probeDatabase(pool, connect));
 }
 
-export function startHttpServer(port: number, pool: Pool, connect: DatabaseConnect): Server {
-  const server = createHttpServer(pool, connect);
+export function startHttpServer(
+  port: number,
+  pool: Pool,
+  connect: DatabaseConnect,
+  options?: HttpOptions,
+): Server {
+  const server = createHttpServer(pool, connect, options);
   listenOnPort(server, port);
   return server;
 }
@@ -50,6 +97,10 @@ async function respondForPath(
   url: string | undefined,
   probe: DatabaseProbe,
 ): Promise<void> {
+  if (method === "GET" && url === "/") {
+    writePlain(response, 503, "console unavailable");
+    return;
+  }
   if (isHealthPath(method, url)) {
     respondWithOk(response);
     return;
@@ -69,9 +120,11 @@ async function respondToWebhook(
   request: IncomingMessage,
   response: ServerResponse,
   secret: string,
+  pool: Pool,
+  persistWebhook: WebhookPersistence,
 ): Promise<void> {
   try {
-    await acceptWebhook(request, response, secret);
+    await acceptWebhook(request, response, secret, pool, persistWebhook);
   } catch (error: unknown) {
     writeWebhookError(response, error);
   }
@@ -81,10 +134,35 @@ async function acceptWebhook(
   request: IncomingMessage,
   response: ServerResponse,
   secret: string,
+  pool: Pool,
+  persistWebhook: WebhookPersistence,
 ): Promise<void> {
+  if (secret.length === 0) {
+    writePlain(response, 503, "webhook unavailable");
+    return;
+  }
   const body = await readRawBody(request);
   keepRawBody(request, body);
-  writeWebhookStatus(response, dispatchWebhook(webhookInput(request, body, secret)));
+  const result = dispatchWebhook(webhookInput(request, body, secret));
+  if (result.kind === "unmatched") {
+    writePlain(response, 401, "unauthorized");
+    return;
+  }
+  const event = firstHeader(request.headers["x-github-event"]);
+  if (!event || !/^[a-z_]{1,100}$/.test(event)) {
+    throw new AppError("invalid_delivery", "invalid delivery");
+  }
+  if (result.kind === "ignored") {
+    writePlain(response, 200, "ignored");
+    return;
+  }
+  const deliveryId = firstHeader(request.headers["x-github-delivery"]);
+  if (!deliveryId || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(deliveryId)) {
+    throw new AppError("invalid_delivery", "invalid delivery");
+  }
+  const delivery = recordWebhookDelivery({ deliveryId, event, rawBody: body });
+  const outcome = await persistWebhook(pool, { ...delivery, payload: result });
+  writePlain(response, 202, outcome === "duplicate" ? "already accepted" : "accepted");
 }
 
 function webhookInput(request: IncomingMessage, body: Buffer, secret: string): WebhookRequest {
@@ -106,24 +184,21 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
   return value[0];
 }
 
-function writeWebhookStatus(response: ServerResponse, result: WebhookDispatch): void {
-  if (result.kind === "unmatched") {
-    writePlain(response, 401, "unauthorized");
-    return;
-  }
-  writePlain(response, 202, "accepted");
-}
-
 function writeWebhookError(response: ServerResponse, error: unknown): void {
   if (isAppError(error, "payload_too_large")) {
     writePlain(response, 413, "payload too large");
     return;
   }
-  if (isAppError(error, "invalid_payload")) {
+  if (isAppError(error, "invalid_payload") || isAppError(error, "invalid_delivery")) {
     writePlain(response, 400, "invalid payload");
     return;
   }
-  throw error;
+  if (isAppError(error, "delivery_conflict")) {
+    writePlain(response, 409, "delivery conflict");
+    return;
+  }
+  logError("webhook_persistence_failed");
+  writePlain(response, 503, "temporarily unavailable");
 }
 
 function isAppError(error: unknown, code: string): error is AppError {
@@ -194,32 +269,60 @@ function isProcessEntryPoint(): boolean {
   return import.meta.url === pathToFileURL(entryScript).href;
 }
 
-function startSelectedRole(config: Config): void {
-  if (isUnknownRole(process.env.ROLE)) {
-    exitUnknownRole();
-    return;
-  }
-  startKnownRole(config);
-}
-
-function startKnownRole(config: Config): void {
+async function startSelectedRole(config: Config): Promise<void> {
   if (config.role === "web") {
-    startWebProcess(config);
+    await startWebProcess(config);
     return;
   }
-  startWorkerProcess(config.databaseUrl);
+  await startWorkerProcess(config);
 }
 
-function startWebProcess(config: Config): void {
-  const pool = openDatabasePool(config.databaseUrl);
-  startHttpServer(config.port, pool, connectDatabase);
-  exitWebOn("SIGINT", pool);
-  exitWebOn("SIGTERM", pool);
+export async function startWebProcess(
+  config: Config,
+  pool: Pool = openDatabasePool(config.databaseUrl),
+): Promise<void> {
+  let console: ConsoleServer;
+  try {
+    await connectDatabase(pool);
+    await assertSchemaReady(pool);
+    console = new ConsoleServer({
+      pool,
+      encryptionKey: resolveHostSecret(process.env, "ENCRYPTION_KEY", true)!,
+      bootstrapToken: resolveHostSecret(process.env, "BOOTSTRAP_TOKEN", true)!,
+      webhookSecret: config.webhookSecret ?? "",
+      publicBaseUrl: process.env.PUBLIC_BASE_URL || undefined,
+      managedHttps: process.env.STRIVON_MANAGED_HTTPS === "true",
+    });
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+  const server = startHttpServer(
+    config.port,
+    pool,
+    async (database) => {
+      await connectDatabase(database);
+      await assertSchemaReady(database);
+    },
+    {
+      webhookSecret: config.webhookSecret ?? "",
+      console,
+    },
+  );
+  exitWebOn("SIGINT", pool, server);
+  exitWebOn("SIGTERM", pool, server);
 }
 
-function exitWebOn(signal: NodeJS.Signals, pool: Pool): void {
+function exitWebOn(signal: NodeJS.Signals, pool: Pool, server: Server): void {
   process.once(signal, () => {
-    void closePoolThenExit(pool);
+    server.close(() => {
+      void closePoolThenExit(pool);
+    });
+    server.closeIdleConnections();
+    setTimeout(() => {
+      server.closeAllConnections();
+      process.exit(1);
+    }, 15_000).unref();
   });
 }
 
@@ -228,19 +331,9 @@ async function closePoolThenExit(pool: Pool): Promise<void> {
   process.exit(0);
 }
 
-function isUnknownRole(role: string | undefined): boolean {
-  if (role === undefined || role === "web" || role === "worker") {
-    return false;
-  }
-  return true;
-}
-
-function exitUnknownRole(): void {
-  const error = new AppError("unknown_role", "unknown role");
-  logError(error.message);
-  process.exit(1);
-}
-
 if (isProcessEntryPoint()) {
-  startSelectedRole(loadConfig());
+  void (async () => startSelectedRole(loadConfig()))().catch((error: unknown) => {
+    logError(error instanceof AppError ? error.code : "startup_failed");
+    process.exitCode = 1;
+  });
 }

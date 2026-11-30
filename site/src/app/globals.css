@@ -235,11 +235,6 @@
     font-family: var(--font-mono);
   }
 
-  img {
-    outline: 1px solid rgb(0 0 0 / 0.08);
-    outline-offset: -1px;
-  }
-
   :focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
@@ -1054,24 +1049,25 @@
 }
 
 @layer components {
-  .closing-cta, .site-footer { --closing-bg: #25251f; --closing-text: #f8f3e9; --closing-muted: #c1baac; --closing-line: #49483e; --closing-accent: #ec9973; background: var(--closing-bg); color: var(--closing-text); }
-  .closing-cta { position: relative; isolation: isolate; margin-top: 5rem; }
+  .closing-cta, .site-footer { --closing-bg: var(--color-bg); --closing-text: var(--color-text); --closing-muted: var(--color-text-secondary); --closing-line: var(--color-line); --closing-accent: var(--color-accent-solid); background: var(--closing-bg); color: var(--closing-text); }
+  .closing-cta { position: relative; isolation: isolate; margin-top: 5rem; border-top: 1px solid var(--closing-line); }
   .closing-inner, .footer-inner { max-width: 76rem; margin-inline: auto; padding-inline: 2rem; }
-  .closing-inner { display: grid; grid-template-columns: 1.4fr 1fr; column-gap: 3rem; padding-top: 5rem; }
+  .closing-inner { display: grid; grid-template-columns: 1.1fr 1fr; column-gap: 2rem; align-items: center; padding-top: 4.5rem; }
   .closing-eyebrow { font-family: var(--font-mono); font-size: 0.6875rem; letter-spacing: 0.12em; color: var(--closing-muted); }
   .closing-copy h2 { margin-top: 1.5rem; font-size: clamp(2.75rem, 5vw, 4.5rem); font-weight: 500; line-height: 1.06; letter-spacing: -0.055em; }
   .closing-copy h2 span { color: var(--closing-accent); }
   .closing-description { max-width: 27rem; margin-top: 1.5rem; color: var(--closing-muted); font-size: 0.9375rem; line-height: 1.7; }
   .closing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; margin-top: 2rem; }
-  .closing-actions .btn { min-height: 44px; background: var(--closing-accent); color: var(--closing-bg); box-shadow: none; border: 0; }
-  .closing-actions .btn:hover { background: var(--closing-text); }
+  .closing-actions .btn { min-height: 44px; background: var(--closing-accent); color: var(--color-on-accent); box-shadow: none; border: 0; }
+  .closing-actions .btn:hover { background: var(--color-accent-hover); }
   .closing-actions .btn .vitrum-icon { filter: none; }
   .closing-text-link { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 44px; font-size: 0.8125rem; color: var(--closing-text); }
   .closing-text-link:hover { color: var(--closing-accent); }
-  .closing-art { display: flex; position: relative; isolation: isolate; flex-direction: column; align-items: center; justify-content: center; min-height: 320px; }
-  .closing-dither { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.7; z-index: -1; mask-image: radial-gradient(ellipse, #000, transparent 70%); }
-  .closing-icon .vitrum-icon { width: 11rem; height: 11rem; filter: drop-shadow(0 20px 20px rgb(0 0 0 / 0.22)); }
-  .closing-art-caption { margin-top: 2rem; font-family: var(--font-mono); font-size: 0.5625rem; letter-spacing: 0.13em; color: var(--closing-muted); }
+  .closing-art { display: flex; position: relative; isolation: isolate; flex-direction: column; align-items: center; justify-content: center; min-width: 0; min-height: 340px; margin: 0; }
+  .closing-dither { position: absolute; inset: -1rem -1rem 0; width: calc(100% + 2rem); height: 100%; opacity: 0.22; z-index: -1; mask-image: radial-gradient(ellipse, #000 20%, transparent 72%); pointer-events: none; }
+  .closing-art-label { display: flex; align-items: center; gap: 0.625rem; color: var(--color-accent-text); font-family: var(--font-mono); font-size: 0.625rem; letter-spacing: 0.12em; }
+  .closing-machine { width: 100%; margin-block: 1.5rem 0.75rem; }
+  .closing-art-caption { text-align: center; max-width: 100%; font-family: var(--font-mono); font-size: 0.5625rem; letter-spacing: 0.08em; line-height: 1.7; color: var(--closing-muted); }
   .closing-benefits { grid-column: 1 / -1; display: flex; align-items: center; gap: 3rem; padding: 2rem 0; margin-top: 3.5rem; border-top: 1px solid var(--closing-line); border-bottom: 1px solid var(--closing-line); }
   .closing-benefits > div { display: flex; gap: 0.75rem; align-items: center; font-size: 0.8125rem; color: var(--closing-muted); }
   .closing-benefits .vitrum-icon { width: 1.75rem; height: 1.75rem; }
@@ -1085,8 +1081,11 @@
   .footer-note { padding-left: 1.5rem; border-left: 1px solid var(--closing-line); }
   .footer-note .footer-note-mark { width: 2.5rem; height: 2.5rem; margin-bottom: 0.5rem; }
   .footer-note p { color: var(--closing-muted); font-size: 0.8125rem; line-height: 1.7; }
-  .footer-wordmark { margin: 2.5rem 0 1rem; font-size: clamp(6rem, 18vw, 16rem); font-weight: 500; letter-spacing: -0.075em; line-height: 1; color: var(--closing-accent); user-select: none; }
-  .footer-wordmark > span { color: var(--closing-line); }
+  .footer-signature { position: relative; isolation: isolate; display: flex; align-items: end; justify-content: space-between; gap: 2rem; margin-top: 3rem; padding-block: 1.5rem 2rem; }
+  .footer-dither { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; opacity: 0.15; pointer-events: none; mask-image: linear-gradient(90deg, transparent 25%, #000 75%, transparent); }
+  .footer-wordmark { font-size: clamp(5rem, 14vw, 11rem); font-weight: 500; letter-spacing: -0.075em; line-height: 0.9; color: var(--closing-accent); user-select: none; }
+  .footer-wordmark > span { color: var(--color-wash-strong); }
+  .footer-signoff { padding-bottom: 0.5rem; font-family: var(--font-mono); font-size: 0.625rem; line-height: 1.8; letter-spacing: 0.06em; color: var(--closing-muted); }
   .footer-bottom { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; border-top: 1px solid var(--closing-line); padding-block: 1.25rem; font-size: 0.6875rem; color: var(--closing-muted); }
   .footer-bottom a { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 40px; }
   @media (min-width: 48rem) and (max-width: 63.999rem) {
@@ -1106,7 +1105,7 @@
     .closing-description { font-size: 0.875rem; }
     .closing-actions { gap: 0.5rem 1rem; }
     .closing-art { min-height: 220px; margin-top: 1rem; }
-    .closing-icon .vitrum-icon { width: 8rem; height: 8rem; }
+    .closing-machine { max-width: 32rem; margin-block: 1rem 0.5rem; }
     .closing-art-caption { margin-top: 1rem; }
     .closing-benefits { flex-wrap: wrap; gap: 1rem 1.5rem; margin-top: 1rem; padding-block: 1.5rem; }
     .closing-benefits > div { gap: 0.5rem; font-size: 0.75rem; }
@@ -1115,7 +1114,9 @@
     .footer-about { grid-column: 1 / -1; }
     .footer-note { display: none; }
     .footer-grid li a { min-height: 40px; }
-    .footer-wordmark { margin-top: 2rem; font-size: clamp(4rem, 20vw, 9rem); }
+    .footer-signature { margin-top: 2rem; padding-block: 1rem 1.5rem; }
+    .footer-wordmark { font-size: clamp(4rem, 19vw, 9rem); }
+    .footer-signoff { display: none; }
     .footer-bottom { gap: 0.25rem 1rem; }
     .footer-bottom > span:nth-child(2) { order: 3; width: 100%; }
   }

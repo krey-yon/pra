@@ -1,0 +1,593 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { request as httpsRequest } from "node:https";
+import { Readable, Transform } from "node:stream";
+import { createPrivateKey } from "node:crypto";
+import { createModels, createProvider, type Api, type Model } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
+import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
+import { AppError } from "../errors/app-error.ts";
+import { createGeneration } from "../runtime/generation.ts";
+import { reviewBudget } from "../runtime/model-budget.ts";
+import type { ModelConfig } from "../runtime/config.ts";
+import type { ConnectionServices, GithubConnection, Repository } from "./types.ts";
+
+import { factories } from "../runtime/provider-catalog.ts";
+const protocols = {
+  "openai-completions": openAICompletionsApi,
+  "openai-responses": openAIResponsesApi,
+  "anthropic-messages": anthropicMessagesApi,
+  "google-generative-ai": googleGenerativeAIApi,
+};
+export const providerChoices = [
+  { id: "openai", name: "OpenAI" },
+  { id: "anthropic", name: "Anthropic" },
+  { id: "google", name: "Google Gemini" },
+  { id: "openrouter", name: "OpenRouter" },
+  { id: "deepseek", name: "DeepSeek" },
+  { id: "groq", name: "Groq" },
+  { id: "xai", name: "xAI" },
+  { id: "cerebras", name: "Cerebras" },
+  { id: "together", name: "Together AI" },
+  { id: "fireworks", name: "Fireworks AI" },
+  { id: "nvidia", name: "NVIDIA" },
+  { id: "huggingface", name: "Hugging Face" },
+  { id: "moonshotai", name: "Moonshot AI" },
+  { id: "minimax", name: "MiniMax" },
+  { id: "zai", name: "Z.AI" },
+  { id: "baseten", name: "Baseten" },
+  { id: "opencode", name: "OpenCode" },
+  { id: "custom", name: "Custom compatible endpoint" },
+].map((p) => ({ ...p, auth: "api_key" }));
+export function listModels(provider: string) {
+  if (!Object.hasOwn(factories, provider)) return [];
+  return factories[provider as keyof typeof factories]()
+    .getModels()
+    .filter((m) => {
+      try {
+        if (!Object.hasOwn(protocols, m.api)) return false;
+        reviewBudget(m.contextWindow, m.maxTokens);
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      api: m.api,
+      baseUrl: m.baseUrl,
+      contextWindow: m.contextWindow,
+      maxTokens: m.maxTokens,
+    }));
+}
+function model(input: ModelConfig): Model<Api> {
+  const presetModels = Object.hasOwn(factories, input.provider)
+    ? factories[input.provider as keyof typeof factories]().getModels()
+    : [];
+  const known = presetModels.find((m) => m.id === input.modelId);
+  if (known) {
+    if (
+      (input.baseUrl && input.baseUrl !== known.baseUrl) ||
+      (input.api && input.api !== known.api)
+    )
+      throw invalid("Use Custom compatible endpoint to configure another model origin.");
+    return known;
+  }
+  if (
+    !input.baseUrl ||
+    !input.api ||
+    !Object.hasOwn(protocols, input.api) ||
+    !Number.isSafeInteger(input.contextWindow) ||
+    !Number.isSafeInteger(input.maxTokens) ||
+    input.contextWindow! <= input.maxTokens! ||
+    input.maxTokens! < 1 ||
+    input.contextWindow! > 10_000_000
+  )
+    throw invalid("Choose an available model, or provide a custom endpoint and model limits.");
+  if (
+    input.provider !== "custom" &&
+    !presetModels.some((m) => m.api === input.api && m.baseUrl === input.baseUrl)
+  ) {
+    throw invalid(
+      "Manual models must use this provider's trusted endpoint and a supported native protocol. Use Custom compatible endpoint for another origin.",
+    );
+  }
+  return {
+    id: input.modelId,
+    name: input.modelId,
+    provider: input.provider,
+    api: input.api as Api,
+    baseUrl: input.baseUrl,
+    reasoning: false,
+    input: ["text"],
+    contextWindow: input.contextWindow!,
+    maxTokens: input.maxTokens!,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+}
+
+/** Pinned public DNS resolution plus strict origin/redirect rules prevent browser-driven SSRF. */
+export async function publicModelEndpoint(
+  baseUrl: string,
+): Promise<{ url: URL; addresses: { address: string; family: number }[] }> {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw invalid("Enter a valid HTTPS model endpoint.");
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.search ||
+    (url.port && url.port !== "443")
+  )
+    throw invalid("Model endpoints must use public HTTPS without embedded credentials.");
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host === "metadata.google.internal"
+  )
+    throw invalid("Private model endpoints are not enabled by this host.");
+  const addresses = isIP(host)
+    ? [{ address: host, family: isIP(host) }]
+    : await lookup(host, { all: true, verbatim: true }).catch(() => {
+        throw invalid("The model endpoint could not be resolved.");
+      });
+  if (!addresses.length || addresses.some((a) => !publicAddress(a.address)))
+    throw invalid("Private model endpoints are not enabled by this host.");
+  return { url, addresses };
+}
+export function publicAddress(address: string): boolean {
+  if (isIP(address) === 4) {
+    const p = address.split(".").map(Number),
+      a = p[0]!,
+      b = p[1]!,
+      c = p[2]!;
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 192 && b === 0) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113)
+    );
+  }
+  return isIP(address) === 6 && /^[23]/i.test(address) && !/^2001:db8:/i.test(address);
+}
+function pinnedFetch(endpoint: Awaited<ReturnType<typeof publicModelEndpoint>>): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== endpoint.url.origin || url.username || url.password)
+      throw invalid("Provider requests cannot leave the configured origin.");
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    headers["accept-encoding"] = "identity";
+    const body = init?.body;
+    if (
+      body !== undefined &&
+      body !== null &&
+      typeof body !== "string" &&
+      !Buffer.isBuffer(body) &&
+      !(body instanceof Uint8Array)
+    )
+      throw invalid("Unsupported provider request body.");
+    return new Promise<Response>((resolve, reject) => {
+      const address = endpoint.addresses[0]!;
+      const req = httpsRequest(
+        url,
+        {
+          method: init?.method ?? "GET",
+          headers,
+          signal: init?.signal ?? undefined,
+          lookup: (_host, options, callback) => {
+            if (typeof options === "object" && options.all)
+              callback(null, [{ address: address.address, family: address.family }]);
+            else callback(null, address.address, address.family);
+          },
+        },
+        (res) => {
+          const status = res.statusCode ?? 502;
+          if (status >= 300 && status < 400) {
+            res.destroy();
+            reject(invalid("Redirected model endpoints are not permitted."));
+            return;
+          }
+          const h = new Headers();
+          for (const [key, value] of Object.entries(res.headers))
+            if (value !== undefined) h.set(key, Array.isArray(value) ? value.join(", ") : value);
+          let bytes = 0;
+          const limited = new Transform({
+            transform(chunk: Buffer, _encoding, callback) {
+              bytes += chunk.length;
+              if (bytes > 2_097_152) callback(new Error("provider response limit"));
+              else callback(null, chunk);
+            },
+          });
+          res.once("error", (error) => limited.destroy(error));
+          res.pipe(limited);
+          const stream = Readable.toWeb(limited) as ReadableStream<Uint8Array>;
+          resolve(new Response(stream, { status, headers: h }));
+        },
+      );
+      req.once("error", reject);
+      req.setTimeout(12_000, () => req.destroy(new Error("provider timeout")));
+      if (body !== undefined && body !== null) req.write(body);
+      req.end();
+    });
+  };
+}
+
+export function createConnectionServices(
+  fetcher: typeof fetch = globalThis.fetch,
+): ConnectionServices {
+  async function githubJson(
+    path: string,
+    token: string,
+    signal: AbortSignal,
+    method = "GET",
+    body?: unknown,
+  ): Promise<unknown> {
+    let response: Response;
+    try {
+      response = await fetcher(`https://api.github.com${path}`, {
+        method,
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json",
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new AppError(
+        "github_connection_failed",
+        "GitHub could not be reached. Check the App configuration and try again.",
+      );
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new AppError(
+        "github_connection_failed",
+        "GitHub rejected this request. Check App credentials, installation and permissions.",
+      );
+    }
+    const raw = await boundedText(response, 1_500_000);
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new AppError("github_response_invalid", "GitHub returned an invalid response.");
+    }
+  }
+  function jwt(input: { appId: string; privateKey: string }) {
+    try {
+      const key = createPrivateKey(input.privateKey);
+      if (
+        key.asymmetricKeyType !== "rsa" ||
+        (key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048 ||
+        !/^[1-9]\d*$/.test(input.appId)
+      )
+        throw new Error();
+      return mintGithubAppJwt(input.appId, input.privateKey, Math.floor(Date.now() / 1000));
+    } catch {
+      throw invalid("Enter a valid GitHub App ID and RSA private key.");
+    }
+  }
+  async function installationToken(
+    input: { appId: string; privateKey: string; installationId: number },
+    signal: AbortSignal,
+    repositories?: string[],
+  ) {
+    const raw = object(
+      await githubJson(
+        `/app/installations/${input.installationId}/access_tokens`,
+        jwt(input),
+        signal,
+        "POST",
+        repositories ? { repositories } : {},
+      ),
+    );
+    return string(raw.token);
+  }
+  return {
+    models: listModels,
+    async github(input, signal) {
+      const auth = jwt(input),
+        app = object(await githubJson("/app", auth, signal));
+      if (
+        String(app.id) !== input.appId ||
+        typeof app.slug !== "string" ||
+        !/^[a-zA-Z0-9_-]+$/.test(app.slug)
+      )
+        throw invalid("GitHub App identity does not match the supplied App ID.");
+      const installations: { id: number; account: string }[] = [];
+      const installationDetails = new Map<number, Record<string, unknown>>();
+      for (let page = 1; page <= 5; page++) {
+        const rows = await githubJson(`/app/installations?per_page=100&page=${page}`, auth, signal);
+        if (!Array.isArray(rows)) throw invalid("GitHub installations could not be read.");
+        for (const row of rows) {
+          const i = object(row),
+            account = object(i.account);
+          installations.push({ id: integer(i.id), account: string(account.login) });
+          installationDetails.set(integer(i.id), i);
+        }
+        if (rows.length < 100) break;
+        if (page === 5)
+          throw invalid(
+            "This App has more installations than the current sync limit. Use an App dedicated to the intended repositories.",
+          );
+      }
+      const selected = input.installationId ?? installations[0]?.id ?? 0;
+      if (selected && !installations.some((i) => i.id === selected))
+        throw invalid("Select an installation belonging to this GitHub App.");
+      const repositories: Repository[] = [];
+      if (selected) {
+        requireGithubCapabilities(installationDetails.get(selected));
+        const token = await installationToken({ ...input, installationId: selected }, signal);
+        for (let page = 1; page <= 5; page++) {
+          const data = object(
+            await githubJson(`/installation/repositories?per_page=100&page=${page}`, token, signal),
+          );
+          if (!Array.isArray(data.repositories))
+            throw invalid("GitHub repositories could not be read.");
+          for (const raw of data.repositories) {
+            const r = object(raw),
+              owner = object(r.owner);
+            repositories.push({
+              githubId: String(integer(r.id)),
+              installationId: selected,
+              owner: string(owner.login),
+              name: string(r.name),
+              url: githubRepoUrl(r.html_url),
+              private: r.private === true,
+              defaultBranch: string(r.default_branch),
+              description: typeof r.description === "string" ? r.description : null,
+              enabled: false,
+            });
+          }
+          if (data.repositories.length < 100) break;
+          if (page === 5 && Number(data.total_count) > repositories.length)
+            throw invalid(
+              "This installation exceeds the current 500-repository sync limit. Restrict App access to the repositories you want reviewed.",
+            );
+        }
+      }
+      return {
+        appId: input.appId,
+        installationId: selected,
+        repositories,
+        installations,
+        installUrl: `https://github.com/apps/${app.slug}/installations/new`,
+      };
+    },
+    async testModel(input, signal) {
+      if (
+        !input.apiKey ||
+        input.apiKey.length > 16_384 ||
+        !input.modelId ||
+        input.modelId.length > 300
+      )
+        throw invalid("Enter the model credentials and exact model ID.");
+      const selected = model(input);
+      try {
+        reviewBudget(selected.contextWindow, selected.maxTokens);
+      } catch {
+        throw invalid("Choose a model with enough context for a bounded PR review.");
+      }
+      if (!Object.hasOwn(protocols, selected.api))
+        throw invalid("This model protocol is not supported.");
+      const endpoint = await publicModelEndpoint(selected.baseUrl);
+      const models = createModels();
+      models.setProvider(
+        createProvider({
+          id: input.provider,
+          models: [selected],
+          baseUrl: selected.baseUrl,
+          auth: {
+            apiKey: {
+              name: "Instance credential",
+              resolve: async () => ({ auth: { apiKey: input.apiKey } }),
+            },
+          },
+          api: protocols[selected.api as keyof typeof protocols](),
+        }),
+      );
+      try {
+        const result = await models.completeSimple(
+          selected,
+          {
+            systemPrompt: "Connection test. Reply with OK only.",
+            messages: [{ role: "user", content: "Reply OK.", timestamp: Date.now() }],
+          },
+          {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+            maxTokens: Math.min(64, selected.maxTokens),
+            maxRetries: 0,
+            timeoutMs: 12_000,
+            fetch: pinnedFetch(endpoint),
+          },
+        );
+        if (
+          result.stopReason !== "stop" ||
+          !result.content.some((c) => c.type === "text" && c.text.trim())
+        )
+          throw new Error();
+      } catch {
+        throw new AppError(
+          "provider_test_failed",
+          "The provider did not complete the connection test. Check the key, model access and endpoint.",
+        );
+      }
+    },
+    async tree(input: GithubConnection, repo, path, signal) {
+      validatePath(path);
+      const base = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
+      const token = await installationToken(input, signal, [repo.name]);
+      const commit = object(
+        await githubJson(
+          `${base}/commits/${encodeURIComponent(repo.defaultBranch)}`,
+          token,
+          signal,
+        ),
+      );
+      const sha = string(commit.sha);
+      if (!/^[a-f0-9]{40,64}$/.test(sha))
+        throw invalid("GitHub returned an invalid repository revision.");
+      const raw = await githubJson(
+        `${base}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${sha}`,
+        token,
+        signal,
+      );
+      if (Array.isArray(raw))
+        return {
+          path,
+          kind: "directory",
+          entries: raw.slice(0, 1000).map((value) => {
+            const e = object(value);
+            return {
+              name: string(e.name),
+              path: string(e.path),
+              kind: e.type === "dir" ? "directory" : e.type === "file" ? "file" : "unsupported",
+            };
+          }),
+        };
+      const file = object(raw);
+      if (
+        file.type !== "file" ||
+        file.encoding !== "base64" ||
+        typeof file.size !== "number" ||
+        file.size > 1_048_576
+      )
+        throw invalid(
+          "This file cannot be displayed. Binary, linked or large files are not supported.",
+        );
+      const content = Buffer.from(string(file.content), "base64");
+      if (content.length > 1_048_576 || content.includes(0))
+        throw invalid("This file cannot be displayed as source text.");
+      return {
+        path,
+        kind: "file",
+        content: new TextDecoder("utf-8", { fatal: true }).decode(content),
+      };
+    },
+  };
+}
+export function validatePath(path: string): void {
+  if (
+    path.length > 1000 ||
+    path.startsWith("/") ||
+    path.includes("\\") ||
+    path.split("/").some((s) => s === ".." || s === ".") ||
+    [...path].some((c) => c.charCodeAt(0) < 32)
+  )
+    throw invalid("Choose a valid path inside this repository.");
+}
+async function boundedText(response: Response, limit: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) throw invalid("The connection returned an empty response.");
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  try {
+    while (true) {
+      const r = await reader.read();
+      if (r.done) break;
+      n += r.value.byteLength;
+      if (n > limit) {
+        await reader.cancel();
+        throw invalid("The connection response was too large.");
+      }
+      parts.push(r.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+function invalid(message = "Invalid connection configuration."): AppError {
+  return new AppError("invalid_connection", message);
+}
+function object(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw invalid("The connection returned an invalid response.");
+  return value as Record<string, unknown>;
+}
+function string(value: unknown): string {
+  if (typeof value !== "string" || !value)
+    throw invalid("The connection returned an invalid response.");
+  return value;
+}
+function integer(value: unknown): number {
+  if (!Number.isSafeInteger(value) || Number(value) < 1)
+    throw invalid("The connection returned an invalid response.");
+  return Number(value);
+}
+function githubRepoUrl(value: unknown): string {
+  const url = string(value);
+  if (!url.startsWith("https://github.com/"))
+    throw invalid("GitHub returned an invalid repository URL.");
+  return url;
+}
+
+/** Browser-managed endpoint policy also applies to every worker request, not only its setup probe. */
+export function createManagedGeneration(input: ModelConfig) {
+  const selected = model(input);
+  if (!Object.hasOwn(protocols, selected.api))
+    throw invalid("This model protocol is not supported.");
+  const models = createModels();
+  models.setProvider(
+    createProvider({
+      id: input.provider,
+      models: [selected],
+      baseUrl: selected.baseUrl,
+      auth: {
+        apiKey: {
+          name: "Instance credential",
+          resolve: async () => ({ auth: { apiKey: input.apiKey } }),
+        },
+      },
+      api: protocols[selected.api as keyof typeof protocols](),
+    }),
+  );
+  return createGeneration(input, async (m, context, options) => {
+    const endpoint = await publicModelEndpoint(selected.baseUrl);
+    return models.completeSimple(m, context, { ...options, fetch: pinnedFetch(endpoint) });
+  });
+}
+
+export function requireGithubCapabilities(value: unknown): void {
+  const installation = object(value),
+    permissions =
+      typeof installation.permissions === "object" && installation.permissions !== null
+        ? (installation.permissions as Record<string, unknown>)
+        : {};
+  const events = Array.isArray(installation.events) ? installation.events : [];
+  const missing: string[] = [];
+  if (!["read", "write"].includes(String(permissions.contents))) missing.push("Contents: Read");
+  if (permissions.pull_requests !== "write") missing.push("Pull requests: Write");
+  if (permissions.issues !== "write") missing.push("Issues: Write");
+  if (!events.includes("pull_request")) missing.push("Pull request events");
+  if (!events.includes("issue_comment")) missing.push("Issue comment events");
+  if (installation.suspended_at) missing.push("an active, non-suspended installation");
+  if (missing.length)
+    throw invalid(
+      "Update the GitHub App and reauthorize its installation. Required: " +
+        missing.join(", ") +
+        ".",
+    );
+}

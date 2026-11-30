@@ -1,0 +1,19 @@
+# Optional live execution. Public model metadata goes in a separate host env file.
+# Never put credentials in this file or the image.
+services:
+  pra-worker:
+    env_file:
+      - ${STRIVON_WORKER_ENV_FILE:?Set STRIVON_WORKER_ENV_FILE to your public worker configuration}
+    environment:
+      CONFIG_MODE: host
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github_app_private_key
+      MODEL_API_KEY_FILE: /run/secrets/model_api_key
+    secrets:
+      - database_url
+      - github_app_private_key
+      - model_api_key
+secrets:
+  github_app_private_key:
+    file: ${STRIVON_SECRETS_DIR:?Set STRIVON_SECRETS_DIR}/github_app_private_key
+  model_api_key:
+    file: ${STRIVON_SECRETS_DIR:?Set STRIVON_SECRETS_DIR}/model_api_key

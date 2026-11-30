@@ -1,7 +1,7 @@
 import { AppError } from "../errors/app-error.ts";
+import { resolveHostSecret } from "./host-secret.ts";
 
 const defaultListenPort = 7224;
-const defaultDatabaseUrl = "postgres://pra:pra@127.0.0.1:5433/pra";
 const invalidFeatureFlagMessage = "invalid feature flag";
 
 type FeatureReview = "manual" | "auto" | "approval";
@@ -15,6 +15,7 @@ export type Config = {
   port: number;
   role: "web" | "worker";
   databaseUrl: string;
+  webhookSecret: string | undefined;
   featureReview: FeatureReview;
   featureReviewCadence: FeatureReviewCadence;
   featureDescribe: FeatureDescribe;
@@ -24,21 +25,23 @@ export type Config = {
   featureTitleRewrite: boolean;
 };
 
-export function loadConfig(): Config {
-  const featureReview = readFeatureReview(process.env.FEATURE_REVIEW);
-  const featureReviewCadence = readFeatureReviewCadence(process.env.FEATURE_REVIEW_CADENCE);
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const featureReview = readFeatureReview(env.FEATURE_REVIEW);
+  const featureReviewCadence = readFeatureReviewCadence(env.FEATURE_REVIEW_CADENCE);
   rejectEveryPushManualReview(featureReview, featureReviewCadence);
+  const role = readRole(env.ROLE);
   return {
-    port: readListenPort(process.env.PORT),
-    role: readRole(process.env.ROLE),
-    databaseUrl: readDatabaseUrl(process.env.DATABASE_URL),
+    port: readListenPort(env.PORT),
+    role,
+    databaseUrl: readDatabaseUrl(resolveHostSecret(env, "DATABASE_URL", true)),
+    webhookSecret: resolveHostSecret(env, "WEBHOOK_SECRET", role === "web"),
     featureReview,
     featureReviewCadence,
-    featureDescribe: readFeatureDescribe(process.env.FEATURE_DESCRIBE),
-    featureAsk: readFeatureAsk(process.env.FEATURE_ASK),
-    featureTriage: readFeatureTriage(process.env.FEATURE_TRIAGE),
-    featureVerification: readFeatureVerification(process.env.FEATURE_VERIFICATION),
-    featureTitleRewrite: readFeatureTitleRewrite(process.env.FEATURE_TITLE_REWRITE),
+    featureDescribe: readFeatureDescribe(env.FEATURE_DESCRIBE),
+    featureAsk: readFeatureAsk(env.FEATURE_ASK),
+    featureTriage: readFeatureTriage(env.FEATURE_TRIAGE),
+    featureVerification: readFeatureVerification(env.FEATURE_VERIFICATION),
+    featureTitleRewrite: readFeatureTitleRewrite(env.FEATURE_TITLE_REWRITE),
   };
 }
 
@@ -112,7 +115,7 @@ function readFeatureAsk(value: string | undefined): FeatureAsk {
 
 function readFeatureTriage(value: string | undefined): FeatureTriage {
   if (value === undefined) {
-    return "manual";
+    return "off";
   }
   if (value === "off") {
     return "off";
@@ -125,7 +128,7 @@ function readFeatureTriage(value: string | undefined): FeatureTriage {
 
 function readFeatureVerification(value: string | undefined): FeatureVerification {
   if (value === undefined) {
-    return "auto";
+    return "off";
   }
   if (value === "off") {
     return "off";
@@ -141,7 +144,7 @@ function readFeatureVerification(value: string | undefined): FeatureVerification
 
 function readFeatureTitleRewrite(value: string | undefined): boolean {
   if (value === undefined) {
-    return true;
+    return false;
   }
   if (value === "true") {
     return true;
@@ -160,26 +163,46 @@ function readListenPort(portText: string | undefined): number {
 }
 
 function parseListenPort(portText: string): number {
-  if (isPositiveIntegerText(portText)) {
-    return Number(portText);
+  if (/^[1-9]\d*$/.test(portText)) {
+    const port = Number(portText);
+    if (Number.isSafeInteger(port) && port <= 65535) {
+      return port;
+    }
   }
-  return defaultListenPort;
-}
-
-function isPositiveIntegerText(portText: string): boolean {
-  return /^[1-9]\d*$/.test(portText) && Number.isSafeInteger(Number(portText));
+  throw new AppError("invalid_config", "invalid PORT");
 }
 
 function readRole(role: string | undefined): "web" | "worker" {
+  if (role === undefined || role === "web") {
+    return "web";
+  }
   if (role === "worker") {
     return "worker";
   }
-  return "web";
+  throw new AppError("invalid_config", "invalid ROLE");
 }
 
 function readDatabaseUrl(databaseUrl: string | undefined): string {
-  if (databaseUrl === undefined) {
-    return defaultDatabaseUrl;
+  try {
+    if (
+      databaseUrl === undefined ||
+      [...databaseUrl].some(
+        (character) => character.charCodeAt(0) <= 32 || character.charCodeAt(0) === 127,
+      )
+    ) {
+      throw new Error();
+    }
+    const url = new URL(databaseUrl);
+    if (
+      (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||
+      url.hostname.length === 0 ||
+      url.pathname.length <= 1 ||
+      url.hash.length !== 0
+    ) {
+      throw new Error();
+    }
+    return databaseUrl;
+  } catch {
+    throw new AppError("invalid_config", "invalid DATABASE_URL");
   }
-  return databaseUrl;
 }

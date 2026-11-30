@@ -1,40 +1,118 @@
 services:
-  postgres:
-    image: postgres:16
-    container_name: pra-postgres
+  proxy:
+    image: caddy:2-alpine
+    profiles: ["managed-proxy"]
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5433:5432"
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./config/Caddyfile:/etc/caddy/Caddyfile:ro
+      - strivon-caddy-data:/data
+      - strivon-caddy-config:/config
+    depends_on:
+      pra-web:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: pra
-      POSTGRES_PASSWORD: pra
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_DB: pra
+    secrets:
+      - postgres_password
     volumes:
       - pra-postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U pra -d pra"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
+
+  migrate:
+    build: .
+    command: ["node", "scripts/migrate.ts"]
+    environment:
+      ROLE: worker
+      DATABASE_URL_FILE: /run/secrets/database_url
+    secrets:
+      - database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
   pra-web:
     build: .
+    restart: unless-stopped
     environment:
       ROLE: web
       PORT: "7224"
-      DATABASE_URL: postgres://pra:pra@postgres:5432/pra
+      PUBLIC_BASE_URL: ${STRIVON_PUBLIC_URL:-}
+      STRIVON_MANAGED_HTTPS: ${STRIVON_MANAGED_HTTPS:-false}
+      DATABASE_URL_FILE: /run/secrets/database_url
+      WEBHOOK_SECRET_FILE: /run/secrets/webhook_secret
+      ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+      BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+    secrets:
+      - database_url
+      - webhook_secret
+      - encryption_key
+      - bootstrap_token
     depends_on:
-      - postgres
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:7224:7224"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:7224/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    security_opt:
+      - no-new-privileges:true
 
+  # Waits for browser setup, then loads encrypted GitHub/model settings from PostgreSQL.
   pra-worker:
     build: .
+    restart: unless-stopped
     environment:
       ROLE: worker
-      DATABASE_URL: postgres://pra:pra@postgres:5432/pra
+      DATABASE_URL_FILE: /run/secrets/database_url
+      CONFIG_MODE: database
+      ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+    secrets:
+      - database_url
+      - encryption_key
     depends_on:
-      - postgres
+      migrate:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+
+secrets:
+  postgres_password:
+    file: ${STRIVON_SECRETS_DIR:?Set STRIVON_SECRETS_DIR after npm run init:secrets}/postgres_password
+  database_url:
+    file: ${STRIVON_SECRETS_DIR:?Set STRIVON_SECRETS_DIR after npm run init:secrets}/database_url
+  encryption_key:
+    file: ${STRIVON_SECRETS_DIR:?Set STRIVON_SECRETS_DIR}/encryption_key
+  bootstrap_token:
+    file: ${STRIVON_SECRETS_DIR:?Set STRIVON_SECRETS_DIR}/bootstrap_token
+  webhook_secret:
+    file: ${STRIVON_SECRETS_DIR:?Set STRIVON_SECRETS_DIR after npm run init:secrets}/webhook_secret
 
 volumes:
   pra-postgres:
+  strivon-caddy-data:
+  strivon-caddy-config:

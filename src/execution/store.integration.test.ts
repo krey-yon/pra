@@ -1,0 +1,319 @@
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { runMigrations } from "../db/migrations.ts";
+import { acceptWebhookDelivery } from "../db/webhook-inbox.ts";
+import type { GeneratedOutput, RunInput, RunLease } from "./contracts.ts";
+import { ExecutionStore } from "./store.ts";
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+describe.skipIf(!databaseUrl)("durable execution store", () => {
+  let admin: Pool;
+  let pool: Pool;
+  let store: ExecutionStore;
+  let created = false;
+  const name = `strivon_execution_${randomUUID().replaceAll("-", "")}`;
+  beforeAll(async () => {
+    admin = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 5_000 });
+    await admin.query(`CREATE DATABASE ${name}`);
+    created = true;
+    const url = new URL(databaseUrl!);
+    url.pathname = `/${name}`;
+    pool = new Pool({ connectionString: url.toString(), max: 10, connectionTimeoutMillis: 5_000 });
+    store = new ExecutionStore(pool);
+  });
+  beforeEach(async () => {
+    await pool.query("DROP SCHEMA IF EXISTS strivon CASCADE");
+    await runMigrations(pool);
+  });
+  afterAll(async () => {
+    try {
+      await pool?.end();
+      if (created) {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const result = await admin.query(
+            "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=$1",
+            [name],
+          );
+          if (result.rows[0].n === 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        await admin.query(`DROP DATABASE ${name}`);
+      }
+    } finally {
+      await admin?.end();
+    }
+  }, 10_000);
+
+  async function envelope(): Promise<string> {
+    const id = randomUUID();
+    await acceptWebhookDelivery(pool, {
+      deliveryId: id,
+      event: "pull_request",
+      bodySha256: "a".repeat(64),
+      payload: { kind: "pull_request", payload: {} },
+    });
+    const row = await pool.query(
+      "SELECT o.id FROM strivon.outbox_message o JOIN strivon.webhook_delivery d ON d.id=o.delivery_id WHERE d.delivery_id=$1",
+      [id],
+    );
+    return row.rows[0].id;
+  }
+  async function run(input: RunInput = fixture()): Promise<string> {
+    return (await store.accept(await envelope(), [input]))[0]!;
+  }
+  async function claim(id: string): Promise<RunLease> {
+    const lease = await store.claimRun(id);
+    if (!lease) throw new Error("expected lease");
+    return lease;
+  }
+  async function prepared(input = fixture()): Promise<RunLease> {
+    const lease = await claim(await run(input));
+    await store.setHead(lease, "current-head");
+    await store.saveOutput(lease, output);
+    return lease;
+  }
+
+  test("concurrent outbox claims do not duplicate owners; expired dispatch is recoverable", async () => {
+    const id = await envelope();
+    const batches = await Promise.all([store.claimOutbox(), store.claimOutbox()]);
+    const claims = batches.flat();
+    expect(claims).toHaveLength(1);
+    expect(claims[0]!.id).toBe(id);
+    const original = claims[0]!;
+    const job = randomUUID();
+    expect(await store.dispatched(original, job)).toBe(true);
+    expect(await store.claimOutbox()).toEqual([]);
+    await pool.query(
+      "UPDATE strivon.outbox_message SET dispatched_at=clock_timestamp()-interval '31 seconds' WHERE id=$1",
+      [id],
+    );
+    const recovered = (await store.claimOutbox())[0]!;
+    expect(recovered.queueJobId).toBe(job);
+    expect(recovered.token).not.toBe(original.token);
+    expect(await store.dispatched(original, randomUUID())).toBe(false);
+    await store.releaseOutbox(recovered, "queue_unavailable");
+  });
+
+  test("delivery acknowledgements and logical-run linkage survive replay and multiple deliveries", async () => {
+    const a = await envelope(),
+      b = await envelope();
+    const input = fixture();
+    const [first, repeated, other] = await Promise.all([
+      store.accept(a, [input]),
+      store.accept(a, [input]),
+      store.accept(b, [input]),
+    ]);
+    expect(first).toEqual(repeated);
+    expect(first).toEqual(other);
+    expect((await pool.query("SELECT 1 FROM strivon.review_run")).rowCount).toBe(1);
+    expect((await pool.query("SELECT 1 FROM strivon.outbox_run")).rowCount).toBe(2);
+    expect(
+      (
+        await pool.query(
+          "SELECT 1 FROM strivon.outbox_message WHERE consumer_accepted_at IS NOT NULL",
+        )
+      ).rowCount,
+    ).toBe(2);
+    expect(await store.claimOutbox()).toEqual([]);
+    const ignored = await envelope();
+    expect(await store.accept(ignored, [])).toEqual([]);
+    expect(
+      (
+        await pool.query("SELECT consumer_accepted_at FROM strivon.outbox_message WHERE id=$1", [
+          ignored,
+        ])
+      ).rows[0].consumer_accepted_at,
+    ).not.toBeNull();
+  });
+
+  test("lease expiry increments fences and prevents every stale-owner mutation", async () => {
+    const id = await run();
+    const old = await claim(id);
+    expect(await store.claimRun(id)).toBeNull();
+    await pool.query(
+      "UPDATE strivon.review_run SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [id],
+    );
+    const current = await claim(id);
+    expect(current.fence).toBe(old.fence + 1);
+    expect(await store.renew(old)).toBe(false);
+    await expect(store.setHead(old, "stale")).rejects.toMatchObject({ code: "lease_lost" });
+    await expect(store.finish(old, "failed", "stale")).rejects.toMatchObject({
+      code: "lease_lost",
+    });
+    await store.setHead(current, "fresh");
+    expect(current.run.headSha).toBe("fresh");
+  });
+
+  test("prepared output is durable and recovery does not consume generation attempts", async () => {
+    const lease = await prepared();
+    const id = lease.run.id;
+    await store.releaseRun(lease, "transient_failure");
+    for (let i = 0; i < 4; i++) {
+      const next = await claim(id);
+      expect(next.run.attempts).toBe(1);
+      expect(next.run.output).toEqual(output);
+      await store.releaseRun(next, "publication_busy");
+    }
+    expect(await new ExecutionStore(pool).pendingRunIds()).toContain(id);
+  });
+
+  test("uncertain publication blocks successor and may only be resolved by acknowledgement", async () => {
+    const first = await prepared(fixture("head-one"));
+    const intent = await store.preparePublication(first);
+    expect(intent?.status).toBe("inflight");
+    await store.unknown(first);
+    const second = await prepared(fixture("head-two"));
+    expect(await store.preparePublication(second)).toBeNull();
+    const recovered = await claim(first.run.id);
+    expect(recovered.run.status).toBe("reconciling");
+    expect((await store.getPublication(first.run.id))?.marker).toBe(intent?.marker);
+    await expect(store.finish(recovered, "superseded", "new_head")).rejects.toMatchObject({
+      code: "lease_lost",
+    });
+    await store.acknowledge(recovered, "github-review-1");
+    expect(await store.claimRun(first.run.id)).toBeNull();
+    expect((await store.getPublication(first.run.id))?.externalId).toBe("github-review-1");
+    expect(await store.preparePublication(second)).not.toBeNull();
+  });
+
+  test("proven-unsent publication releases its gate and retains generated output", async () => {
+    const first = await prepared(fixture("unsent-one"));
+    await store.preparePublication(first);
+    await store.rejectPublication(first, "preflight_unavailable");
+    expect(await store.getPublication(first.run.id)).toBeNull();
+    const recovered = await claim(first.run.id);
+    expect(recovered.run.status).toBe("prepared");
+    expect(recovered.run.output).toEqual(output);
+    const successor = await prepared(fixture("unsent-two"));
+    expect(await store.preparePublication(successor)).not.toBeNull();
+    const events = await pool.query(
+      "SELECT event FROM strivon.run_event WHERE run_id=$1 ORDER BY sequence",
+      [first.run.id],
+    );
+    expect(events.rows.map((row) => row.event)).toContain("publication_not_sent");
+  });
+
+  test("uncertain publications cannot be rejected even by a current recovery owner", async () => {
+    const first = await prepared(fixture("unknown-one"));
+    await store.preparePublication(first);
+    await store.unknown(first);
+    const recovery = await claim(first.run.id);
+    await expect(store.rejectPublication(recovery, "claimed_unsent")).rejects.toMatchObject({
+      code: "publication_not_rejectable",
+    });
+    expect((await store.getPublication(first.run.id))?.status).toBe("uncertain");
+    const successor = await prepared(fixture("unknown-two"));
+    expect(await store.preparePublication(successor)).toBeNull();
+  });
+
+  test("expired owners cannot reject an inflight publication or release its gate", async () => {
+    const first = await prepared(fixture("expired-one"));
+    await store.preparePublication(first);
+    await pool.query(
+      "UPDATE strivon.review_run SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [first.run.id],
+    );
+    await expect(store.rejectPublication(first, "claimed_unsent")).rejects.toMatchObject({
+      code: "lease_lost",
+    });
+    expect((await store.getPublication(first.run.id))?.status).toBe("inflight");
+    const successor = await prepared(fixture("expired-two"));
+    expect(await store.preparePublication(successor)).toBeNull();
+  });
+
+  test("stale publisher cannot acknowledge after another worker acquires ownership", async () => {
+    const old = await prepared();
+    await store.preparePublication(old);
+    await pool.query(
+      "UPDATE strivon.review_run SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [old.run.id],
+    );
+    const current = await claim(old.run.id);
+    await expect(store.acknowledge(old, "wrong-owner")).rejects.toMatchObject({
+      code: "lease_lost",
+    });
+    await store.acknowledge(current, "observed-remote-id");
+    expect((await store.getPublication(old.run.id))?.externalId).toBe("observed-remote-id");
+  });
+
+  test("generation and outbox dispatch have finite visible attempt budgets", async () => {
+    const id = await run();
+    for (let i = 0; i < 3; i++) await store.releaseRun(await claim(id), "model_timeout");
+    expect(await store.claimRun(id)).toBeNull();
+    expect(
+      (await pool.query("SELECT status,last_error_code FROM strivon.review_run WHERE id=$1", [id]))
+        .rows[0],
+    ).toEqual({ status: "failed", last_error_code: "attempts_exhausted" });
+    const outbox = await envelope();
+    await pool.query("UPDATE strivon.outbox_message SET attempts=8 WHERE id=$1", [outbox]);
+    expect(await store.claimOutbox()).toEqual([]);
+    expect(
+      (
+        await pool.query(
+          "SELECT last_error_code,failed_at FROM strivon.outbox_message WHERE id=$1",
+          [outbox],
+        )
+      ).rows[0],
+    ).toMatchObject({ last_error_code: "dispatch_exhausted", failed_at: expect.any(Date) });
+  });
+
+  test("recovery scheduling fairly rotates batches and survives dispatcher loss", async () => {
+    const ids = await Promise.all(Array.from({ length: 5 }, (_, i) => run(fixture(`fair-${i}`))));
+    const batches = await Promise.all([store.pendingRunIds(2), store.pendingRunIds(2)]);
+    expect(new Set(batches.flat()).size).toBe(4);
+    const last = await store.pendingRunIds(2);
+    expect(last).toHaveLength(1);
+    expect(new Set([...batches.flat(), ...last])).toEqual(new Set(ids));
+    expect(await store.pendingRunIds(2)).toEqual([]);
+    await pool.query(
+      "UPDATE strivon.review_run SET schedule_after=clock_timestamp()-interval '1 second'",
+    );
+    expect(await new ExecutionStore(pool).pendingRunIds(2)).toHaveLength(2);
+  });
+
+  test("envelope versions and event history are explicit", async () => {
+    const id = await envelope();
+    expect(await store.loadEnvelope(id)).toMatchObject({
+      sourceHost: "github.com",
+      dispatch: { kind: "pull_request" },
+    });
+    await pool.query("UPDATE strivon.outbox_message SET schema_version=2 WHERE id=$1", [id]);
+    await expect(store.loadEnvelope(id)).rejects.toMatchObject({ code: "invalid_work_envelope" });
+    const lease = await prepared();
+    await store.finish(lease, "held", "fork_policy");
+    const events = await pool.query(
+      "SELECT event FROM strivon.run_event WHERE run_id=$1 ORDER BY sequence",
+      [lease.run.id],
+    );
+    expect(events.rows.map((row) => row.event)).toEqual([
+      "queued",
+      "claimed",
+      "head_selected",
+      "prepared",
+      "held",
+    ]);
+  });
+});
+const output: GeneratedOutput = {
+  body: "Verified result",
+  findings: [],
+  partial: false,
+  usage: null,
+};
+function fixture(key = "head"): RunInput {
+  return {
+    sourceHost: "github.com",
+    installationId: 11,
+    owner: "fixture",
+    repository: "repo",
+    prNumber: 4,
+    command: "review",
+    requestedHead: key,
+    actor: null,
+    question: null,
+    dedupeKey: key,
+  };
+}

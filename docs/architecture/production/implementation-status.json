@@ -1,0 +1,474 @@
+{
+  "updated": "2026-11-30",
+  "architecture": "documented and independently reviewed",
+  "foundation": "implemented and verified in isolated test/deployment environments",
+  "releaseReady": false,
+  "evidence": {
+    "testsPassed": 542,
+    "testFiles": 184,
+    "postgresIntegration": true,
+    "containerSmoke": true,
+    "restartDurability": true,
+    "typecheck": true,
+    "sourceLint": true,
+    "repositoryLint": true,
+    "queueEndToEnd": true,
+    "runtimeAdapterOfflineTests": 42,
+    "independentReview": "two scoped reviews; findings corrected",
+    "nativeRuntimeImport": true,
+    "nativeWorkerContainerQueueSmoke": true,
+    "testResultsNote": "542 tests passed across 184 files with TEST_DATABASE_URL enabled; no skipped suites. Chrome acceptance flow passed with isolated connector fixtures.",
+    "consoleBrowserFlow": true,
+    "caddyConfigurationValidation": true,
+    "livePublicAcmeIssuance": false,
+    "liveCredentialedGithubModelSmoke": false
+  },
+  "plans": [
+    {
+      "id": "01",
+      "title": "Install prints your URL",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "02",
+      "title": "Create admin on first open",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "03",
+      "title": "Wizard: Admin \u2192 GitHub \u2192 Keys",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "04",
+      "title": "HTTPS stays with your proxy",
+      "historicalDecision": "CUT",
+      "status": "domain UI and bundled managed HTTPS implemented; config validated; live DNS/ACME pending",
+      "productionDecision": "Latest user requirement supersedes host-only exclusion; bundled Caddy with database-backed domain allowlist"
+    },
+    {
+      "id": "05",
+      "title": "Copy-ready webhook URL",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "06",
+      "title": "Paste your GitHub App",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "07",
+      "title": "Your keys. Test once.",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "08",
+      "title": "Pick your primary model",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "09",
+      "title": "Health stays in the terminal",
+      "historicalDecision": "CUT",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "10",
+      "title": "Restart from compose",
+      "historicalDecision": "CUT",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "11",
+      "title": "Backup on your host",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "12",
+      "title": "Proxy tips, not ACME",
+      "historicalDecision": "GO",
+      "status": "domain UI and bundled managed HTTPS implemented; config validated; live DNS/ACME pending",
+      "productionDecision": "Latest user requirement supersedes host-only exclusion; bundled Caddy with database-backed domain allowlist"
+    },
+    {
+      "id": "13",
+      "title": "Invite \u2014 not yet",
+      "historicalDecision": "HOLD",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "14",
+      "title": "Ship .env.example",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "15",
+      "title": "Install like Coolify energy",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "16",
+      "title": "Webhook becomes work",
+      "historicalDecision": "GO",
+      "status": "implemented; deterministic integration verified",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "17",
+      "title": "Worker claims the job",
+      "historicalDecision": "GO",
+      "status": "implemented; deterministic integration verified",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "18",
+      "title": "Review posts findings",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "19",
+      "title": "/describe uses the model",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "20",
+      "title": "/ask answers for real",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "21",
+      "title": "Drop the /cancel lie",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "22",
+      "title": "Leases and quota on Postgres",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "23",
+      "title": "Hide triage and verify",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "24",
+      "title": "Site matches the PoC",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "25",
+      "title": "Action \u2014 not yet",
+      "historicalDecision": "HOLD",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "26",
+      "title": "Thin CLI, same brain",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "27",
+      "title": "Review when you open",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "28",
+      "title": "Last head in Postgres",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "29",
+      "title": "Huge PRs stay honest",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "30",
+      "title": "AGENTS.md from base",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "31",
+      "title": "Ticket from Fixes #N",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "32",
+      "title": "CI logs \u2014 not yet",
+      "historicalDecision": "HOLD",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "33",
+      "title": "No labels zoo",
+      "historicalDecision": "CUT",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "34",
+      "title": "Suggestions \u2014 after trust",
+      "historicalDecision": "HOLD",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "35",
+      "title": "GitHub only",
+      "historicalDecision": "CUT",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "36",
+      "title": "Repo auto \u2014 file, not panels",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "37",
+      "title": "Chat sinks \u2014 cut",
+      "historicalDecision": "CUT",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "38",
+      "title": "Dashboard \u2014 Sample KPIs",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "39",
+      "title": "PR list \u2014 GitHub is viewer",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "40",
+      "title": "Pause \u2014 not yet",
+      "historicalDecision": "HOLD",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "41",
+      "title": "Fork hold \u2014 live path",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "42",
+      "title": "Fence PR prose",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "43",
+      "title": "Lease \u2014 ship 22",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "44",
+      "title": "Redact on errors",
+      "historicalDecision": "GO",
+      "status": "partial",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "45",
+      "title": "Keys on your VM",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "46",
+      "title": "Host-only denylist",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "47",
+      "title": "Durable KPIs",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "48",
+      "title": "OTel / Grafana \u2014 not yet",
+      "historicalDecision": "CUT",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "49",
+      "title": "Install + cheat sheet truth",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "50",
+      "title": "Curated models example",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "51",
+      "title": "Language \u2014 English only",
+      "historicalDecision": "CUT",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "52",
+      "title": "Ignore rules \u2014 not yet",
+      "historicalDecision": "HOLD",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "53",
+      "title": "Thin admin shell",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "54",
+      "title": "Stub smoke webhook\u2192comment",
+      "historicalDecision": "GO",
+      "status": "partial; working bounded runtime, see worker-runbook and delivery gates",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "55",
+      "title": "Purity \u2014 your App, your keys, your VM",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "56",
+      "title": "Brand continuity into admin",
+      "historicalDecision": "GO",
+      "status": "implemented for core self-hosted workflow; see docs/readiness.md for limits",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "57",
+      "title": "Multi-specialist \u2192 judge \u2014 not yet",
+      "historicalDecision": "HOLD",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "58",
+      "title": "Coolify + Hermes wedge",
+      "historicalDecision": "GO",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "59",
+      "title": "Test discipline \u2014 glue first",
+      "historicalDecision": "GO",
+      "status": "partial",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    },
+    {
+      "id": "60",
+      "title": "Triage and verify \u2014 cut marketed",
+      "historicalDecision": "CUT",
+      "status": "planned",
+      "productionDecision": "See traceability.md; historical CUT/HOLD may be explicitly superseded"
+    }
+  ],
+  "executionCore": "implemented and deterministically verified with PostgreSQL/pg-boss; live credentialed smoke not performed",
+  "firstInstallTrial": {
+    "command": "bash scripts/try-strivon.sh",
+    "url": "http://localhost:7334",
+    "dockerOnlyHost": true,
+    "isolatedResources": true,
+    "actualBrowserReadiness": true,
+    "repeatPreservesCredentialsAndVolume": true,
+    "adminWizardImplemented": true
+  },
+  "console": {
+    "implemented": true,
+    "providerChoices": 18,
+    "nativeApiKeyProviders": 17,
+    "multipleEncryptedConnections": true,
+    "domainSettings": true,
+    "managedHttpsProxy": "implemented; actual Caddy configuration validated; public issuance not exercised",
+    "designReference": "site/src/app/globals.css; owl/Geist/Vitrum assets reused",
+    "browserWidthsVerified": [
+      375,
+      768,
+      1440
+    ],
+    "externalConnectorsInBrowserTests": "isolated fixtures",
+    "readinessReport": "../../readiness.md"
+  }
+}

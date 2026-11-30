@@ -1,6 +1,6 @@
 import { ButtonLink } from "@/components/button";
 import { ArrowUpRight, GitPullRequest, Server, KeyRound } from "@/components/vitrum-icons";
-import { DitherField } from "@/components/dither-field";
+import { ClosingAnatomy } from "@/components/closing-anatomy";
 
 export function CtaBanner() {
   return (
@@ -15,11 +15,7 @@ export function CtaBanner() {
             <a className="closing-text-link" href="#examples">Explore the commands <ArrowUpRight className="size-4" /></a>
           </div>
         </div>
-        <div className="closing-art" aria-hidden="true">
-          <DitherField variant="band" className="closing-dither" />
-          <div className="closing-icon"><GitPullRequest /></div>
-          <span className="closing-art-caption">READY FOR YOUR NEXT COMMIT</span>
-        </div>
+        <ClosingAnatomy />
         <div className="closing-benefits">
           <div><Server /><span>Your infrastructure</span></div>
           <div><KeyRound /><span>Your model keys</span></div>

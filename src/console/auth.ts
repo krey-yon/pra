@@ -1,0 +1,214 @@
+import { randomBytes, scrypt, timingSafeEqual, createHmac } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { AppError } from "../errors/app-error.ts";
+import { inTransaction } from "../db/transaction.ts";
+import { rootKey, tokenHash, equalTokens, csrfFor } from "./crypto.ts";
+import type { ConsoleSession, LoginResult, Owner } from "./types.ts";
+
+const parameters = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+let activeHashes = 0;
+async function derive(password: string, salt: Buffer): Promise<Buffer> {
+  if (activeHashes >= 8)
+    throw new AppError("rate_limited", "too many authentication attempts; try again later");
+  activeHashes++;
+  try {
+    return await new Promise<Buffer>((resolve, reject) =>
+      scrypt(password, salt, 64, parameters, (error, key) =>
+        error ? reject(error) : resolve(key),
+      ),
+    );
+  } finally {
+    activeHashes--;
+  }
+}
+function emailValue(value: string): string {
+  if (typeof value !== "string")
+    throw new AppError(
+      "invalid_account",
+      "enter a valid email and a password of at least 12 characters",
+    );
+  const email = value.trim().toLowerCase();
+  if (
+    email.length > 254 ||
+    [...email].some((c) => c.charCodeAt(0) < 33 || c.charCodeAt(0) === 127) ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+  )
+    throw invalidAccount();
+  return email;
+}
+function invalidAccount(): AppError {
+  return new AppError(
+    "invalid_account",
+    "enter a valid email and a password of at least 12 characters",
+  );
+}
+function validPassword(value: string): boolean {
+  return typeof value === "string" && value.length >= 12 && Buffer.byteLength(value) <= 1024;
+}
+async function passwordHash(password: string): Promise<string> {
+  const salt = randomBytes(16),
+    key = await derive(password, salt);
+  return `scrypt:32768:8:1:${salt.toString("hex")}:${key.toString("hex")}`;
+}
+async function passwordMatches(password: string, hash: string): Promise<boolean> {
+  const parts = hash.split(":");
+  if (
+    parts.length !== 6 ||
+    parts.slice(0, 4).join(":") !== "scrypt:32768:8:1" ||
+    !/^[a-f0-9]{32}$/.test(parts[4]!) ||
+    !/^[a-f0-9]{128}$/.test(parts[5]!)
+  )
+    throw new AppError("authentication_unavailable", "authentication is unavailable");
+  const candidate = await derive(password, Buffer.from(parts[4]!, "hex"));
+  return timingSafeEqual(candidate, Buffer.from(parts[5]!, "hex"));
+}
+const dummyHash = `scrypt:32768:8:1:${"0".repeat(32)}:${"0".repeat(128)}`;
+
+export class AuthService {
+  private readonly pool: Pool;
+  private readonly key: Buffer;
+  private readonly bootstrapToken: string;
+  constructor(pool: Pool, options: { bootstrapToken: string; encryptionKey: string }) {
+    this.pool = pool;
+    this.key = rootKey(options.encryptionKey);
+    if (!/^[a-f0-9]{64}$/i.test(options.bootstrapToken))
+      throw new AppError("invalid_bootstrap_token", "invalid bootstrap configuration");
+    this.bootstrapToken = options.bootstrapToken;
+  }
+  async hasOwner(): Promise<boolean> {
+    return (await this.pool.query("SELECT 1 FROM strivon.console_user LIMIT 1")).rowCount !== 0;
+  }
+  private async rate(scope: string, ip: string): Promise<void> {
+    const key = createHmac("sha256", this.key)
+      .update(`${scope}:${ip.slice(0, 200)}`)
+      .digest("hex");
+    const result = await this.pool.query<{ attempts: number }>(
+      `INSERT INTO strivon.auth_rate_limit(key_hash,attempts) VALUES($1,1)
+      ON CONFLICT(key_hash) DO UPDATE SET attempts=CASE WHEN auth_rate_limit.window_started_at<clock_timestamp()-interval '10 minutes' THEN 1 ELSE auth_rate_limit.attempts+1 END,
+      window_started_at=CASE WHEN auth_rate_limit.window_started_at<clock_timestamp()-interval '10 minutes' THEN clock_timestamp() ELSE auth_rate_limit.window_started_at END RETURNING attempts`,
+      [key],
+    );
+    if (result.rows[0]!.attempts > 10)
+      throw new AppError("rate_limited", "too many authentication attempts; try again later");
+    // Bounded retention; identifiers are HMACs, never raw addresses.
+    await this.pool.query(
+      "DELETE FROM strivon.auth_rate_limit WHERE window_started_at<clock_timestamp()-interval '1 day'",
+    );
+  }
+  async claimBootstrap(token: string, ip = "unknown"): Promise<string> {
+    await this.rate("bootstrap", ip);
+    if (await this.hasOwner())
+      throw new AppError("registration_closed", "an owner already exists; sign in");
+    if (typeof token !== "string" || !equalTokens(token, this.bootstrapToken))
+      throw new AppError("invalid_bootstrap", "open the setup link printed by the installer");
+    const claim = randomBytes(32).toString("hex");
+    await this.pool.query(
+      "DELETE FROM strivon.bootstrap_claim WHERE expires_at<=clock_timestamp()",
+    );
+    await this.pool.query(
+      "INSERT INTO strivon.bootstrap_claim(token_hash,expires_at) VALUES($1,clock_timestamp()+interval '10 minutes')",
+      [tokenHash(claim)],
+    );
+    return claim;
+  }
+  async validBootstrapClaim(claim: string): Promise<boolean> {
+    if (!/^[a-f0-9]{64}$/.test(claim) || (await this.hasOwner())) return false;
+    return (
+      (
+        await this.pool.query(
+          "SELECT 1 FROM strivon.bootstrap_claim WHERE token_hash=$1 AND expires_at>clock_timestamp()",
+          [tokenHash(claim)],
+        )
+      ).rowCount === 1
+    );
+  }
+  async register(input: {
+    email: string;
+    password: string;
+    claim: string;
+    ip?: string;
+  }): Promise<LoginResult> {
+    await this.rate("register", input.ip ?? "unknown");
+    const email = emailValue(input.email);
+    if (!validPassword(input.password)) throw invalidAccount();
+    if (!/^[a-f0-9]{64}$/.test(input.claim))
+      throw new AppError("invalid_bootstrap", "open the setup link printed by the installer");
+    // No database lock is held during the password KDF.
+    const hash = await passwordHash(input.password);
+    return inTransaction(this.pool, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(736498237402::bigint)");
+      if ((await client.query("SELECT 1 FROM strivon.console_user LIMIT 1")).rowCount)
+        throw new AppError("registration_closed", "an owner already exists; sign in");
+      const claim = await client.query(
+        "DELETE FROM strivon.bootstrap_claim WHERE token_hash=$1 AND expires_at>clock_timestamp() RETURNING token_hash",
+        [tokenHash(input.claim)],
+      );
+      if (claim.rowCount !== 1)
+        throw new AppError(
+          "invalid_bootstrap",
+          "setup authorization expired; open the installer's setup link again",
+        );
+      const org = await client.query<{ id: string }>(
+        "INSERT INTO strivon.organization DEFAULT VALUES RETURNING id",
+      );
+      const orgId = org.rows[0]!.id;
+      const user = await client.query<{ id: string }>(
+        "INSERT INTO strivon.console_user(org_id,email,password_hash) VALUES($1,$2,$3) RETURNING id",
+        [orgId, email, hash],
+      );
+      await client.query("INSERT INTO strivon.app_configuration(org_id) VALUES($1)", [orgId]);
+      await client.query("DELETE FROM strivon.bootstrap_claim");
+      return this.session(client, { id: user.rows[0]!.id, orgId, email });
+    });
+  }
+  async login(input: { email: string; password: string; ip?: string }): Promise<LoginResult> {
+    await this.rate("login", input.ip ?? "unknown");
+    const email =
+      typeof input.email === "string" ? input.email.trim().toLowerCase().slice(0, 254) : "";
+    const password =
+      typeof input.password === "string" && Buffer.byteLength(input.password) <= 1024
+        ? input.password
+        : "";
+    const result = await this.pool.query<{
+      id: string;
+      org_id: string;
+      email: string;
+      password_hash: string;
+    }>("SELECT id,org_id,email,password_hash FROM strivon.console_user WHERE email=$1", [email]);
+    const row = result.rows[0];
+    const matches = await passwordMatches(password, row?.password_hash ?? dummyHash);
+    if (!row || !matches) throw new AppError("invalid_login", "email or password is incorrect");
+    return inTransaction(this.pool, (client) =>
+      this.session(client, { id: row.id, orgId: row.org_id, email: row.email }),
+    );
+  }
+  private async session(client: PoolClient, user: Owner): Promise<LoginResult> {
+    const sessionToken = randomBytes(32).toString("hex");
+    await client.query("DELETE FROM strivon.console_session WHERE expires_at<=clock_timestamp()");
+    await client.query(
+      "INSERT INTO strivon.console_session(token_hash,user_id,expires_at) VALUES($1,$2,clock_timestamp()+interval '12 hours')",
+      [tokenHash(sessionToken), user.id],
+    );
+    return { user, sessionToken, csrfToken: csrfFor(this.key, sessionToken) };
+  }
+  async authenticate(sessionToken: string): Promise<ConsoleSession | null> {
+    if (!/^[a-f0-9]{64}$/.test(sessionToken)) return null;
+    const result = await this.pool.query<{ id: string; org_id: string; email: string }>(
+      `SELECT u.id,u.org_id,u.email FROM strivon.console_session s JOIN strivon.console_user u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp()`,
+      [tokenHash(sessionToken)],
+    );
+    const row = result.rows[0];
+    return row
+      ? {
+          user: { id: row.id, orgId: row.org_id, email: row.email },
+          csrfToken: csrfFor(this.key, sessionToken),
+        }
+      : null;
+  }
+  async logout(token: string): Promise<void> {
+    if (/^[a-f0-9]{64}$/.test(token))
+      await this.pool.query("DELETE FROM strivon.console_session WHERE token_hash=$1", [
+        tokenHash(token),
+      ]);
+  }
+}

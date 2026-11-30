@@ -154,3 +154,12 @@ vite.config.ts.timestamp-*
 # verification artifacts
 .verification/
 *.verification.json
+
+# Host-owned production credentials
+.secrets/
+
+# Isolated first-install Docker trial
+.strivon-trial/
+
+# Installed instance credentials and bootstrap link material
+.strivon/
