@@ -208,30 +208,26 @@ export const CUSTOM_ENDPOINT_PROTOCOLS = [
 export const DOCS_COMMAND_REFERENCE = [
   {
     command: "/review",
-    description: "Run a fresh pull request review on the latest commit and post inline findings.",
+    description: "Run an agentic ReAct pull request review on the latest commit and post verified inline findings.",
+  },
+  {
+    command: "/improve",
+    description: "Focus the review pass on targeted code improvements, refactorings, and concrete fixes.",
   },
   {
     command: "/describe",
-    description: "Generate or update the pull request summary and change walkthrough.",
-  },
-  {
-    command: "/verify",
-    description: "Re-check findings or review state against the current pull request diff.",
+    description: "Generate or refresh the pull request summary, change type tags, and file walkthrough.",
   },
   {
     command: "/ask <question>",
-    description: "Ask a question about the pull request diff directly in the PR conversation.",
+    description: "Ask a question in the PR conversation or inline on a review comment thread.",
   },
   {
-    command: "/triage",
-    description: "Triage findings in the pull request; supports /triage preview and /triage all.",
+    command: "/remember <rule>",
+    description: "Save a repository convention or team rule into PostgreSQL memory for future reviews.",
   },
   {
-    command: "/cancel",
-    description: "Cancel an active queued or running review job for the pull request.",
-  },
-  {
-    command: "/help",
-    description: "List available commands in the pull request thread.",
+    command: "/forget <rule>",
+    description: "Remove a previously saved memory entry or pattern from repository memory.",
   },
 ] as const;

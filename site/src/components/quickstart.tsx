@@ -1,64 +1,26 @@
-import type { ReactNode } from "react";
+import { ChevronRight } from "@/components/vitrum-icons";
 import { ButtonLink } from "@/components/button";
+import { CopyButton } from "@/components/copy-button";
 import { Section, SectionHeading } from "@/components/section";
 import {
   APP_FIELDS,
   COMPOSE_SNIPPET,
   DOCS_URL,
   ENV_SNIPPET,
-  QUICKSTART_HEADING,
   QUICKSTART_INTRO,
   QUICKSTART_STEPS,
   SLASH_COMMANDS,
 } from "@/lib/content";
-import { ChevronRight } from "@/components/vitrum-icons";
 
 const [STEP_ONE, STEP_TWO, STEP_THREE] = QUICKSTART_STEPS;
-
-function Step({
-  n,
-  title,
-  body,
-  children,
-}: {
-  readonly n: string;
-  readonly title: string;
-  readonly body: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <li className="grid gap-6 card p-6 sm:p-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-12">
-      <div>
-        <p className="tabular inline-flex h-7 -rotate-2 items-center rounded-full sky-tint px-2.5 text-xs font-semibold whitespace-nowrap text-accent-text shadow-soft">
-          Step {n}
-        </p>
-        <h3 className="mt-4 text-xl font-medium tracking-[-0.015em] text-text">{title}</h3>
-        <p className="mt-3 text-ui leading-relaxed text-text-secondary">{body}</p>
-      </div>
-      <div className="min-w-0">{children}</div>
-    </li>
-  );
-}
-
-function CodeBlock({ label, code }: { readonly label: string; readonly code: string }) {
-  return (
-    <div className="overflow-hidden rounded-md bg-surface-raised shadow-ring">
-      <div className="flex items-center justify-between border-b border-line px-4 py-2">
-        <p className="text-xs font-medium text-text-tertiary">{label}</p>
-      </div>
-      <pre className="overflow-x-auto px-4 py-3 font-mono text-sm leading-relaxed text-text whitespace-pre-wrap">
-        {code}
-      </pre>
-    </div>
-  );
-}
 
 export function Quickstart() {
   return (
     <Section id="usage" labelledBy="usage-heading">
       <SectionHeading
         id="usage-heading"
-        eyebrow={QUICKSTART_HEADING}
+        eyebrow="[06] QUICKSTART"
+        meta="DOCKER + GITHUB APP"
         title="Three steps from a fresh machine to a review"
         description={QUICKSTART_INTRO}
         action={
@@ -67,25 +29,33 @@ export function Quickstart() {
             variant="secondary"
             trailingIcon={<ChevronRight className="size-4 text-text-tertiary" />}
           >
-            Open the guide
+            Open full docs
           </ButtonLink>
         }
       />
 
-      <ol className="mt-10 space-y-4 sm:mt-12">
-        <Step n={STEP_ONE.n} title={STEP_ONE.title} body={STEP_ONE.body}>
-          <dl className="divide-y divide-line rounded-md bg-surface-raised px-5 shadow-ring">
+      <ol className="mt-6 grid border border-line lg:grid-cols-3">
+        <li className="flex flex-col justify-between gap-4 border-b border-line p-5 lg:border-r lg:border-b-0">
+          <div>
+            <span className="font-mono text-[11px] font-semibold tracking-wider text-accent-text uppercase">
+              STEP {STEP_ONE.n}
+            </span>
+            <h3 className="mt-1.5 text-base font-semibold text-text">{STEP_ONE.title}</h3>
+            <p className="mt-2 text-xs leading-relaxed text-text-secondary sm:text-sm">
+              {STEP_ONE.body}
+            </p>
+          </div>
+          <dl className="divide-y divide-dashed divide-line border border-line bg-bg px-3.5 py-1.5 font-mono text-xs">
             {APP_FIELDS.map((field) => (
-              <div
-                key={field.label}
-                className="grid gap-1 py-4 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-4"
-              >
-                <dt className="text-xs font-medium text-text-tertiary sm:pt-0.5">{field.label}</dt>
+              <div key={field.label} className="py-2">
+                <dt className="text-[10px] tracking-wider text-text-tertiary uppercase">
+                  {field.label}
+                </dt>
                 <dd
                   className={
                     field.mono
-                      ? "font-mono text-sm break-words text-accent-text"
-                      : "text-sm leading-relaxed text-text-secondary"
+                      ? "mt-0.5 break-all text-accent-text"
+                      : "mt-0.5 leading-relaxed text-text"
                   }
                 >
                   {field.value}
@@ -93,27 +63,62 @@ export function Quickstart() {
               </div>
             ))}
           </dl>
-        </Step>
+        </li>
 
-        <Step n={STEP_TWO.n} title={STEP_TWO.title} body={STEP_TWO.body}>
-          <div className="space-y-4">
-            <CodeBlock label="Terminal" code={COMPOSE_SNIPPET} />
-            <div>
-              <p className="mb-2 text-xs font-medium text-text-tertiary">Console onboarding</p>
-              <CodeBlock label="Setup link" code={ENV_SNIPPET} />
-            </div>
+        <li className="flex flex-col justify-between gap-4 border-b border-line p-5 lg:border-r lg:border-b-0">
+          <div>
+            <span className="font-mono text-[11px] font-semibold tracking-wider text-accent-text uppercase">
+              STEP {STEP_TWO.n}
+            </span>
+            <h3 className="mt-1.5 text-base font-semibold text-text">{STEP_TWO.title}</h3>
+            <p className="mt-2 text-xs leading-relaxed text-text-secondary sm:text-sm">
+              {STEP_TWO.body}
+            </p>
           </div>
-        </Step>
+          <div className="space-y-3">
+            <div className="border border-line bg-bg p-3">
+              <div className="flex items-center justify-between gap-2 pb-2">
+                <span className="font-mono text-[10px] tracking-wider text-text-tertiary uppercase">
+                  Terminal
+                </span>
+                <CopyButton text="bash scripts/install.sh" label="Copy" variant="ghost" />
+              </div>
+              <pre className="overflow-x-auto font-mono text-xs leading-relaxed whitespace-pre-wrap text-text">
+                {COMPOSE_SNIPPET}
+              </pre>
+            </div>
+            <pre className="overflow-x-auto border border-line bg-bg p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-text-secondary">
+              {ENV_SNIPPET}
+            </pre>
+          </div>
+        </li>
 
-        <Step n={STEP_THREE.n} title={STEP_THREE.title} body={STEP_THREE.body}>
-          <ul className="flex flex-wrap gap-2">
-            {SLASH_COMMANDS.map((command) => (
-              <li key={command}>
-                <code className="chip font-mono font-medium text-accent-text">{command}</code>
-              </li>
-            ))}
-          </ul>
-        </Step>
+        <li className="flex flex-col justify-between gap-4 p-5">
+          <div>
+            <span className="font-mono text-[11px] font-semibold tracking-wider text-accent-text uppercase">
+              STEP {STEP_THREE.n}
+            </span>
+            <h3 className="mt-1.5 text-base font-semibold text-text">{STEP_THREE.title}</h3>
+            <p className="mt-2 text-xs leading-relaxed text-text-secondary sm:text-sm">
+              {STEP_THREE.body}
+            </p>
+          </div>
+          <div className="border border-line bg-bg p-3.5">
+            <p className="mb-2.5 font-mono text-[10px] tracking-wider text-text-tertiary uppercase">
+              Supported PR &amp; Thread Commands
+            </p>
+            <ul className="grid gap-1.5 font-mono text-xs">
+              {SLASH_COMMANDS.map((command) => (
+                <li
+                  key={command}
+                  className="border border-line bg-surface px-2.5 py-1.5 font-medium text-accent-text"
+                >
+                  {command}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </li>
       </ol>
     </Section>
   );

@@ -2,39 +2,84 @@ export const PRODUCT_NAME = "Strivon";
 export const SITE_ORIGIN = "https://strivon.dev";
 export const DOCS_URL = "/docs";
 
-export const HERO_HEADING = "Strivon: Every pull request gets a reviewer you host";
-export const HERO_HEADING_PILL = "reviewer";
+export const HERO_HEADING = "Strivon: Every pull request gets an agentic reviewer you host";
+export const HERO_HEADING_PILL = "agentic reviewer";
 export const HERO_SUPPORT =
-  "Strivon is a GitHub App that runs on your servers. It reviews each pull request, writes the description, and answers questions in the thread.";
-export const HERO_CTA_NOTE = "No per-seat fee. You pay for your own hosting and model usage.";
+  "Self-hosted GitHub pull request review agent with a ReAct diff engine, repository memory, and a verification gate before any comment posts.";
+export const HERO_CTA_NOTE = "No seat fees. 17 AI providers + custom endpoints. PostgreSQL + Caddy.";
 export const HERO_FIGURE_CAPTION =
-  "Webhooks queue in arrival order. A worker claims one job at a time, so each pull request is reviewed once. Drag the figure to change the arrival rate.";
+  "Signed webhooks queue durably in Postgres via pg-boss, run through bounded ReAct inspection, and clear an adversarial reflection gate.";
 
-export const FEATURES = [
+export type PipelineStep = {
+  readonly n: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly traceLabel: string;
+  readonly trace: string;
+};
+
+export const FEATURES: readonly PipelineStep[] = [
   {
+    n: "01",
     title: "Deploy once on servers you control",
     detail:
-      "Install Strivon next to the rest of your stack. The GitHub App key and your model keys stay in your environment.",
+      "Install Strivon with Docker, PostgreSQL, and bundled Caddy HTTPS. Finish setup via a single-use #setup=... link; GitHub App and model keys stay encrypted on your machine.",
+    traceLabel: "STEP 01 / 05 · HOST ISOLATION",
+    trace: `runtime:
+  queue: postgresql (pg-boss)
+  proxy: caddy auto-https
+  credentials: encrypted_local_vault
+network:
+  outbound: configured_model_provider_only`,
   },
   {
-    title: "A pull request opens",
+    n: "02",
+    title: "Webhooks filter noise before tokens spend",
     detail:
-      "Strivon starts a review when the pull request opens, or when someone approves it, depending on your settings. It adds a reaction so the author knows work has started.",
+      "Signed pull_request and comment events enqueue a durable run. Lockfiles, build artifacts, and vendored paths are stripped deterministically, grouping large diffs into cohesive review bundles.",
+    traceLabel: "STEP 02 / 05 · DETERMINISTIC INTAKE",
+    trace: `event: pull_request.opened
+admission:
+  hmac_sha256: verified
+  noise_filter: lockfiles, dist/, snapshots excluded
+  bundles: ["core-config", "worker-lifecycle"]`,
   },
   {
-    title: "It reads the diff",
+    n: "03",
+    title: "Agentic ReAct inspection + repo memory",
     detail:
-      "Strivon checks the changed code for bugs and correctness problems. When the diff touches risky APIs, it runs a security pass too.",
+      "Inspects explicit line-numbered hunks, reads full files and callers via read-only GitHub API tools, and loads .strivon.yml, AGENTS.md, CLAUDE.md, plus prior team memory.",
+    traceLabel: "STEP 03 / 05 · BOUNDED REACT LOOP",
+    trace: `tools_readonly:
+  - readFile("src/config.ts", 60, 120)
+  - searchCode("settingsLock")
+memory_loaded:
+  rules: [".strivon.yml", "AGENTS.md"]
+  learned: ["Serialize shared cache writes"]`,
   },
   {
-    title: "Findings land on the changed lines",
+    n: "04",
+    title: "Verification & adversarial reflection gate",
     detail:
-      "Each finding is an inline comment on the line it is about, with a summary in the conversation. Comment /describe, /ask, or /triage for more.",
+      "Before publishing, findings are checked against valid diff hunks, deduplicated against prior PR threads, and pruned by a reflection pass so weak claims never post.",
+    traceLabel: "STEP 04 / 05 · VERIFICATION GATE",
+    trace: `candidates: 4 -> verified: 2
+checks:
+  - hunk_anchor: src/config.ts:84 (valid)
+  - dedupe_prior_comments: passed
+  - reflection_confidence: 0.91 -> POST_INLINE`,
   },
   {
-    title: "Large changes get a partial review",
+    n: "05",
+    title: "In-thread replies & durable team learning",
     detail:
-      "When a diff is too big to read in full, Strivon reviews what it can and lists the files it skipped.",
+      "Reply inline to ask follow-up questions, use /improve for targeted fixes, or tell Strivon /remember and /forget so conventions persist across future commits.",
+    traceLabel: "STEP 05 / 05 · CROSS-RUN MEMORY",
+    trace: `thread_reply:
+  trigger: "@strivon /remember Always enforce org_id"
+  persisted_to: postgres.agent_memory
+next_pr:
+  rule_recalled: true`,
   },
 ] as const;
 
@@ -42,17 +87,17 @@ export const PRICING_PLANS = [
   {
     title: "Strivon costs nothing per seat",
     price: "$0 per developer",
-    detail: "Adding a fiftieth developer adds nothing to the Strivon bill.",
+    detail: "Adding a fiftieth developer or an entire org adds nothing to the Strivon bill.",
   },
   {
     title: "You pay your own vendors",
-    price: "Hosting and model usage",
-    detail: "You pay for the server, the Postgres database, and the model provider.",
+    price: "Hosting + model usage",
+    detail: "You pay only for your VPS, PostgreSQL storage, and the AI tokens your PRs use.",
   },
   {
     title: "Your network, your provider",
-    price: "No third-party data path",
-    detail: "Review traffic goes only to the model provider you configure.",
+    price: "Direct data path",
+    detail: "Review traffic flows straight from your host to your configured model provider.",
   },
 ] as const;
 
@@ -60,58 +105,59 @@ export const FAQ_ITEMS = [
   {
     question: "What is Strivon?",
     answer:
-      "A GitHub App you run on your own servers. You connect GitHub and a model provider, and it posts reviews, descriptions, and answers on your pull requests.",
+      "A self-hosted GitHub App review agent. You deploy it on your own infrastructure, connect 1 of 17+ AI providers or custom endpoints, and get verified inline reviews, summaries, and thread answers.",
+  },
+  {
+    question: "How does Strivon reduce noisy AI comments?",
+    answer:
+      "Every finding must anchor to a valid line-numbered hunk, clear deduplication against existing PR comments and memory, and survive an adversarial reflection pass before posting.",
   },
   {
     question: "Is Strivon a self-hosted alternative to CodeRabbit?",
     answer:
-      "Yes. It reviews pull requests, comments on changed lines, writes summaries, and answers commands in GitHub. CodeRabbit runs on its servers. Strivon runs on yours, with your credentials and model keys.",
+      "Yes. It reviews pull requests, comments inline on changed lines, summarizes PRs, and responds to commands in GitHub—without routing source code or credentials through third-party SaaS servers.",
   },
   {
-    question: "How does Strivon compare to Greptile?",
+    question: "How does repository memory work?",
     answer:
-      "Greptile is a cloud reviewer that indexes whole repositories. Strivon reads each pull request from its branch and diff, on your servers, with the model provider you choose.",
+      "Strivon loads .strivon.yml, .strivon/rules.md, AGENTS.md, and CLAUDE.md from the base branch, and persists team conventions or dismissed finding rules in PostgreSQL via /remember, /forget, and review-thread dismissals.",
   },
   {
-    question: "Does Strivon replace Cursor Bugbot?",
+    question: "Which AI providers and endpoints are supported?",
     answer:
-      "Bugbot runs inside the Cursor ecosystem. Strivon reviews GitHub pull requests on your own servers with your own model keys, with no editor requirement.",
+      "17 built-in providers—including OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, Groq, xAI, Cerebras, Together, Fireworks—plus custom OpenAI- or Anthropic-compatible HTTPS endpoints.",
   },
   {
-    question: "Which models does Strivon support?",
+    question: "Does Strivon replace Cursor Bugbot or Greptile?",
     answer:
-      "OpenAI, Anthropic, Google, DeepSeek, OpenRouter, Groq, and more. You set the provider and its API key on the machine that runs reviews.",
-  },
-  {
-    question: "Does Strivon only work with GitHub?",
-    answer: "Yes, for now. GitLab and Bitbucket are not supported.",
+      "Bugbot ties into Cursor's editor ecosystem and Greptile indexes repos in the cloud. Strivon inspects diffs and cross-file context directly via read-only GitHub API tools on your own server.",
   },
   {
     question: "Where should I host Strivon?",
     answer:
-      "On a VPS you control, with HTTPS in front of the web process. Hetzner, Hostinger, and DigitalOcean all work. Dokploy or Coolify can handle the domain and the certificate.",
+      "On any Docker host with HTTPS (Hetzner, DigitalOcean, AWS, or an internal VM). Strivon ships with PostgreSQL and bundled Caddy TLS, or sits behind Dokploy, Coolify, or your own reverse proxy.",
   },
 ] as const;
 
 export const QUICKSTART_HEADING = "Installation";
 export const QUICKSTART_INTRO =
-  "You need Docker, a GitHub App, and one model provider key. Start the stack, open the printed setup link, and finish onboarding in the web console.";
+  "Requires Docker, a GitHub App, and one AI provider key. Start the stack, open the printed #setup=... claim link, and finish onboarding in the web console.";
 
 export const QUICKSTART_STEPS = [
   {
     n: "01",
     title: "Create a GitHub App",
-    body: "Register the App, generate a .pem private key, and install it on a test repository. If you install it on selected repositories only, include that one.",
+    body: "Register the App, generate a .pem private key, and install it on target repositories.",
   },
   {
     n: "02",
     title: "Run the installer and open the console",
-    body: "Start Strivon with one command, open the single-use #setup=... link printed in your terminal, and paste your GitHub App credentials and AI provider key in the web console.",
+    body: "Run bash scripts/install.sh (or try-strivon.sh locally), open the single-use #setup=... URL, and save your credentials in the console.",
   },
   {
     n: "03",
-    title: "Open a pull request and comment /help",
-    body: "Comment /help as a repository owner, member, or collaborator. Strivon ignores commands from other accounts.",
+    title: "Open a PR or comment a command",
+    body: "Reviews run automatically on open/push, or comment /review, /improve, /describe, /ask, or /remember as a collaborator.",
   },
 ] as const;
 
@@ -124,7 +170,7 @@ export const APP_FIELDS = [
   },
   {
     label: "Subscribe to",
-    value: "Pull request, Issue comment",
+    value: "Pull request, Issue comment, Pull request review comment",
     mono: false,
   },
 ] as const;
@@ -140,48 +186,45 @@ http://127.0.0.1:7334/#setup=<private-token>
 
 # Configure in the Strivon Console:
 # 1. Create admin account
-# 2. Add GitHub App ID, Webhook Secret & .pem key
-# 3. Save an AI provider key & enable repositories`;
+# 2. Save GitHub App ID, Webhook Secret & .pem key
+# 3. Choose 1 of 17 providers (or custom HTTPS) & enable repos`;
 
 export const SLASH_COMMANDS = [
   "/review",
+  "/improve",
   "/describe",
-  "/verify",
-  "/cancel",
-  "/ask …",
-  "/triage",
-  "/triage preview",
-  "/triage all",
-  "/help",
+  "/ask <question>",
+  "/remember <rule>",
+  "/forget <rule>",
 ] as const;
 
 export const ALTERNATIVE_ROWS = [
   {
     tool: "Strivon",
-    deployment: "Self-hosted",
-    difference: "You run the reviewer, hold the model keys, and pick the provider.",
+    deployment: "Self-hosted (Docker + Postgres)",
+    difference: "You own the runtime, hold your keys, recall repo memory, and pay $0 per seat.",
   },
   {
     tool: "CodeRabbit",
     deployment: "Cloud SaaS, self-host on enterprise plans",
-    difference: "Subscription pricing. Review data goes through their servers.",
+    difference: "Per-seat subscription pricing. Review traffic runs through vendor servers.",
   },
   {
     tool: "Greptile",
     deployment: "Cloud SaaS, self-host option",
-    difference: "Indexes the whole repository for cross-file context.",
+    difference: "Hosted whole-repository indexing pipeline.",
   },
   {
     tool: "Cursor Bugbot",
     deployment: "Cloud, inside the Cursor ecosystem",
-    difference: "Bug-focused review that needs Cursor.",
+    difference: "Bug-focused review tied to Cursor accounts.",
   },
   {
     tool: "Macroscope",
     deployment: "Cloud SaaS",
-    difference: "Hosted GitHub review with a managed pipeline.",
+    difference: "Hosted GitHub review with a managed SaaS pipeline.",
   },
 ] as const;
 
-export const SETUP_PROMPT = `Deploy Strivon (https://strivon.dev) for self-hosted GitHub pull request reviews.
-Use Docker Compose, point a GitHub App webhook at /webhooks, and use my own model provider key.`;
+export const SETUP_PROMPT = `Deploy Strivon (https://strivon.dev) for self-hosted agentic GitHub PR reviews.
+Run bash scripts/install.sh, point a GitHub App webhook at /webhooks, and connect your AI provider key.`;

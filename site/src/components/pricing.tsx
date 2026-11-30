@@ -1,57 +1,44 @@
-import { Server, Shield, Wallet } from "@/components/vitrum-icons";
-import { DitherField } from "@/components/dither-field";
-import { SectionTitle } from "@/components/section";
+import { Section, SectionHeading } from "@/components/section";
 import { PRICING_PLANS } from "@/lib/content";
-
-const PLAN_ICONS = [Wallet, Server, Shield] as const;
 
 export function Pricing() {
   return (
-    <section aria-labelledby="pricing-heading" className="sky-band py-20 sm:py-24 lg:py-30">
-      <DitherField
-        variant="band"
-        className="pointer-events-none absolute inset-0 -z-[1] size-full opacity-[0.16]"
+    <Section id="pricing" labelledBy="pricing-heading">
+      <SectionHeading
+        id="pricing-heading"
+        eyebrow="[03] COST STRUCTURE"
+        meta="ZERO LICENSE OVERHEAD"
+        title="$0 · No per-seat fee"
+        description="Know the exact cost before connecting GitHub or saving an AI provider key."
       />
-      <div id="pricing" className="container-x scroll-mt-5">
-        <div className="mx-auto flex max-w-2xl flex-col items-center text-center">
-          <SectionTitle
-            id="pricing-heading"
-            eyebrow="Pricing"
-            figure={<p className="figure-sky tabular mt-7 mb-2">$0</p>}
-          >
-            No per-seat fee
-          </SectionTitle>
-          <p className="mt-4 max-w-[52ch] text-base leading-relaxed text-text-secondary sm:text-lead">
-            Know the cost before you connect GitHub or add an AI provider.
+
+      <div className="tco-band mt-6 grid items-center gap-6 lg:grid-cols-[240px_1fr]">
+        <div className="border border-wash-strong bg-gradient-to-br from-surface to-wash-mid p-6 text-center">
+          <p className="tabular text-6xl leading-none font-semibold tracking-[-0.05em] text-accent-text">
+            $0
+          </p>
+          <p className="mt-2 font-mono text-xs tracking-wider text-text-secondary uppercase">
+            PER SEAT / FOREVER
           </p>
         </div>
 
-        <ul className="mt-10 grid gap-6 sm:mt-12 md:grid-cols-3 md:gap-6">
-          {PRICING_PLANS.map((plan, index) => {
-            const Icon = PLAN_ICONS[index % PLAN_ICONS.length];
-            const flipped = index % 2 === 1;
-            return (
-              <li key={plan.title} className="flex flex-col rounded-xl bg-surface p-2 shadow-card">
-                <div className="wash wash-clouds flex aspect-[4/3] flex-col items-center justify-center gap-5 rounded-md shadow-soft">
-                  <span
-                    aria-hidden="true"
-                    className="grid size-20 place-items-center rounded-md bg-surface text-accent-text shadow-card"
-                  >
-                    <Icon className="size-9" />
-                  </span>
-                  <span className="rounded-full bg-surface px-3 py-1 text-xs font-medium whitespace-nowrap text-accent-text shadow-soft">
-                    {plan.price}
-                  </span>
-                </div>
-                <div className={`flex-1 px-3 ${flipped ? "order-first pt-3 pb-4" : "pt-4 pb-3"}`}>
-                  <h3 className="text-lead leading-snug font-medium text-text">{plan.title}</h3>
-                  <p className="mt-1.5 text-sm leading-relaxed text-text-secondary">{plan.detail}</p>
-                </div>
-              </li>
-            );
-          })}
+        <ul className="grid gap-2.5">
+          {PRICING_PLANS.map((plan) => (
+            <li
+              key={plan.title}
+              className="grid gap-2 border border-line bg-surface px-4.5 py-3.5 sm:grid-cols-[175px_1fr] sm:items-center sm:gap-4"
+            >
+              <code className="font-mono text-xs font-medium text-accent-text">{plan.price}</code>
+              <div>
+                <h3 className="text-sm font-semibold text-text">{plan.title}</h3>
+                <p className="mt-0.5 text-xs leading-relaxed text-text-secondary sm:text-sm">
+                  {plan.detail}
+                </p>
+              </div>
+            </li>
+          ))}
         </ul>
       </div>
-    </section>
+    </Section>
   );
 }

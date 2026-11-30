@@ -5,19 +5,25 @@ import { DitherField } from "@/components/dither-field";
 import { PRODUCT_NAME } from "@/lib/content";
 
 const GROUPS = [
-  { title: "Product", links: [
-    { href: "/#features", label: "How it works" },
-    { href: "/#examples", label: "Examples" },
-    { href: "/#pricing", label: "Pricing" },
-  ] },
-  { title: "Resources", links: [
-    { href: "/docs", label: "Documentation" },
-    { href: "/#usage", label: "Installation" },
-    { href: "/#faq", label: "Questions & answers" },
-    { href: "/#alternatives", label: "Compare tools" },
-    { href: "/privacy", label: "Privacy" },
-    { href: "/terms", label: "Terms" },
-  ] },
+  {
+    title: "Product",
+    links: [
+      { href: "/#features", label: "Execution pipeline" },
+      { href: "/#examples", label: "Slash commands" },
+      { href: "/#pricing", label: "Cost structure" },
+    ],
+  },
+  {
+    title: "Resources",
+    links: [
+      { href: "/docs", label: "Documentation" },
+      { href: "/#usage", label: "Installation" },
+      { href: "/#faq", label: "Deployment FAQ" },
+      { href: "/#compare", label: "Compare tools" },
+      { href: "/privacy", label: "Privacy" },
+      { href: "/terms", label: "Terms" },
+    ],
+  },
 ] as const;
 
 export function Footer() {
@@ -27,26 +33,70 @@ export function Footer() {
         <div className="footer-grid">
           <div className="footer-about">
             <Link href="/" className="footer-brand" aria-label={`${PRODUCT_NAME} home`}>
-              <Image src="/logo-owl.webp" alt="" width={40} height={40} className="size-10 shrink-0 object-contain" />
+              <Image
+                src="/logo-owl.webp"
+                alt=""
+                width={34}
+                height={34}
+                className="size-8.5 shrink-0 object-contain"
+              />
               <span>{PRODUCT_NAME}</span>
             </Link>
-            <p>A review agent on your side.<br />And on your servers.</p>
-            <a className="footer-contact" href="mailto:hello@strivon.dev">Let’s talk <ArrowUpRight className="size-4" /></a>
+            <p>
+              An agentic review worker on your side.
+              <br />
+              Running on servers and keys you control.
+            </p>
+            <a className="footer-contact" href="mailto:hello@strivon.dev">
+              hello@strivon.dev <ArrowUpRight className="size-3.5" />
+            </a>
           </div>
-          {GROUPS.map(group => (
+
+          {GROUPS.map((group) => (
             <nav key={group.title} aria-label={`Footer ${group.title}`}>
               <h3>{group.title}</h3>
-              <ul>{group.links.map(link => <li key={link.href}><a href={link.href}>{link.label}</a></li>)}</ul>
+              <ul>
+                {group.links.map((link) => (
+                  <li key={link.href}>
+                    <a href={link.href}>{link.label}</a>
+                  </li>
+                ))}
+              </ul>
             </nav>
           ))}
-          <div className="footer-note"><ArrowUpRight className="footer-note-mark" /><p>More thoughtful reviews.<br />Fewer things to worry about.</p><Link href="/#usage">Make it yours <ArrowUpRight className="size-4" /></Link></div>
+
+          <div className="footer-note">
+            <ArrowUpRight className="footer-note-mark" />
+            <p>
+              Verified inline comments.
+              <br />
+              Persistent repo memory. Zero seat fees.
+            </p>
+            <Link href="/#usage">
+              Deploy self-hosted <ArrowUpRight className="size-3.5" />
+            </Link>
+          </div>
         </div>
+
         <div className="footer-signature" aria-hidden="true">
           <DitherField variant="fold" className="footer-dither" />
-          <div className="footer-wordmark">strivon<span>_</span></div>
-          <span className="footer-signoff">A LITTLE MORE CONFIDENCE<br />IN EVERY COMMIT.</span>
+          <div className="footer-wordmark">
+            strivon<span>_</span>
+          </div>
+          <span className="footer-signoff">
+            A LITTLE MORE CONFIDENCE
+            <br />
+            IN EVERY COMMIT.
+          </span>
         </div>
-        <div className="footer-bottom"><span>© 2026 {PRODUCT_NAME}</span><span>Built for GitHub. Hosted by you.</span><a href="#main-content">Back to top <ArrowUpRight className="size-3.5" /></a></div>
+
+        <div className="footer-bottom">
+          <span>&copy; 2026 {PRODUCT_NAME}</span>
+          <span>BUILT FOR GITHUB · POSTGRES + CADDY · BYOK</span>
+          <a href="#main-content">
+            Back to top <ArrowUpRight className="size-3.5" />
+          </a>
+        </div>
       </div>
     </footer>
   );
