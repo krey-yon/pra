@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { logError } from "../log/log.ts";
 
 const maxConnectAttempts = 8;
 const connectRetryDelayMs = 200;
@@ -7,7 +8,18 @@ type AttemptQuery = () => Promise<unknown>;
 type ConnectWait = () => Promise<void>;
 
 export function openDatabasePool(databaseUrl: string): Pool {
-  return new Pool({ connectionString: databaseUrl });
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    max: 10,
+    connectionTimeoutMillis: 5_000,
+    idleTimeoutMillis: 30_000,
+    statement_timeout: 10_000,
+    idle_in_transaction_session_timeout: 10_000,
+  });
+  // Idle socket errors are EventEmitter events, not rejected request promises.
+  // Never serialize the pg error: it can retain connection/credential metadata.
+  pool.on("error", () => logError("database_pool_connection_failed"));
+  return pool;
 }
 
 export async function connectDatabase(
