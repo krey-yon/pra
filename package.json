@@ -36,6 +36,7 @@
     "init:secrets": "node scripts/init-secrets.mjs",
     "test:integration": "vitest run src/db/durable-intake.integration.test.ts src/app/webhook.integration.test.ts src/execution/store.integration.test.ts src/execution/worker.integration.test.ts src/console/identity.integration.test.ts src/console/server.integration.test.ts src/console/worker-runtime.integration.test.ts",
     "check:runtime": "node --input-type=module -e \"await import('./src/app/index.ts'); console.log('Runtime module imports passed');\"",
+    "eval": "node eval/run-eval.ts",
     "try:docker": "bash scripts/try-strivon.sh",
     "install:stack": "bash scripts/install.sh"
   },
