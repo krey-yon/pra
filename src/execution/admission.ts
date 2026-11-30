@@ -67,41 +67,24 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
     if (!actor || actor.endsWith("[bot]") || actor !== sender || !body) return [];
 
     const match =
-      /^\/(review|improve|describe|ask|remember|forget)(?:\s+([\s\S]*))?$/.exec(body.trim());
+      /^\/(review|improve|describe|ask|remember|forget|cancel)(?:\s+([\s\S]*))?$/.exec(body.trim());
     if (!match) return [];
     const rawCommand = match[1]!;
     const arg = match[2]?.trim() ?? "";
 
-    if (rawCommand === "describe" && policy.featureDescribe === "off") return [];
-    if ((rawCommand === "ask" || rawCommand === "remember" || rawCommand === "forget") &&
-      (policy.featureAsk === "off" || !arg)) {
-      return [];
-    }
-
-    const command: Command =
-      rawCommand === "improve"
-        ? "review"
-        : rawCommand === "remember" || rawCommand === "forget"
-          ? "ask"
-          : (rawCommand as Command);
-
-    const question =
-      rawCommand === "ask"
-        ? arg
-        : rawCommand === "remember" || rawCommand === "forget"
-          ? `/${rawCommand} ${arg}`
-          : null;
+    const parsed = mapSlashCommand(rawCommand, arg, policy);
+    if (!parsed) return [];
 
     return [
       {
         ...common,
         prNumber: p.issueNumber,
-        command,
+        command: parsed.command,
         requestedHead: null,
         actor,
-        question,
-        dedupeKey: `comment:${p.commentId}:${command}`,
-        ...(rawCommand === "improve" ? { reviewMode: "improve" as const } : {}),
+        question: parsed.question,
+        dedupeKey: `comment:${p.commentId}:${parsed.dedupeSuffix}`,
+        ...(parsed.reviewMode ? { reviewMode: parsed.reviewMode } : {}),
       },
     ];
   }
@@ -121,40 +104,28 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
     if (!actor || actor.endsWith("[bot]") || actor !== sender || !commentPath || !body) return [];
 
     const trimmed = body.trim();
-    const slash = /^\/(review|improve|ask|remember|forget)(?:\s+([\s\S]*))?$/.exec(trimmed);
+    const slash = /^\/(review|improve|ask|remember|forget|cancel)(?:\s+([\s\S]*))?$/.exec(trimmed);
     const inReplyToId = positive(p.inReplyToId) ? p.inReplyToId : null;
     const commentLine = positive(p.commentLine) ? p.commentLine : null;
 
     if (slash) {
       const rawCommand = slash[1]!;
       const arg = slash[2]?.trim() ?? "";
-      if ((rawCommand === "ask" || rawCommand === "remember" || rawCommand === "forget") && !arg) {
-        return [];
-      }
-      const command: Command =
-        rawCommand === "improve"
-          ? "review"
-          : rawCommand === "remember" || rawCommand === "forget"
-            ? "ask"
-            : (rawCommand as Command);
+      const parsed = mapSlashCommand(rawCommand, arg, policy);
+      if (!parsed) return [];
       return [
         {
           ...common,
           prNumber: p.pullRequestNumber,
-          command,
+          command: parsed.command,
           requestedHead: null,
           actor,
-          question:
-            command === "ask"
-              ? rawCommand === "ask"
-                ? arg
-                : `/${rawCommand} ${arg}`
-              : null,
-          dedupeKey: `review_comment:${p.commentId}:${command}`,
-          replyToCommentId: command === "ask" ? (inReplyToId ?? p.commentId) : null,
+          question: parsed.question,
+          dedupeKey: `review_comment:${p.commentId}:${parsed.dedupeSuffix}`,
+          replyToCommentId: parsed.command === "ask" ? (inReplyToId ?? p.commentId) : null,
           commentPath,
           commentLine,
-          ...(rawCommand === "improve" ? { reviewMode: "improve" as const } : {}),
+          ...(parsed.reviewMode ? { reviewMode: parsed.reviewMode } : {}),
         },
       ];
     }
@@ -178,4 +149,67 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
   }
 
   return [];
+}
+
+function mapSlashCommand(
+  rawCommand: string,
+  arg: string,
+  policy: Config,
+): {
+  command: Command;
+  question: string | null;
+  reviewMode?: RunInput["reviewMode"];
+  dedupeSuffix: string;
+} | null {
+  if (rawCommand === "describe" && policy.featureDescribe === "off") return null;
+  if (
+    (rawCommand === "ask" || rawCommand === "remember" || rawCommand === "forget") &&
+    (policy.featureAsk === "off" || !arg)
+  ) {
+    return null;
+  }
+  if (rawCommand === "cancel") {
+    return {
+      command: "ask",
+      question: "/cancel",
+      reviewMode: "cancel",
+      dedupeSuffix: "cancel",
+    };
+  }
+  if (rawCommand === "improve") {
+    return {
+      command: "review",
+      question: null,
+      reviewMode: "improve",
+      dedupeSuffix: "review",
+    };
+  }
+  if (rawCommand === "review") {
+    const isFull = /^full\b/i.test(arg);
+    return {
+      command: "review",
+      question: null,
+      reviewMode: isFull ? "full" : undefined,
+      dedupeSuffix: "review",
+    };
+  }
+  if (rawCommand === "remember" || rawCommand === "forget") {
+    return {
+      command: "ask",
+      question: `/${rawCommand} ${arg}`,
+      dedupeSuffix: "ask",
+    };
+  }
+  if (rawCommand === "ask") {
+    return {
+      command: "ask",
+      question: arg,
+      dedupeSuffix: "ask",
+    };
+  }
+  return {
+    command: "describe",
+    question: null,
+    dedupeSuffix: "describe",
+  };
 }

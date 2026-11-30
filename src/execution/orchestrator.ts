@@ -1,6 +1,14 @@
 import { AppError } from "../errors/app-error.ts";
+import { severityAtLeast } from "../runtime/repo-policy.ts";
 import { PublicationNotSent } from "./publication-error.ts";
-import type { RuntimeDependencies, RunLease, Snapshot } from "./contracts.ts";
+import type {
+  CheckRunOutcome,
+  GeneratedOutput,
+  RepoPolicy,
+  RuntimeDependencies,
+  RunLease,
+  Snapshot,
+} from "./contracts.ts";
 import type { ExecutionStore } from "./store.ts";
 
 const permanentErrors = new Set([
@@ -89,6 +97,9 @@ async function performRun(
     return;
   }
   signal.throwIfAborted();
+  if (run.command === "review" && run.reviewMode !== "full" && !run.previousReviewedHead) {
+    run.previousReviewedHead = await store.lastCompletedReviewHead(run).catch(() => null);
+  }
   const snapshot: Snapshot = await deps.scm.snapshot(run, signal);
   if (
     snapshot.state !== "open" ||
@@ -122,7 +133,21 @@ async function performRun(
   }
   if (!run.output) {
     await store.setHead(lease, snapshot.headSha);
-    if (deps.memory) {
+    if (run.reviewMode === "cancel") {
+      const count = await store.cancelActiveRuns(run);
+      await store.saveOutput(lease, {
+        body:
+          count > 0
+            ? `Cancelled ${count} active Strivon run${count === 1 ? "" : "s"} on PR #${run.prNumber}.`
+            : `No active Strivon review runs were queued or in progress on PR #${run.prNumber}.`,
+        findings: [],
+        partial: false,
+        usage: null,
+      });
+    } else if (run.command === "review") {
+      await deps.scm.publishCheckRun?.(run, "in_progress", undefined, signal);
+    }
+    if (!run.output && deps.memory) {
       const feedback = await deps.memory.applyFeedback(run).catch(() => ({
         handled: false,
         responseBody: undefined,
@@ -163,9 +188,49 @@ async function performRun(
   if (signal.aborted) throw new PublicationNotSent("execution_aborted");
   const externalId = await deps.scm.publish(run, run.output!, publication.marker, signal);
   await store.acknowledge(lease, externalId);
+  if (run.command === "review" && run.output) {
+    await deps.scm.publishCheckRun?.(
+      run,
+      "completed",
+      buildCheckRunOutcome(run.output, snapshot.repoPolicy),
+      signal,
+    );
+  }
   if (run.command === "review" && deps.memory && run.output && run.headSha) {
     await deps.memory
       .recordReview(run, run.headSha, run.output.findings, snapshot.files)
       .catch(() => {});
   }
+}
+
+export function buildCheckRunOutcome(
+  output: GeneratedOutput,
+  policy?: RepoPolicy,
+): CheckRunOutcome {
+  const failOn = policy?.failOnSeverity ?? "none";
+  const blockingFindings =
+    failOn === "none" ? [] : output.findings.filter((f) => severityAtLeast(f.severity, failOn));
+  const total = output.findings.length;
+  const title =
+    blockingFindings.length > 0
+      ? `${blockingFindings.length} blocking finding${blockingFindings.length === 1 ? "" : "s"} (${total} total)`
+      : total > 0
+        ? `${total} advisory finding${total === 1 ? "" : "s"}`
+        : "No findings";
+
+  const conclusion: CheckRunOutcome["conclusion"] =
+    blockingFindings.length > 0 ? "failure" : output.partial ? "neutral" : "success";
+
+  const lines = output.findings
+    .slice(0, 12)
+    .map((f) => `- **${f.severity}** \`${f.path}:${f.line}\` — ${f.body}`);
+  const summaryParts = [
+    output.partial ? "Partial review completed under diff budget limits." : "Strivon review completed.",
+    ...(lines.length ? ["", ...lines] : []),
+  ];
+  return {
+    conclusion,
+    title,
+    summary: summaryParts.join("\n"),
+  };
 }

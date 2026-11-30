@@ -296,6 +296,38 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
       "held",
     ]);
   });
+
+  test("newer review commit supersedes stale active review runs and tracks last completed head", async () => {
+    const firstId = await run(fixture("sha-1"));
+    const firstLease = await claim(firstId);
+    await store.setHead(firstLease, "sha-1");
+    await store.saveOutput(firstLease, output);
+    await store.preparePublication(firstLease);
+    await store.acknowledge(firstLease, "rev-1");
+
+    const queuedId = await run(fixture("sha-2"));
+    const nextId = await run(fixture("sha-3"));
+    expect(nextId).not.toBe(queuedId);
+
+    const stale = await pool.query<{ status: string; last_error_code: string }>(
+      "SELECT status, last_error_code FROM strivon.review_run WHERE id=$1",
+      [queuedId],
+    );
+    expect(stale.rows[0]).toEqual({
+      status: "superseded",
+      last_error_code: "superseded_by_newer_commit",
+    });
+
+    const latestLease = await claim(nextId);
+    expect(await store.lastCompletedReviewHead(latestLease.run)).toBe("sha-1");
+
+    const cancelledCount = await store.cancelActiveRuns({
+      ...latestLease.run,
+      id: randomUUID(),
+    });
+    expect(cancelledCount).toBe(1);
+    expect(await store.renew(latestLease)).toBe(false);
+  });
 });
 const output: GeneratedOutput = {
   body: "Verified result",

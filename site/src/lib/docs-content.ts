@@ -208,7 +208,7 @@ export const CUSTOM_ENDPOINT_PROTOCOLS = [
 export const DOCS_COMMAND_REFERENCE = [
   {
     command: "/review",
-    description: "Run an agentic ReAct pull request review on the latest commit and post verified inline findings.",
+    description: "Run an agentic ReAct review (incremental on subsequent pushes; use /review full for the entire PR).",
   },
   {
     command: "/improve",
@@ -229,5 +229,9 @@ export const DOCS_COMMAND_REFERENCE = [
   {
     command: "/forget <rule>",
     description: "Remove a previously saved memory entry or pattern from repository memory.",
+  },
+  {
+    command: "/cancel",
+    description: "Cancel queued or running Strivon executions on the current pull request.",
   },
 ] as const;

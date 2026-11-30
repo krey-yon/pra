@@ -74,6 +74,7 @@ ignore:
   - "**/generated/**"
   - docs/*.md
 min_severity: medium
+fail_on: high
 max_findings: 8
 verify_findings: true
 enable_suggestions: false
@@ -82,6 +83,7 @@ extra_instructions: |
   Flag any unvalidated external URL fetches.
 `);
   expect(policy.minSeverity).toBe("medium");
+  expect(policy.failOnSeverity).toBe("high");
   expect(policy.maxFindings).toBe(8);
   expect(policy.verifyFindings).toBe(true);
   expect(policy.enableSuggestions).toBe(false);

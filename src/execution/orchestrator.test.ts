@@ -7,7 +7,7 @@ import type {
   RuntimeDependencies,
   Snapshot,
 } from "./contracts.ts";
-import { executeRun } from "./orchestrator.ts";
+import { buildCheckRunOutcome, executeRun } from "./orchestrator.ts";
 import type { ExecutionStore } from "./store.ts";
 
 function makeStore(initialRun: Run) {
@@ -18,6 +18,8 @@ function makeStore(initialRun: Run) {
     claimRun: vi.fn(async () => lease),
     renew: vi.fn(async () => true),
     getPublication: vi.fn(async () => null),
+    lastCompletedReviewHead: vi.fn(async () => null),
+    cancelActiveRuns: vi.fn(async () => 2),
     setHead: vi.fn(async (_l: RunLease, head: string) => {
       run.headSha = head;
     }),
@@ -210,4 +212,133 @@ test("orchestrator fast-handles /remember without invoking LLM and holds non-bot
   });
 
   expect(nonBotReply.statuses).toContain("held:reply_not_addressed_to_agent");
+});
+
+test("orchestrator handles /cancel after permission check and publishes configurable Check Runs", async () => {
+  const cancelRun = makeStore({
+    id: "run-cancel",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 4,
+    command: "ask",
+    requestedHead: null,
+    headSha: null,
+    actor: "maintainer",
+    question: "/cancel",
+    reviewMode: "cancel",
+    dedupeKey: "comment:99:cancel",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+
+  const generate = vi.fn(async () => ({
+    body: "unused",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
+  const publish = vi.fn(async () => "comment-cancel");
+
+  await executeRun(cancelRun.store, "run-cancel", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish,
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate },
+  });
+
+  expect(generate).not.toHaveBeenCalled();
+  expect(cancelRun.run.output?.body).toContain("Cancelled 2 active Strivon runs");
+  expect(publish).toHaveBeenCalledTimes(1);
+
+  const reviewRun = makeStore({
+    id: "run-check",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 4,
+    command: "review",
+    requestedHead: "head-2",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-2",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+  (reviewRun.store.lastCompletedReviewHead as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+    "head-1",
+  );
+
+  const publishCheckRun = vi.fn<NonNullable<RuntimeDependencies["scm"]["publishCheckRun"]>>(
+    async () => {},
+  );
+  let seenPrevHead: string | null | undefined;
+  await executeRun(reviewRun.store, "run-check", {
+    scm: {
+      snapshot: vi.fn(async (r: Run): Promise<Snapshot> => {
+        seenPrevHead = r.previousReviewedHead;
+        return {
+          ...baseSnapshot,
+          headSha: "head-2",
+          repoPolicy: {
+            ignorePatterns: [],
+            extraInstructions: "",
+            maxFindings: 20,
+            minSeverity: "low" as const,
+            failOnSeverity: "high" as const,
+            verifyFindings: true,
+            enableSuggestions: true,
+          },
+        };
+      }),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-2", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-1"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      publishCheckRun,
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "Review",
+        findings: [{ path: "src/a.ts", line: 1, body: "High bug", severity: "high" as const }],
+        partial: false,
+        usage: null,
+      })),
+    },
+  });
+
+  expect(seenPrevHead).toBe("head-1");
+  expect(publishCheckRun).toHaveBeenCalledTimes(2);
+  expect(publishCheckRun.mock.calls[0]?.[1]).toBe("in_progress");
+  expect(publishCheckRun.mock.calls[1]?.[1]).toBe("completed");
+  expect(publishCheckRun.mock.calls[1]?.[2]).toMatchObject({ conclusion: "failure" });
+
+  expect(
+    buildCheckRunOutcome(
+      {
+        body: "Advisory",
+        findings: [{ path: "src/a.ts", line: 1, body: "Minor", severity: "low" }],
+        partial: false,
+        usage: null,
+      },
+      {
+        ignorePatterns: [],
+        extraInstructions: "",
+        maxFindings: 20,
+        minSeverity: "low",
+        failOnSeverity: "none",
+        verifyFindings: true,
+        enableSuggestions: true,
+      },
+    ).conclusion,
+  ).toBe("success");
 });

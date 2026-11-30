@@ -236,3 +236,57 @@ test.each([".", ".."])(
     expect(fetcher).not.toHaveBeenCalled();
   },
 );
+
+test("snapshot uses incremental compare diff when previousReviewedHead is present and falls back on 404", async () => {
+  const { gateway, fetcher } = setup((path) => {
+    if (path.includes("/compare/prev-sha...head")) {
+      return { status: "ahead", files: [{ filename: "inc.ts", patch: "@@ -1 +1 @@\n-a\n+b" }] };
+    }
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return pr("head", false);
+  });
+  const incSnap = await gateway.snapshot(
+    { ...run, previousReviewedHead: "prev-sha" },
+    AbortSignal.timeout(1000),
+  );
+  expect(incSnap.incrementalFromSha).toBe("prev-sha");
+  expect(incSnap.files.map((f) => f.path)).toEqual(["inc.ts"]);
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/pulls/2/files"))).toBe(false);
+
+  const fallback = setup((path) => {
+    if (path.includes("/compare/missing-sha...head")) return new Response("", { status: 404 });
+    if (path.includes("/files?")) {
+      return [{ filename: "full.ts", patch: "@@ -1 +1 @@\n-a\n+b" }];
+    }
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return pr("head", false);
+  });
+  const fullSnap = await fallback.gateway.snapshot(
+    { ...run, previousReviewedHead: "missing-sha" },
+    AbortSignal.timeout(1000),
+  );
+  expect(fullSnap.incrementalFromSha).toBeUndefined();
+  expect(fullSnap.files.map((f) => f.path)).toEqual(["full.ts"]);
+});
+
+test("publishCheckRun posts check run status and degrades gracefully on 403 permission denial", async () => {
+  const { gateway, fetcher } = setup(() => ({ id: 999 }));
+  await gateway.publishCheckRun?.(
+    run,
+    "completed",
+    { conclusion: "success", title: "No findings", summary: "Strivon review completed." },
+    AbortSignal.timeout(1000),
+  );
+  const postCall = fetcher.mock.calls.find(([url]) => String(url).endsWith("/check-runs"));
+  expect(postCall).toBeDefined();
+
+  const denied = setup(() => new Response("", { status: 403 }));
+  await expect(
+    denied.gateway.publishCheckRun?.(
+      run,
+      "completed",
+      { conclusion: "failure", title: "1 blocking", summary: "Issue" },
+      AbortSignal.timeout(1000),
+    ),
+  ).resolves.toBeUndefined();
+});

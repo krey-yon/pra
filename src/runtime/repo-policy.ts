@@ -5,6 +5,7 @@ export const DEFAULT_REPO_POLICY: RepoPolicy = {
   extraInstructions: "",
   maxFindings: 20,
   minSeverity: "low",
+  failOnSeverity: "none",
   verifyFindings: true,
   enableSuggestions: true,
 };
@@ -90,6 +91,10 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     } else if (key === "min_severity") {
       const lower = unquote(val).toLowerCase();
       if (lower === "low" || lower === "medium" || lower === "high") policy.minSeverity = lower;
+    } else if (key === "fail_on" || key === "fail_on_severity") {
+      const lower = unquote(val).toLowerCase();
+      if (lower === "none" || lower === "off") policy.failOnSeverity = "none";
+      else if (lower === "low" || lower === "medium" || lower === "high") policy.failOnSeverity = lower;
     } else if (key === "verify_findings") {
       if (val === "false") policy.verifyFindings = false;
       else if (val === "true") policy.verifyFindings = true;

@@ -344,21 +344,56 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
   return {
     async snapshot(run, signal) {
       const current = await pr(run, signal);
-      // Paginate up to 5 pages (500 changed files) so large PRs don't lose tail files at page 1.
       const allRawFiles: unknown[] = [];
       let partial = false;
-      for (let page = 1; page <= 5; page++) {
-        const pageItems = await api(
-          run,
-          `${base(run)}/pulls/${run.prNumber}/files?per_page=100&page=${page}`,
-          signal,
-        );
-        if (!Array.isArray(pageItems)) throw malformed();
-        allRawFiles.push(...pageItems);
-        if (pageItems.length < 100) break;
-        if (page === 5 && current.changedFiles > allRawFiles.length) partial = true;
+      let incrementalFromSha: string | null = null;
+
+      if (
+        run.command === "review" &&
+        run.reviewMode !== "full" &&
+        run.previousReviewedHead &&
+        run.previousReviewedHead !== current.headSha
+      ) {
+        try {
+          const rawCmp = await api(
+            run,
+            `${base(run)}/compare/${encodeURIComponent(run.previousReviewedHead)}...${encodeURIComponent(current.headSha)}`,
+            signal,
+            "GET",
+            undefined,
+            true,
+          );
+          const cmp = rawCmp ? record(rawCmp) : null;
+          if (
+            cmp &&
+            cmp.status !== "diverged" &&
+            Array.isArray(cmp.files) &&
+            cmp.files.length > 0 &&
+            cmp.files.length < 300
+          ) {
+            allRawFiles.push(...cmp.files);
+            incrementalFromSha = run.previousReviewedHead;
+          }
+        } catch {
+          // Force push, deleted base commit, or compare API failure safely falls back to full PR diff.
+        }
       }
-      if (current.changedFiles > allRawFiles.length && allRawFiles.length >= 500) partial = true;
+
+      if (!incrementalFromSha) {
+        // Paginate up to 5 pages (500 changed files) so large PRs don't lose tail files at page 1.
+        for (let page = 1; page <= 5; page++) {
+          const pageItems = await api(
+            run,
+            `${base(run)}/pulls/${run.prNumber}/files?per_page=100&page=${page}`,
+            signal,
+          );
+          if (!Array.isArray(pageItems)) throw malformed();
+          allRawFiles.push(...pageItems);
+          if (pageItems.length < 100) break;
+          if (page === 5 && current.changedFiles > allRawFiles.length) partial = true;
+        }
+        if (current.changedFiles > allRawFiles.length && allRawFiles.length >= 500) partial = true;
+      }
 
       // Load trusted repo policy & root instructions from baseSha before filtering diffs.
       let repoPolicy: RepoPolicy = { ...DEFAULT_REPO_POLICY, ignorePatterns: [] };
@@ -520,6 +555,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         ...current,
         files,
         partial,
+        ...(incrementalFromSha ? { incrementalFromSha } : {}),
         trustedInstructions,
         skippedFiles,
         commitMessages,
@@ -645,6 +681,36 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         if (entries.length < 100) return { kind: "absent" };
       }
       return { kind: "unknown" };
+    },
+
+    async publishCheckRun(run, status, outcome, signal = AbortSignal.timeout(10_000)): Promise<void> {
+      if (!run.headSha) return;
+      try {
+        await api(
+          run,
+          `${base(run)}/check-runs`,
+          signal,
+          "POST",
+          {
+            name: "Strivon Review",
+            head_sha: run.headSha,
+            status,
+            ...(status === "completed" && outcome
+              ? {
+                  conclusion: outcome.conclusion,
+                  completed_at: new Date().toISOString(),
+                  output: {
+                    title: outcome.title.slice(0, 140),
+                    summary: outcome.summary.slice(0, 8_000),
+                  },
+                }
+              : {}),
+          },
+          true,
+        );
+      } catch {
+        // Check Runs require optional Checks:write permission; degrade gracefully if ungranted.
+      }
     },
   };
 }
