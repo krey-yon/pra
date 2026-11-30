@@ -139,6 +139,7 @@ export type Snapshot = {
   files: SnapshotFile[];
   partial: boolean;
   incrementalFromSha?: string | null;
+  impactSummary?: string;
   trustedInstructions: string;
   skippedFiles?: SkippedFile[];
   commitMessages?: string[];

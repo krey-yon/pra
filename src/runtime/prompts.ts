@@ -17,11 +17,16 @@ export function buildReviewSystemPrompt(options: {
   mode: "review" | "improve";
   enableSuggestions: boolean;
   hasTools: boolean;
+  riskGuidance?: readonly string[];
 }): string {
   const focus =
     options.mode === "improve"
       ? "Focus on high-impact reliability improvements and concrete committable fixes on the changed code."
       : "Review the pull request for consequential software defects, security flaws, concurrency/race issues, resource leaks, broken API contracts, error-handling gaps, and missing critical tests.";
+
+  const adaptiveSection = options.riskGuidance?.length
+    ? ["", "ADAPTIVE RISK FOCUS (triggered by changed paths/APIs):", ...options.riskGuidance.map((g) => `- ${g}`)]
+    : [];
 
   const toolGuidance = options.hasTools
     ? [
@@ -50,6 +55,7 @@ export function buildReviewSystemPrompt(options: {
     "- high: Security vulnerability, auth/permission bypass, crash, data corruption/loss, or guaranteed failure on main path.",
     "- medium: Real edge-case bug, race condition, broken error handling, silent failure, or contract regression.",
     "- low: Meaningful localized bug risk, resource waste, or missing regression test for risky logic.",
+    ...adaptiveSection,
     "",
     toolGuidance,
     "",
@@ -91,15 +97,16 @@ export function buildAskSystemPrompt(hasTools: boolean, isThreadReply: boolean):
 
 export function buildVerifySystemPrompt(): string {
   return [
-    "You are Strivon's strict Verification Gate.",
-    "Evaluate each candidate review finding against the diff hunks, repository rules, and prior PR memory.",
-    "Drop a finding (`keep: false`) if ANY apply:",
+    "You are Strivon's strict Evidence Verification Gate.",
+    "Evaluate each candidate review finding against the diff hunks, <change_impact_summary>, repository rules, and prior PR memory.",
+    "For each finding, establish a concrete `trigger_condition` (input/state causing failure) and classify `evidence_status` (`confirmed`, `refuted`, or `unverified`).",
+    "Drop a finding (`keep: false` or `evidence_status: \"refuted\"`) if ANY apply:",
+    "- It cannot state a plausible concrete `trigger_condition` in the changed execution path.",
     "- It misreads a guard, validation, or fallback that actually prevents the issue.",
-    "- It is speculative without a concrete failure mechanism in the code shown.",
     "- It is a style nit, formatting comment, or generic best-practice lecture.",
     "- It duplicates an already-open or dismissed finding in <prior_pr_findings> / <prior_review_comments> or conflicts with <learned_repo_memory>.",
     "Adjust severity (`high|medium|low`) if over- or under-rated.",
-    'Return ONLY valid JSON: {"decisions":[{"index":0,"keep":true,"severity":"high","reason":"short verification note"}]}',
+    'Return ONLY valid JSON: {"decisions":[{"index":0,"keep":true,"evidence_status":"confirmed","trigger_condition":"concrete trigger path","severity":"high","reason":"short verification note"}]}',
     UNTRUSTED_DATA_BOUNDARY,
   ].join("\n");
 }
@@ -136,6 +143,12 @@ export function formatContextPrompt(options: {
     `</pr_metadata>`,
   ];
   sections.push(metaLines.join("\n"));
+
+  if (snapshot.impactSummary?.trim()) {
+    sections.push(
+      `<change_impact_summary>\n${snapshot.impactSummary.trim().slice(0, 3_000)}\n</change_impact_summary>`,
+    );
+  }
 
   if (snapshot.trustedInstructions.trim()) {
     sections.push(
