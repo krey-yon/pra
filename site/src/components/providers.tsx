@@ -1,30 +1,44 @@
-const PROVIDERS = ["OpenAI", "Anthropic", "Google", "DeepSeek", "OpenRouter", "Groq"] as const;
+const PROVIDERS = [
+  "OpenAI",
+  "Anthropic",
+  "Google Gemini",
+  "DeepSeek",
+  "OpenRouter",
+  "Groq",
+] as const;
 
 export function Providers() {
   return (
-    <section id="providers" aria-labelledby="providers-heading" className="scroll-mt-5">
-      <div className="container-x">
-        <div className="flex flex-col gap-6 border-y border-line py-7 lg:flex-row lg:items-center lg:gap-12">
-          <div className="max-w-sm shrink-0">
-            <h2 id="providers-heading" className="text-sm font-medium text-text">
-              Bring your own model keys
-            </h2>
-            <p className="mt-1 text-label leading-relaxed text-text-secondary">
-              Switch providers by changing one setting. Your GitHub workflow stays the same.
-            </p>
-          </div>
-          <ul
-            className="flex flex-wrap items-center gap-x-9 gap-y-4 text-text-tertiary lg:ml-auto"
-            aria-label="Supported model providers"
-          >
-            {PROVIDERS.map((name) => (
-              <li key={name} className="text-sm font-medium tracking-[-0.01em]">
-                {name}
-              </li>
-            ))}
-            <li className="text-label">and more</li>
-          </ul>
+    <section
+      id="providers"
+      aria-labelledby="providers-heading"
+      className="scroll-mt-16 border-b border-line bg-accent-soft px-4.5 py-5 sm:px-9"
+    >
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <h2 id="providers-heading" className="font-mono text-xs font-semibold tracking-wide text-text uppercase">
+            PROVIDER_CONFIG // Bring your own model keys
+          </h2>
+          <p className="mt-1 text-xs text-text-secondary">
+            Switch providers in the web console. Your GitHub workflow and webhook stay unchanged.
+          </p>
         </div>
+        <ul
+          className="flex flex-wrap items-center gap-2 font-mono text-xs"
+          aria-label="Supported model providers"
+        >
+          {PROVIDERS.map((name) => (
+            <li
+              key={name}
+              className="border border-line bg-surface px-2.5 py-1 text-text"
+            >
+              {name}
+            </li>
+          ))}
+          <li className="border border-dashed border-line bg-surface px-2.5 py-1 text-text-tertiary">
+            +11 more &amp; custom HTTPS
+          </li>
+        </ul>
       </div>
     </section>
   );

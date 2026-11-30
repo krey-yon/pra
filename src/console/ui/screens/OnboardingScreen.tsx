@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Layout, LayoutContent, LayoutHeader } from "@astryxdesign/core/Layout";
 import { Step, Stepper } from "@astryxdesign/core/Stepper";
@@ -42,7 +43,7 @@ export function OnboardingScreen({
   const [repositories, setRepositories] = useState<RepositoryItem[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
   const [reposError, setReposError] = useState("");
-  const [showDomainSetup, setShowDomainSetup] = useState(false);
+  const [domainDialogOpen, setDomainDialogOpen] = useState(false);
 
   useEffect(() => {
     if (step !== 3) return;
@@ -73,7 +74,7 @@ export function OnboardingScreen({
     },
     2: {
       title: "Choose your model.",
-      subtitle: "Connect a provider, select an exact model, and run a live verification test.",
+      subtitle: "Pick a provider and model from the dropdown, then run a live verification test.",
     },
     3: {
       title: "Choose your repositories.",
@@ -105,79 +106,57 @@ export function OnboardingScreen({
         </LayoutHeader>
       }
       content={
-        <LayoutContent padding={6} role="main">
-        <VStack gap={6} maxWidth={1020} className="strivon-center-column">
-          <VStack gap={3}>
-            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-              <Badge variant="neutral" label={`Step ${step} of 3`} />
-              <Text size="sm" color="secondary">
-                Progress saves after each step. Credentials stay encrypted on your host.
-              </Text>
+        <LayoutContent padding={5} role="main">
+          <VStack gap={5} maxWidth={960} className="strivon-center-column">
+            <VStack gap={3}>
+              <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                <Badge variant="neutral" label={`Step ${step} of 3`} />
+                <Text size="sm" color="secondary">
+                  Credentials stay encrypted on your host.
+                </Text>
+              </HStack>
+
+              <Stepper
+                activeStep={step - 1}
+                orientation="horizontal"
+                density="compact"
+                label="Instance setup steps"
+              >
+                <Step
+                  step={0}
+                  label="GitHub App"
+                  description={setup.setup.githubConfigured ? "Verified" : "App ID & key"}
+                  status={setup.setup.githubConfigured ? "success" : undefined}
+                />
+                <Step
+                  step={1}
+                  label="Model provider"
+                  description={setup.setup.providerConfigured ? "Tested" : "Provider & API key"}
+                  status={setup.setup.providerConfigured ? "success" : undefined}
+                />
+                <Step step={2} label="Repositories" description="Enable reviews" />
+              </Stepper>
+            </VStack>
+
+            <HStack hAlign="between" vAlign="end" wrap="wrap" gap={3}>
+              <VStack gap={0.5}>
+                <Heading level={1} type="display-3">
+                  {headings[step].title}
+                </Heading>
+                <Text color="secondary">{headings[step].subtitle}</Text>
+              </VStack>
+              {step === 1 ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  label={setup.network.publicUrl ? "HTTPS domain configured…" : "Set up public domain…"}
+                  onClick={() => setDomainDialogOpen(true)}
+                />
+              ) : null}
             </HStack>
 
-            <Stepper
-              activeStep={step - 1}
-              orientation="horizontal"
-              density="balanced"
-              label="Instance setup steps"
-            >
-              <Step
-                step={0}
-                label="GitHub App"
-                description={setup.setup.githubConfigured ? "Verified" : "App ID & key"}
-                status={setup.setup.githubConfigured ? "success" : undefined}
-              />
-              <Step
-                step={1}
-                label="Model provider"
-                description={setup.setup.providerConfigured ? "Tested" : "Provider & API key"}
-                status={setup.setup.providerConfigured ? "success" : undefined}
-              />
-              <Step
-                step={2}
-                label="Repositories"
-                description="Enable reviews"
-              />
-            </Stepper>
-          </VStack>
-
-          <VStack gap={1}>
-            <Heading level={1} type="display-3">
-              {headings[step].title}
-            </Heading>
-            <Text color="secondary">{headings[step].subtitle}</Text>
-          </VStack>
-
-          <VStack gap={4} id="setup-content">
-            {step === 1 ? (
-              <>
-                <Card padding={4}>
-                  <VStack gap={3}>
-                    <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                      <VStack gap={0.5}>
-                        <Text weight="medium">Public domain &amp; HTTPS (optional)</Text>
-                        <Text size="sm" color="secondary">
-                          Configure a public HTTPS domain before creating your GitHub App webhook.
-                        </Text>
-                      </VStack>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        label={showDomainSetup ? "Hide domain setup" : "Set up a public domain"}
-                        onClick={() => setShowDomainSetup((v) => !v)}
-                      />
-                    </HStack>
-                    {showDomainSetup ? (
-                      <NetworkSettingsForm
-                        network={setup.network}
-                        onSaved={(nextNet: NetworkSettings) =>
-                          onSetupUpdated({ ...setup, network: nextNet })
-                        }
-                      />
-                    ) : null}
-                  </VStack>
-                </Card>
-
+            <VStack gap={4} id="setup-content">
+              {step === 1 ? (
                 <GithubConnectionForm
                   setup={setup}
                   installations={installations}
@@ -191,50 +170,73 @@ export function OnboardingScreen({
                     if (res.hasRepos) onStepChange(2);
                   }}
                 />
-              </>
-            ) : null}
+              ) : null}
 
-            {step === 2 ? (
-              <ProviderConnectionForm
-                setup={setup}
-                connectionId={null}
-                initialProvider={null}
-                isSettings={false}
-                onBack={() => onStepChange(1)}
-                onSaved={async () => {
-                  await reloadSetup();
-                  onStepChange(3);
-                }}
-              />
-            ) : null}
-
-            {step === 3 ? (
-              reposLoading ? (
-                <Card padding={6}>
-                  <Text color="secondary" role="status">
-                    Loading installed repositories…
-                  </Text>
-                </Card>
-              ) : reposError ? (
-                <Card padding={6}>
-                  <Text id="form-error" role="alert">
-                    {reposError}
-                  </Text>
-                </Card>
-              ) : (
-                <RepositoriesForm
-                  repositories={repositories}
+              {step === 2 ? (
+                <ProviderConnectionForm
+                  setup={setup}
+                  connectionId={null}
+                  initialProvider={null}
                   isSettings={false}
-                  onBack={() => onStepChange(2)}
+                  onBack={() => onStepChange(1)}
                   onSaved={async () => {
-                    await onComplete();
+                    await reloadSetup();
+                    onStepChange(3);
                   }}
                 />
-              )
-            ) : null}
+              ) : null}
+
+              {step === 3 ? (
+                reposLoading ? (
+                  <Card padding={6}>
+                    <Text color="secondary" role="status">
+                      Loading installed repositories…
+                    </Text>
+                  </Card>
+                ) : reposError ? (
+                  <Card padding={6}>
+                    <Text id="form-error" role="alert">
+                      {reposError}
+                    </Text>
+                  </Card>
+                ) : (
+                  <RepositoriesForm
+                    repositories={repositories}
+                    isSettings={false}
+                    onBack={() => onStepChange(2)}
+                    onSaved={async () => {
+                      await onComplete();
+                    }}
+                  />
+                )
+              ) : null}
+            </VStack>
           </VStack>
-        </VStack>
-      </LayoutContent>
+
+          <Dialog
+            isOpen={domainDialogOpen}
+            onOpenChange={setDomainDialogOpen}
+            width={620}
+            purpose="form"
+            padding={5}
+          >
+            <VStack gap={3}>
+              <DialogHeader
+                title="Public domain & HTTPS (optional)"
+                subtitle="Configure a custom domain for GitHub webhooks and automatic TLS."
+                onOpenChange={setDomainDialogOpen}
+              />
+              {domainDialogOpen ? (
+                <NetworkSettingsForm
+                  network={setup.network}
+                  onSaved={(nextNet: NetworkSettings) =>
+                    onSetupUpdated({ ...setup, network: nextNet })
+                  }
+                />
+              ) : null}
+            </VStack>
+          </Dialog>
+        </LayoutContent>
       }
     />
   );

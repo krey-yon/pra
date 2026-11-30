@@ -9,10 +9,10 @@ import { ButtonLink } from "@/components/button";
 import { PRODUCT_NAME } from "@/lib/content";
 
 const NAV = [
-  { href: "/#features", label: "How it works" },
-  { href: "/#examples", label: "Examples" },
-  { href: "/#pricing", label: "Pricing" },
-  { href: "/docs", label: "Docs" },
+  { n: "01", href: "/#features", label: "Pipeline" },
+  { n: "02", href: "/#examples", label: "Commands" },
+  { n: "03", href: "/#pricing", label: "Pricing" },
+  { n: "04", href: "/docs", label: "Docs" },
 ] as const;
 
 export function Header() {
@@ -75,24 +75,28 @@ export function Header() {
         <div className="navbar-shell">
           <Link
             href="/"
-            className="nav-brand flex min-w-0 items-center gap-2.5 rounded-sm text-text"
+            className="nav-brand flex min-w-0 items-center gap-2.5 text-text"
             aria-label={`${PRODUCT_NAME} home`}
           >
             <Image
               src="/logo-owl.webp"
               alt=""
-              width={36}
-              height={36}
-              className="size-9 shrink-0 object-contain"
+              width={32}
+              height={32}
+              className="size-8 shrink-0 object-contain"
               priority
             />
-            <span className="truncate text-ui font-semibold tracking-[-0.01em]">{PRODUCT_NAME}</span>
+            <span className="truncate font-semibold">{PRODUCT_NAME}</span>
+            <span className="hidden border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wider text-text-tertiary uppercase sm:inline-block">
+              SELF-HOSTED
+            </span>
           </Link>
 
           <nav aria-label="Primary" className="nav-links hidden items-center md:flex">
             {NAV.map((item) => (
               <a key={item.href} href={item.href} className="nav-link">
-                {item.label}
+                <span className="font-mono text-[11px] text-accent-text">{item.n}</span>
+                <span>{item.label}</span>
               </a>
             ))}
           </nav>
@@ -100,7 +104,7 @@ export function Header() {
           <div className="nav-actions flex items-center gap-2">
             <ButtonLink
               href="/#usage"
-              className="nav-deploy h-10"
+              className="nav-deploy h-9"
               trailingIcon={<ArrowUpRight className="size-4" />}
               onClick={closeForNavigation}
             >
@@ -109,7 +113,7 @@ export function Header() {
             <button
               ref={menuButton}
               type="button"
-              className="btn btn-ghost size-10 px-0 md:hidden"
+              className="btn btn-ghost size-9 px-0 md:hidden"
               aria-expanded={open}
               aria-controls="mobile-menu"
               aria-label={open ? "Close menu" : "Open menu"}
@@ -136,15 +140,16 @@ export function Header() {
           data-instant={instant}
           className="menu-panel mobile-navigation bg-surface md:hidden"
         >
-          <nav aria-label="Mobile" className="flex flex-col gap-1 p-3">
+          <nav aria-label="Mobile" className="flex flex-col divide-y divide-line">
             {NAV.map((item) => (
               <a
                 key={item.href}
                 href={item.href}
-                className="rounded-sm px-3 py-2 text-ui text-text-secondary hover:bg-surface-hover hover:text-text"
+                className="flex items-center gap-3 px-4 py-3 text-ui text-text-secondary hover:bg-bg hover:text-text"
                 onClick={closeForNavigation}
               >
-                {item.label}
+                <span className="font-mono text-xs text-accent-text">{item.n}</span>
+                <span>{item.label}</span>
               </a>
             ))}
           </nav>

@@ -29,6 +29,9 @@ const PLATE_CSS = `
   .iso-plate:has(.iso-stage:focus-visible) {
     outline: 2px solid #c14b25; outline-offset: 4px; border-radius: 16px;
   }
+  :host, .iso, .iso-plate, .iso-stage, .gm-svg, svg, svg * {
+    cursor: default !important;
+  }
 `;
 
 export function ClosingAnatomy() {

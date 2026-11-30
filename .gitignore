@@ -169,3 +169,4 @@ output/
 themes/strivon/*.html
 themes/strivon/*.png
 themes/strivon/*.pictures.json
+temp/

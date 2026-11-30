@@ -5,12 +5,14 @@ import { Card } from "@astryxdesign/core/Card";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
+import { Popover } from "@astryxdesign/core/Popover";
+import { Slider } from "@astryxdesign/core/Slider";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch, fmtNumber, providerDisplayName } from "../api.ts";
 import type { ModelOption, SavedConnection, SetupPayload } from "../types.ts";
-import { InlineStatusMessage, NativeSelectField } from "./FormPrimitives.tsx";
+import { InlineStatusMessage, SelectorField } from "./FormPrimitives.tsx";
 
 const PROTOCOL_LABELS: Record<string, string> = {
   "openai-completions": "OpenAI Chat Completions",
@@ -59,8 +61,8 @@ export function ProviderConnectionForm({
   const [manualModelId, setManualModelId] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiProtocol, setApiProtocol] = useState("openai-completions");
-  const [contextWindow, setContextWindow] = useState("");
-  const [maxTokens, setMaxTokens] = useState("");
+  const [contextWindow, setContextWindow] = useState("128000");
+  const [maxTokens, setMaxTokens] = useState("4096");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ kind: "idle" | "error" | "success"; text: string }>({
@@ -131,8 +133,10 @@ export function ProviderConnectionForm({
       setManualModelId(saved.modelId || "");
       setApiProtocol(nextProto);
       setBaseUrl(nextBase);
-      setContextWindow(savedManual && saved.contextWindow ? String(saved.contextWindow) : "");
-      setMaxTokens(savedManual && saved.maxTokens ? String(saved.maxTokens) : "");
+      setContextWindow(
+        savedManual && saved.contextWindow ? String(saved.contextWindow) : "128000",
+      );
+      setMaxTokens(savedManual && saved.maxTokens ? String(saved.maxTokens) : "4096");
     }
 
     return () => {
@@ -162,21 +166,18 @@ export function ProviderConnectionForm({
     const trimmed = nextId.trim();
     if (trimmed !== "" && trimmed === savedForProvider.modelId) {
       setContextWindow(
-        savedForProvider.contextWindow ? String(savedForProvider.contextWindow) : "",
+        savedForProvider.contextWindow ? String(savedForProvider.contextWindow) : "128000",
       );
-      setMaxTokens(savedForProvider.maxTokens ? String(savedForProvider.maxTokens) : "");
-    } else if (trimmed !== manualModelId.trim()) {
-      setContextWindow("");
-      setMaxTokens("");
+      setMaxTokens(savedForProvider.maxTokens ? String(savedForProvider.maxTokens) : "4096");
     }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const domProvider =
-      (document.getElementById("model-provider") as HTMLSelectElement | null)?.value ?? provider;
+      (document.getElementById("model-provider") as HTMLInputElement | null)?.value ?? provider;
     let domChoice =
-      (document.getElementById("model-choice") as HTMLSelectElement | null)?.value ?? modelChoice;
+      (document.getElementById("model-choice") as HTMLInputElement | null)?.value ?? modelChoice;
     const domKey =
       (document.getElementById("model-api-key") as HTMLInputElement | null)?.value ?? apiKey;
     const domManualId =
@@ -184,7 +185,7 @@ export function ProviderConnectionForm({
     const domBaseUrl =
       (document.getElementById("model-base-url") as HTMLInputElement | null)?.value ?? baseUrl;
     const domApi =
-      (document.getElementById("model-api") as HTMLSelectElement | null)?.value ?? apiProtocol;
+      (document.getElementById("model-api") as HTMLInputElement | null)?.value ?? apiProtocol;
     const domContext =
       (document.getElementById("model-context-window") as HTMLInputElement | null)?.value ??
       contextWindow;
@@ -234,24 +235,27 @@ export function ProviderConnectionForm({
     }
   }
 
+  const parsedContext = Number(contextWindow) || 128_000;
+  const parsedMaxTokens = Number(maxTokens) || 4096;
+
   return (
-    <Card padding={6}>
+    <Card padding={isSettings ? 4 : 5}>
       <form id="provider-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
-        <VStack gap={5}>
-          <VStack gap={1}>
-            <Heading level={2}>
-              {isSettings ? "Configure model connection" : "Your model provider"}
-            </Heading>
-            <Text size="sm" color="secondary">
-              Choose an API provider or custom HTTPS endpoint. Testing sends one small probe with no
-              repository source.
-            </Text>
-          </VStack>
+        <VStack gap={4}>
+          {!isSettings ? (
+            <VStack gap={0.5}>
+              <Heading level={2}>Your model provider</Heading>
+              <Text size="sm" color="secondary">
+                Select a provider and model. Verification sends one small test probe with no code.
+              </Text>
+            </VStack>
+          ) : null}
 
           <FormLayout>
-            <NativeSelectField
+            <SelectorField
               id="model-provider"
               label="Provider"
+              hasSearch
               value={provider}
               onChange={(val) => {
                 setProvider(val);
@@ -260,8 +264,8 @@ export function ProviderConnectionForm({
               options={providers.map((p) => ({
                 value: p.id,
                 label: p.name || providerDisplayName(p.id, providers),
+                description: p.id === "custom" ? "Custom OpenAI/Anthropic/Google endpoint" : p.id,
               }))}
-              description="17 built-in providers or a custom compatible endpoint."
             />
 
             {modelsLoading ? (
@@ -270,19 +274,24 @@ export function ProviderConnectionForm({
               </Text>
             ) : (
               <VStack gap={3}>
-                <NativeSelectField
+                <SelectorField
                   id="model-choice"
                   label="Model"
+                  hasSearch
                   value={modelChoice}
                   onChange={setModelChoice}
                   options={[
                     ...models.map((m) => ({
                       value: m.id,
-                      label: `${m.name || m.id} · ${m.id}`,
+                      label: m.name || m.id,
+                      description: `${m.id} · ${fmtNumber(m.contextWindow)} ctx`,
                     })),
-                    { value: "__manual__", label: "Enter a model ID manually" },
+                    {
+                      value: "__manual__",
+                      label: "Enter a model ID manually",
+                      description: "Specify custom identifier and token limits",
+                    },
                   ]}
-                  description="Catalog entries provide verified context metadata. The test checks live access."
                 />
 
                 {selectedModel && !isManual ? (
@@ -292,17 +301,31 @@ export function ProviderConnectionForm({
                 ) : null}
 
                 {isManual ? (
-                  <VStack gap={3} padding={4} className="strivon-subpanel">
-                    <TextInput
-                      id="model-id"
-                      htmlName="model-id"
-                      label="Exact model ID"
-                      value={manualModelId}
-                      onChange={handleManualIdChange}
-                      placeholder="Provider's exact model identifier"
-                      autoComplete="off"
-                      isRequired={isManual}
-                    />
+                  <VStack gap={3} padding={3} className="strivon-subpanel">
+                    <Grid columns={{ minWidth: 200, max: 2, repeat: "fit" }} gap={3}>
+                      <TextInput
+                        id="model-id"
+                        htmlName="model-id"
+                        label="Exact model ID"
+                        value={manualModelId}
+                        onChange={handleManualIdChange}
+                        placeholder="e.g. deepseek-reasoner"
+                        autoComplete="off"
+                        isRequired={isManual}
+                      />
+                      <SelectorField
+                        id="model-api"
+                        label="API protocol"
+                        value={apiProtocol}
+                        onChange={handleProtocolChange}
+                        options={(protocols.length ? protocols : ["openai-completions"]).map((id) => ({
+                          value: id,
+                          label: PROTOCOL_LABELS[id] || id,
+                        }))}
+                        isRequired={isManual}
+                      />
+                    </Grid>
+
                     <TextInput
                       id="model-base-url"
                       htmlName="model-base-url"
@@ -314,42 +337,66 @@ export function ProviderConnectionForm({
                       placeholder="https://your-provider.example/v1"
                       description={
                         isCustom
-                          ? "Use your provider's public HTTPS API base URL."
-                          : "Endpoint is fixed for this provider. Choose Custom for another endpoint."
+                          ? "Public HTTPS API base URL."
+                          : "Native provider endpoint is locked for security."
                       }
                       isRequired={isManual}
                     />
-                    <Grid columns={{ minWidth: 160, max: 3, repeat: "fit" }} gap={3}>
-                      <NativeSelectField
-                        id="model-api"
-                        label="API protocol"
-                        value={apiProtocol}
-                        onChange={handleProtocolChange}
-                        options={(protocols.length ? protocols : ["openai-completions"]).map((id) => ({
-                          value: id,
-                          label: PROTOCOL_LABELS[id] || id,
-                        }))}
-                        isRequired={isManual}
-                      />
-                      <TextInput
-                        id="model-context-window"
-                        htmlName="model-context-window"
-                        label="Context window (tokens)"
-                        value={contextWindow}
-                        onChange={setContextWindow}
-                        inputMode="numeric"
-                        isRequired={isManual}
-                      />
-                      <TextInput
-                        id="model-max-tokens"
-                        htmlName="model-max-tokens"
-                        label="Max output (tokens)"
-                        value={maxTokens}
-                        onChange={setMaxTokens}
-                        inputMode="numeric"
-                        isRequired={isManual}
-                      />
-                    </Grid>
+
+                    <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                      <Popover
+                        label="Adjust token limits with sliders"
+                        width={360}
+                        padding={4}
+                        content={
+                          <VStack gap={4}>
+                            <Slider
+                              label="Context window (tokens)"
+                              min={8_000}
+                              max={1_000_000}
+                              step={4_000}
+                              value={Math.min(1_000_000, Math.max(8_000, parsedContext))}
+                              formatValue={(v) => `${Math.round(v / 1000)}K`}
+                              onChange={(v: number) => setContextWindow(String(v))}
+                            />
+                            <Slider
+                              label="Max output (tokens)"
+                              min={1_024}
+                              max={32_768}
+                              step={1_024}
+                              value={Math.min(32_768, Math.max(1_024, parsedMaxTokens))}
+                              formatValue={(v) => `${fmtNumber(v)}`}
+                              onChange={(v: number) => setMaxTokens(String(v))}
+                            />
+                          </VStack>
+                        }
+                      >
+                        <Button variant="secondary" size="sm" label="Tune token limits…" />
+                      </Popover>
+
+                      <Grid columns={{ minWidth: 130, max: 2, repeat: "fit" }} gap={2}>
+                        <TextInput
+                          id="model-context-window"
+                          htmlName="model-context-window"
+                          label="Context (tokens)"
+                          value={contextWindow}
+                          onChange={setContextWindow}
+                          inputMode="numeric"
+                          size="sm"
+                          isRequired={isManual}
+                        />
+                        <TextInput
+                          id="model-max-tokens"
+                          htmlName="model-max-tokens"
+                          label="Max output"
+                          value={maxTokens}
+                          onChange={setMaxTokens}
+                          inputMode="numeric"
+                          size="sm"
+                          isRequired={isManual}
+                        />
+                      </Grid>
+                    </HStack>
                   </VStack>
                 ) : null}
               </VStack>

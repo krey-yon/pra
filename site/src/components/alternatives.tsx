@@ -6,27 +6,45 @@ export function Alternatives() {
     <Section id="compare" labelledBy="compare-heading">
       <SectionHeading
         id="compare-heading"
-        eyebrow="Compare"
+        eyebrow="[04] ARCHITECTURE MATRIX"
+        meta="DEPLOYMENT & KEYS"
         title="Strivon compared to hosted reviewers"
-        description="Each tool reviews pull requests. They differ in where the review runs and who holds the model keys."
+        description="Every tool reviews pull requests. They differ in where code runs and who controls keys and memory."
       />
-      <div className="mt-10 overflow-x-auto rounded-xl bg-surface shadow-card">
-        <table className="min-w-full text-left text-sm">
-          <thead className="border-b border-line text-text-tertiary">
-            <tr>
-              <th className="px-5 py-3 font-medium">Tool</th>
-              <th className="px-5 py-3 font-medium">Deployment</th>
-              <th className="px-5 py-3 font-medium">Difference</th>
+
+      <div className="mt-6 overflow-x-auto border border-line">
+        <table className="min-w-full border-collapse text-left text-sm">
+          <thead>
+            <tr className="border-b border-line bg-bg font-mono text-[11px] tracking-wider text-text-tertiary uppercase">
+              <th className="border-r border-line px-4 py-3 font-medium">Tool</th>
+              <th className="border-r border-line px-4 py-3 font-medium">Deployment</th>
+              <th className="px-4 py-3 font-medium">Difference</th>
             </tr>
           </thead>
           <tbody>
-            {ALTERNATIVE_ROWS.map((row) => (
-              <tr key={row.tool} className="border-b border-line last:border-b-0">
-                <td className="px-5 py-4 font-medium text-text">{row.tool}</td>
-                <td className="px-5 py-4 text-text-secondary">{row.deployment}</td>
-                <td className="px-5 py-4 text-text-secondary">{row.difference}</td>
-              </tr>
-            ))}
+            {ALTERNATIVE_ROWS.map((row, index) => {
+              const isStrivon = index === 0;
+              return (
+                <tr
+                  key={row.tool}
+                  className={`border-b border-line last:border-b-0 ${
+                    isStrivon ? "bg-accent-soft" : "bg-surface"
+                  }`}
+                >
+                  <td
+                    className={`border-r border-line px-4 py-3.5 font-medium ${
+                      isStrivon ? "font-mono text-accent-text" : "text-text"
+                    }`}
+                  >
+                    {row.tool}
+                  </td>
+                  <td className="border-r border-line px-4 py-3.5 text-text-secondary">
+                    {row.deployment}
+                  </td>
+                  <td className="px-4 py-3.5 text-text-secondary">{row.difference}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

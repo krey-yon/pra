@@ -3,6 +3,9 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Divider } from "@astryxdesign/core/Divider";
+import { Drawer } from "@astryxdesign/core/Drawer";
+import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -38,6 +41,7 @@ export function DashboardScreen({
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [selectedRun, setSelectedRun] = useState<ReviewRun | null>(null);
 
   const load = useCallback(async (windowDays: 7 | 30) => {
     setLoading(true);
@@ -89,24 +93,19 @@ export function DashboardScreen({
       key: "pr",
       header: "Pull request",
       width: proportional(2.2),
-      renderCell: ({ run }) => {
-        const href = safeGithubUrl(run.githubUrl);
-        const label = `${run.owner}/${run.repository} #${run.prNumber}`;
-        return (
-          <VStack gap={0.5}>
-            {href ? (
-              <Link href={href} target="_blank" rel="noopener noreferrer">
-                {label}
-              </Link>
-            ) : (
-              <Text weight="medium">{label}</Text>
-            )}
-            <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-              {run.headSha ? run.headSha.slice(0, 10) : "Head pending"}
-            </Text>
-          </VStack>
-        );
-      },
+      renderCell: ({ run }) => (
+        <VStack gap={0.5} hAlign="start">
+          <Button
+            variant="ghost"
+            size="sm"
+            label={`${run.owner}/${run.repository} #${run.prNumber}`}
+            onClick={() => setSelectedRun(run)}
+          />
+          <Text type="code" size="sm" color="secondary" hasTabularNumbers>
+            {run.headSha ? run.headSha.slice(0, 10) : "Head pending"}
+          </Text>
+        </VStack>
+      ),
     },
     {
       key: "command",
@@ -184,15 +183,14 @@ export function DashboardScreen({
   ] as const;
 
   return (
-    <VStack gap={6}>
+    <VStack gap={5}>
       <HStack hAlign="between" vAlign="end" wrap="wrap" gap={4}>
-        <VStack gap={1}>
+        <VStack gap={0.5}>
           <Heading level={1} type="display-3">
             Dashboard
           </Heading>
           <Text color="secondary">
-            Live review throughput, completion rate, latency, and token usage across enabled
-            repositories.
+            Live review throughput, completion rate, latency, and token usage across repositories.
           </Text>
         </VStack>
 
@@ -214,13 +212,23 @@ export function DashboardScreen({
             label="Refresh"
             onClick={() => void load(days)}
           />
+          <DropdownMenu
+            button={{ label: "Jump to", variant: "ghost", size: "sm" }}
+            items={[
+              { label: "Repositories", onClick: () => onNavigate("repositories") },
+              { label: "All reviews", onClick: () => onNavigate("reviews") },
+              { label: "Published findings", onClick: () => onNavigate("findings") },
+              { type: "divider" },
+              { label: "Models & settings", onClick: () => onNavigate("settings") },
+            ]}
+          />
         </HStack>
       </HStack>
 
       <Grid columns={{ minWidth: 210, max: 3, repeat: "fit" }} gap={3} aria-label="Review KPIs">
         {kpiCards.map((tile) => (
           <Card key={tile.label} padding={4}>
-            <VStack gap={1.5}>
+            <VStack gap={1}>
               <Text size="sm" color="secondary" weight="medium">
                 {tile.label}
               </Text>
@@ -243,13 +251,11 @@ export function DashboardScreen({
         />
       </Grid>
 
-      <Card padding={5}>
-        <VStack gap={4}>
+      <Card padding={4}>
+        <VStack gap={3}>
           <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
             <HStack gap={2} vAlign="center">
-              <Heading level={2}>
-                Recent reviews
-              </Heading>
+              <Heading level={2}>Recent reviews</Heading>
               <Badge variant="neutral" label={`${data.recentRuns.length}`} />
             </HStack>
             <Button
@@ -272,13 +278,13 @@ export function DashboardScreen({
             />
           ) : (
             <EmptyState
-              title="Your first review starts with a pull request"
-              description="Open a pull request on an enabled repository or comment /review on an open PR."
+              title="No pull request activity yet"
+              description="Enable a repository, open a pull request, or comment /review to queue your first run."
               actions={
                 <Button
                   variant="secondary"
                   size="sm"
-                  label="View repositories"
+                  label="Browse repositories"
                   onClick={() => onNavigate("repositories")}
                 />
               }
@@ -288,9 +294,94 @@ export function DashboardScreen({
         </VStack>
       </Card>
 
-      <Text size="sm" color="secondary">
-        {data.usageNote}
-      </Text>
+      <Drawer
+        isOpen={selectedRun !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedRun(null);
+        }}
+        label="Review run details"
+        side="end"
+        width={460}
+        padding={5}
+      >
+        {selectedRun ? (
+          <VStack gap={4}>
+            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+              <Heading level={2}>
+                {selectedRun.owner}/{selectedRun.repository} #{selectedRun.prNumber}
+              </Heading>
+              <Badge
+                variant={badgeVariantForStatus(selectedRun.status)}
+                label={selectedRun.status.replaceAll("_", " ")}
+              />
+            </HStack>
+            <Divider />
+            <VStack gap={2}>
+              <HStack hAlign="between">
+                <Text size="sm" color="secondary">
+                  Command
+                </Text>
+                <Badge variant="neutral" label={`/${selectedRun.command}`} />
+              </HStack>
+              <HStack hAlign="between">
+                <Text size="sm" color="secondary">
+                  Findings emitted
+                </Text>
+                <Text type="code" size="sm" weight="semibold">
+                  {fmtNumber(selectedRun.findings)}
+                </Text>
+              </HStack>
+              <HStack hAlign="between">
+                <Text size="sm" color="secondary">
+                  Commit SHA
+                </Text>
+                <Text type="code" size="sm">
+                  {selectedRun.headSha || "Pending"}
+                </Text>
+              </HStack>
+              <HStack hAlign="between">
+                <Text size="sm" color="secondary">
+                  Received
+                </Text>
+                <Text size="sm" hasTabularNumbers>
+                  {fmtDateTime(selectedRun.queuedAt)}
+                </Text>
+              </HStack>
+              {selectedRun.publishedAt ? (
+                <HStack hAlign="between">
+                  <Text size="sm" color="secondary">
+                    Published
+                  </Text>
+                  <Text size="sm" hasTabularNumbers>
+                    {fmtDateTime(selectedRun.publishedAt)}
+                  </Text>
+                </HStack>
+              ) : null}
+            </VStack>
+            <Divider />
+            <HStack gap={2} wrap="wrap">
+              {safeGithubUrl(selectedRun.githubUrl) ? (
+                <Link
+                  href={safeGithubUrl(selectedRun.githubUrl)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open pull request on GitHub ↗
+                </Link>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="sm"
+                label="View published findings"
+                onClick={() => {
+                  setSelectedRun(null);
+                  onNavigate("findings");
+                }}
+              />
+            </HStack>
+          </VStack>
+        ) : null}
+      </Drawer>
     </VStack>
   );
 }
