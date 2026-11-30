@@ -20,6 +20,10 @@ export type RunInput = {
   actor: string | null;
   question: string | null;
   dedupeKey: string;
+  replyToCommentId?: number | null;
+  commentPath?: string | null;
+  commentLine?: number | null;
+  reviewMode?: "review" | "improve" | null;
 };
 export type Finding = {
   path: string;
@@ -50,6 +54,78 @@ export type Run = RunInput & {
   attempts: number;
 };
 export type RunLease = { run: Run; token: string; fence: number };
+export type SnapshotFile = {
+  path: string;
+  patch: string;
+  changedLines: number[];
+  hunkRightLines?: number[];
+  status?: string;
+  additions?: number;
+  deletions?: number;
+};
+export type SkippedFile = { path: string; reason: string };
+export type PriorComment = {
+  id: number;
+  author: string;
+  isBot: boolean;
+  path?: string;
+  line?: number;
+  body: string;
+  inReplyToId?: number;
+};
+export type CheckSummary = {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  title?: string;
+};
+export type RepoPolicy = {
+  ignorePatterns: string[];
+  extraInstructions: string;
+  maxFindings: number;
+  minSeverity: Finding["severity"];
+  verifyFindings: boolean;
+  enableSuggestions: boolean;
+};
+export type RememberedFinding = {
+  fingerprint: string;
+  path: string;
+  line: number;
+  severity: Finding["severity"];
+  body: string;
+  status: "open" | "resolved" | "dismissed";
+  headSha: string;
+  resolutionNote?: string | null;
+};
+export type RepoRule = {
+  kind: "convention" | "suppression";
+  patternKey: string;
+  ruleText: string;
+  hitCount: number;
+};
+export type PrMemoryContext = {
+  prFindings: RememberedFinding[];
+  repoRules: RepoRule[];
+};
+export interface RepoToolGateway {
+  readFile(
+    path: string,
+    ref: "head" | "base",
+    startLine?: number,
+    endLine?: number,
+    signal?: AbortSignal,
+  ): Promise<{ path: string; ref: "head" | "base"; totalLines: number; content: string } | null>;
+  searchCode(
+    query: string,
+    pathPrefix?: string,
+    signal?: AbortSignal,
+  ): Promise<{ path: string; fragment: string }[]>;
+  listDirectory(
+    path: string,
+    ref: "head" | "base",
+    signal?: AbortSignal,
+  ): Promise<{ name: string; path: string; type: "file" | "dir" }[]>;
+}
 export type Snapshot = {
   headSha: string;
   baseSha: string;
@@ -58,9 +134,16 @@ export type Snapshot = {
   state: "open" | "closed";
   isFork: boolean;
   draft: boolean;
-  files: { path: string; patch: string; changedLines: number[] }[];
+  files: SnapshotFile[];
   partial: boolean;
   trustedInstructions: string;
+  skippedFiles?: SkippedFile[];
+  commitMessages?: string[];
+  priorReviewComments?: PriorComment[];
+  checkRuns?: CheckSummary[];
+  repoPolicy?: RepoPolicy;
+  memory?: PrMemoryContext;
+  repoTools?: RepoToolGateway;
 };
 export type Publication = {
   id: string;
@@ -86,7 +169,23 @@ export interface ScmGateway {
 export interface GenerationGateway {
   generate(run: Run, snapshot: Snapshot, signal: AbortSignal): Promise<GeneratedOutput>;
 }
-export type RuntimeDependencies = { scm: ScmGateway; generation: GenerationGateway };
+export interface MemoryGateway {
+  loadContext(run: Run): Promise<PrMemoryContext>;
+  recordReview(
+    run: Run,
+    headSha: string,
+    findings: Finding[],
+    changedFiles: Pick<SnapshotFile, "path" | "changedLines" | "hunkRightLines">[],
+  ): Promise<{ resolvedCount: number }>;
+  applyFeedback(
+    run: Run,
+  ): Promise<{ handled: boolean; responseBody?: string }>;
+}
+export type RuntimeDependencies = {
+  scm: ScmGateway;
+  generation: GenerationGateway;
+  memory?: MemoryGateway;
+};
 export type OutboxClaim = {
   id: string;
   token: string;
