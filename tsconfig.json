@@ -10,8 +10,10 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "rootDir": "src",
-    "types": ["node"]
+    "types": ["node"],
+    "erasableSyntaxOnly": true
   },
   "include": ["src"],
+  "exclude": ["src/console/ui", "src/themes", "src/astryx-themes.ts"],
   "references": []
 }
