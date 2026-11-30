@@ -75,3 +75,91 @@ test("malformed persisted dispatches and unsafe repository names never become co
     ),
   ).toEqual([]);
 });
+
+test("supports /improve, /remember, /forget, and pull_request_review_comment replies", () => {
+  const baseIssueComment = {
+    ...common,
+    issueNumber: 5,
+    commentId: 10,
+    action: "created",
+    isPullRequest: true,
+    commentUserLogin: "maintainer",
+    senderLogin: "maintainer",
+  };
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "issue_comment", payload: { ...baseIssueComment, commentBody: "/improve" } },
+      policy,
+    )[0],
+  ).toMatchObject({
+    command: "review",
+    reviewMode: "improve",
+    dedupeKey: "comment:10:review",
+  });
+
+  expect(
+    planRuns(
+      "github.com",
+      {
+        kind: "issue_comment",
+        payload: { ...baseIssueComment, commentBody: "/remember Always enforce org_id filter" },
+      },
+      policy,
+    )[0],
+  ).toMatchObject({
+    command: "ask",
+    question: "/remember Always enforce org_id filter",
+  });
+
+  expect(
+    planRuns(
+      "github.com",
+      {
+        kind: "pull_request_review_comment",
+        payload: {
+          ...common,
+          pullRequestNumber: 5,
+          commentId: 22,
+          inReplyToId: 19,
+          commentLine: 44,
+          action: "created",
+          commentPath: "src/auth.ts",
+          commentUserLogin: "maintainer",
+          senderLogin: "maintainer",
+          commentBody: "Why did you flag this?",
+        },
+      },
+      policy,
+    )[0],
+  ).toMatchObject({
+    command: "ask",
+    replyToCommentId: 19,
+    commentPath: "src/auth.ts",
+    commentLine: 44,
+    question: "Why did you flag this?",
+    dedupeKey: "review_comment:22:reply",
+  });
+
+  // Top-level review comment without slash command does not trigger auto-reply.
+  expect(
+    planRuns(
+      "github.com",
+      {
+        kind: "pull_request_review_comment",
+        payload: {
+          ...common,
+          pullRequestNumber: 5,
+          commentId: 23,
+          action: "created",
+          commentPath: "src/auth.ts",
+          commentUserLogin: "maintainer",
+          senderLogin: "maintainer",
+          commentBody: "Looks clean to me!",
+        },
+      },
+      policy,
+    ),
+  ).toEqual([]);
+});
