@@ -1,0 +1,1802 @@
+[
+  {
+    "id": "01",
+    "title": "Install prints your URL",
+    "priority": "must",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "install.sh + npm install:stack: ensure .env, compose up --build, poll /health, print http://127.0.0.1:7224/ and webhook URL.",
+    "approach": "Thin bootstrap script (scripts/install.sh + npm run install:stack): copy .env.example, compose up --build, wait /health, print http://127.0.0.1:7224/ and webhook URL. Wire env_file. Keep loopback bind.",
+    "files": [
+      "scripts/install.sh",
+      "package.json",
+      "docker-compose.yml",
+      ".env.example",
+      "site/src/lib/content.ts"
+    ],
+    "doneWhen": "You run install and the terminal shows a URL you can open. No scavenger hunt.",
+    "steps": [
+      "Ship install:stack that ensure .env, compose up --build, poll /health",
+      "Print Open your instance + loopback URL in Geist Mono tone",
+      "Print webhook line under it; copper emphasis only on the URL in docs screenshots",
+      "Update site QUICKSTART to one-command + printed URL language"
+    ],
+    "refs": [
+      "docker-compose.yml",
+      "Dockerfile",
+      "package.json",
+      "site/src/lib/content.ts",
+      "src/app/index.ts"
+    ]
+  },
+  {
+    "id": "02",
+    "title": "Create admin on first open",
+    "priority": "must",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "admins table + cookie session + GET/POST create-admin HTML + stub you're-in; leave /health and /webhooks ungated.",
+    "approach": "First-run gate: no admin \u2192 create-admin HTML; POST bootstrap admin + cookie session. /health and /webhooks stay open. Coolify force-registration pattern.",
+    "files": [
+      "src/app/index.ts",
+      "src/app/admin/",
+      "src/db/"
+    ],
+    "doneWhen": "First browser open asks you to create admin. Health and webhooks still answer without login.",
+    "steps": [
+      "Gate / to create-admin when no admin exists",
+      "Ship cream/copper HTML form with owl wordmark + copper CTA",
+      "POST creates admin + session cookie; exclude /health and /webhooks",
+      "Land on stub You're in until wizard (03)"
+    ],
+    "refs": [
+      "src/app/index.ts",
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw"
+    ]
+  },
+  {
+    "id": "03",
+    "title": "Wizard: Admin \u2192 GitHub \u2192 Keys",
+    "priority": "must",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "3-step HTML after admin: GitHub App fields, model keys, optional PUBLIC_BASE_URL; write .env/secrets; done page with webhook copy. No DNS/TLS.",
+    "approach": "RESOLVE: Admin \u2192 GitHub \u2192 Keys \u2192 Done (not domain-first). Optional PUBLIC_BASE_URL on GitHub step. Persist via env/secrets file. No ACME in wizard.",
+    "files": [
+      "src/app/admin/setup/",
+      "docs/design/README.md",
+      "site/src/lib/content.ts",
+      ".env.example"
+    ],
+    "doneWhen": "You finish Admin \u2192 GitHub \u2192 Keys without a domain/TLS step and secrets stick on the VM.",
+    "steps": [
+      "Rewrite all copy away from domain-first; order is Admin\u2192GitHub\u2192Keys\u2192Done",
+      "Thin HTML steps that persist env/secrets; optional PUBLIC_BASE_URL on GitHub step",
+      "Keys step: provider fields in mono, copper Save",
+      "Done step hands off to copy-ready webhook (05) \u2014 no TLS UI"
+    ],
+    "refs": [
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw",
+      "models.json.example"
+    ]
+  },
+  {
+    "id": "04",
+    "title": "HTTPS stays with your proxy",
+    "priority": "later",
+    "section": "coolify",
+    "verdict": "CUT",
+    "scope": "None as a product feature. Residual: FAQ tip + PUBLIC_BASE_URL https validation in 01/05.",
+    "approach": "DEFER built-in TLS. Document Coolify/Dokploy/Caddy for domain+cert; set PUBLIC_BASE_URL; keep 127.0.0.1:7224. Validate https:// warning only.",
+    "files": [
+      "site/src/lib/content.ts",
+      "src/config/webhook-url.ts",
+      ".env.example",
+      "scripts/install.sh"
+    ],
+    "doneWhen": "Operators know HTTPS is their proxy's job, and Strivon never pretends otherwise.",
+    "steps": [
+      "CUT any in-product domain/TLS UI or paste-domain HTTPS promise",
+      "Brand an honest FAQ tip: Coolify / Dokploy / Caddy + PUBLIC_BASE_URL",
+      "Validate/warn when PUBLIC_BASE_URL is not https in install/webhook helpers",
+      "Scrub marketing that implies magic HTTPS inside Strivon"
+    ],
+    "refs": [
+      "docker-compose.yml",
+      "site/src/lib/content.ts",
+      "src/config/webhook-url.ts"
+    ]
+  },
+  {
+    "id": "05",
+    "title": "Copy-ready webhook URL",
+    "priority": "must",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "Print webhook in install + print:webhook; warn on localhost; done-page copy when 03 exists; fix marketing placeholder.",
+    "approach": "Surface publicWebhookUrl in install stdout, wizard done copy button, print:webhook. Warn if presenting localhost to GitHub. Update marketing placeholder.",
+    "files": [
+      "src/config/webhook-url.ts",
+      "scripts/install.sh",
+      "src/app/admin/setup/",
+      "site/src/lib/content.ts"
+    ],
+    "doneWhen": "You never guess the hostname \u2014 the URL is on screen and copyable.",
+    "steps": [
+      "Print concrete webhook from publicWebhookUrl in install stdout",
+      "Done page (03): mono URL + copper Copy; warn if localhost",
+      "Keep print:webhook CLI; kill marketing https://your-host/webhooks placeholder",
+      "Point operators to PUBLIC_BASE_URL tip (04) when URL is still loopback"
+    ],
+    "refs": [
+      "src/config/webhook-url.ts",
+      "dev/print-public-webhook-url.ts",
+      "package.json"
+    ]
+  },
+  {
+    "id": "06",
+    "title": "Paste your GitHub App",
+    "priority": "must",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "Wizard step 2: App ID + PEM + webhook secret \u2192 .env; no /settings credentials page.",
+    "approach": "Ship GitHub credentials via wizard 03 env/secrets-file writes. No separate Settings CRUD UI in PoC. Frame 07 documents vars; runtime reads process.env.",
+    "files": [
+      "docs/design",
+      ".env.example",
+      "wizard GitHub write path from 03"
+    ],
+    "doneWhen": "You paste your App once in the wizard and move on. No scavenger hunt in Settings.",
+    "steps": [
+      "Ship paste fields on wizard 03 GitHub step only \u2014 no /settings credentials page",
+      "Map App ID / PEM / webhook secret to env writes; mono inputs; copper Continue",
+      "Align copy: Your App. On your box. \u2014 never Settings or cloud vault language",
+      "Scrub any IA that implies a separate GitHub credentials screen"
+    ],
+    "refs": [
+      "src/config/local-app-key.ts",
+      "src/app/index.ts",
+      "src/github/auth/github-app-jwt.ts",
+      "docs/design/README.md",
+      "site/src/lib/content.ts"
+    ]
+  },
+  {
+    "id": "07",
+    "title": "Your keys. Test once.",
+    "priority": "must",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "Wizard Keys: OpenAI/Anthropic/Google + Custom; mask; Test ping; env/secrets only.",
+    "approach": "Curated providers (OpenAI, Anthropic, Google, \u2026) + Custom OpenAI-compatible. Persist via env/secrets. Test connection = thin ping endpoint. Do not ship full Hermes catalog.",
+    "files": [
+      "models.json.example",
+      "admin/wizard model-provider UI",
+      "runtime LLM config reader"
+    ],
+    "doneWhen": "You pick a provider, paste a key, test once, and the secret never leaves your box.",
+    "steps": [
+      "Curated list only: OpenAI / Anthropic / Google + Custom OpenAI-compatible",
+      "Mask key fields; copper Test connection \u2192 thin ping; then Continue",
+      "Persist via env/secrets; ownership line: Your keys stay on this VM",
+      "Cut Hermes-style full catalog vanity from UI and marketing"
+    ],
+    "refs": [
+      "models.json.example",
+      "src/agent/catalog.ts",
+      "docs/design/README.md",
+      "site/src/lib/content.ts"
+    ]
+  },
+  {
+    "id": "08",
+    "title": "Pick your primary model",
+    "priority": "next",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "Primary dropdown from 07 set \u2192 env; wire selectPrimary; fallback internal only.",
+    "approach": "Wire selectPrimary/selectFallback. UI: primary dropdown only from 07 set. Fallback env/default, no fallback picker in PoC.",
+    "files": [
+      "src/agent/primary-model.ts",
+      "src/agent/fallback-model.ts",
+      "admin primary dropdown"
+    ],
+    "doneWhen": "One clear primary is selected and reviews run against it \u2014 no second picker.",
+    "steps": [
+      "Primary dropdown only, populated from 07 provider set",
+      "Write selection to env; wire selectPrimary for inference",
+      "No fallback UI \u2014 keep selectFallback internal/default",
+      "Copy stays ownership: your model, your key, your box"
+    ],
+    "refs": [
+      "src/agent/primary-model.ts",
+      "src/agent/fallback-model.ts",
+      "src/agent/catalog.ts",
+      "models.json.example"
+    ]
+  },
+  {
+    "id": "09",
+    "title": "Health stays in the terminal",
+    "priority": "later",
+    "section": "coolify",
+    "verdict": "CUT",
+    "scope": "No Instance page. Residual ops doc: curl + compose ps.",
+    "approach": "Keep /health + /ready. No worker HTTP, no Instance page in PoC. Document compose checks for worker. Tidy or doc workerHealth.",
+    "files": [
+      "src/app/index.ts",
+      "src/work/worker-health.ts",
+      "ops runbook"
+    ],
+    "doneWhen": "You check health from the terminal, not a fake dashboard Strivon never owned.",
+    "steps": [
+      "CUT any Instance health page or aggregated status UI",
+      "Brand honest ops tip: curl /health + /ready; compose ps for worker",
+      "Scrub IA/nav that lists Instance as a product surface",
+      "Doc or tidy unused workerHealth so it does not imply a missing page"
+    ],
+    "refs": [
+      "src/app/index.ts",
+      "src/app/worker.ts",
+      "src/work/worker-health.ts",
+      "src/db/database.ts",
+      "docker-compose.yml"
+    ]
+  },
+  {
+    "id": "10",
+    "title": "Restart from compose",
+    "priority": "later",
+    "section": "coolify",
+    "verdict": "CUT",
+    "scope": "No docker.sock/API. Residual: docs tip docker compose restart.",
+    "approach": "CUT in-app docker.sock. GO thin host script + docs (compose restart). Prefer external orchestrator later, never sock in-app.",
+    "files": [
+      "docs/ops/restart.md",
+      "scripts/restart-stack.sh"
+    ],
+    "doneWhen": "Operators restart from the host. The panel never pretends to be Coolify.",
+    "steps": [
+      "CUT in-app restart/update and any docker.sock path",
+      "Brand honest docs tip: docker compose restart from the project dir",
+      "Optional host script only if it mirrors the tip \u2014 never Admin UI",
+      "Scrub marketing that promises one-click container control"
+    ],
+    "refs": [
+      "docker-compose.yml",
+      "docs/design/README.md",
+      "src/app/index.ts"
+    ]
+  },
+  {
+    "id": "11",
+    "title": "Backup on your host",
+    "priority": "next",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "scripts/backup.sh tar .env+models.json+pg_dump; docs/backup.md; cron tip.",
+    "approach": "GO thin host script + docs: backup.sh archives .env, models.json, pg_dump. No panel Backup UI.",
+    "files": [
+      "scripts/backup.sh",
+      "docs/backup.md",
+      "docker-compose.yml"
+    ],
+    "doneWhen": "You can rebuild a VM from the tar + docs. The panel never pretends to be Coolify backups.",
+    "steps": [
+      "Ship scripts/backup.sh: pg_dump + tar .env + models.json + dump.sql",
+      "Brand honest docs/backup.md tip \u2014 cream callout, mono commands, no panel UI",
+      "Optional cron one-liner in the tip; never Admin Backup control",
+      "Scrub any IA that implies one-click Backup in the product"
+    ],
+    "refs": [
+      "docker-compose.yml",
+      ".gitignore",
+      "src/config/config.ts",
+      "models.json.example",
+      "dev/mock.env"
+    ]
+  },
+  {
+    "id": "12",
+    "title": "Proxy tips, not ACME",
+    "priority": "later",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "FAQ + install.md: proxy\u21927224 + PUBLIC_BASE_URL. No ACME.",
+    "approach": "Docs/FAQ tips only: Coolify/Dokploy/Caddy/Cloudflare \u2192 127.0.0.1:7224 + PUBLIC_BASE_URL. No ACME.",
+    "files": [
+      "site/src/lib/content.ts",
+      "docs/install.md"
+    ],
+    "doneWhen": "Operators know which proxy to put in front and what to set \u2014 without a fake domain panel.",
+    "steps": [
+      "Add FAQ answers + install.md reverse-proxy note (extends CUT 04)",
+      "Cover Coolify / Dokploy / Caddy / Cloudflare \u2192 7224 + PUBLIC_BASE_URL",
+      "Keep loopback default; no ACME or domain-first wizard language",
+      "Scrub marketing that implies magic HTTPS inside Strivon"
+    ],
+    "refs": [
+      "site/src/lib/content.ts",
+      "src/config/webhook-url.ts",
+      "docker-compose.yml"
+    ]
+  },
+  {
+    "id": "13",
+    "title": "Invite \u2014 not yet",
+    "priority": "later",
+    "section": "coolify",
+    "verdict": "HOLD",
+    "scope": "Design note only; no invite UI.",
+    "approach": "HOLD post-02. Single create-admin enough for PoC. No invite design now.",
+    "files": [
+      "docs/design/README.md"
+    ],
+    "doneWhen": "Roadmap and docs say not yet \u2014 and no fake invite screen exists to confuse the PoC.",
+    "steps": [
+      "Record HOLD in docs/design \u2014 Invite is not yet; depends on 02",
+      "Do not ship invite routes, email flows, or member tables",
+      "Keep wizard single-admin; no team cosplay in IA or marketing",
+      "Revisit only after create-admin + session auth are real"
+    ],
+    "refs": [
+      "docs/design/README.md",
+      "src/commands/slash-permission.ts"
+    ]
+  },
+  {
+    "id": "14",
+    "title": "Ship .env.example",
+    "priority": "must",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": ".env.example with empty secrets + PUBLIC_BASE_URL tip.",
+    "approach": "GO thin .env.example matching site ENV_SNIPPET + compose essentials + commented FEATURE_*.",
+    "files": [
+      ".env.example",
+      "site/src/lib/content.ts",
+      "src/config/config.ts"
+    ],
+    "doneWhen": "You copy the example and fill your secrets. Marketing no longer points at a missing file.",
+    "steps": [
+      "Add checked-in .env.example matching site ENV_SNIPPET + compose essentials",
+      "Empty secret placeholders; comment FEATURE_*; PUBLIC_BASE_URL tip (not ACME)",
+      "Align keys with wizard fields (06/07) and config.ts",
+      "Keep site cp .env.example .env path honest \u2014 file must exist"
+    ],
+    "refs": [
+      ".gitignore",
+      "site/src/lib/content.ts",
+      "dev/mock.env",
+      "src/config/config.ts",
+      "docker-compose.yml"
+    ]
+  },
+  {
+    "id": "15",
+    "title": "Install like Coolify energy",
+    "priority": "next",
+    "section": "coolify",
+    "verdict": "GO",
+    "scope": "Quickstart + docs/install.md; TBD slots; no fake screenshots.",
+    "approach": "Rewrite Quickstart Coolify-style + docs/install.md with placeholder screenshots. Label upcoming UI honestly.",
+    "files": [
+      "site/src/lib/content.ts",
+      "site/src/components/quickstart.tsx",
+      "docs/install.md"
+    ],
+    "doneWhen": "An operator can follow install docs and feel Coolify energy without being lied to about screens that do not exist yet.",
+    "steps": [
+      "Rewrite Quickstart Coolify-style: URL \u2192 admin \u2192 GitHub \u2192 keys \u2192 /help",
+      "Add docs/install.md with TBD screenshot slots (dashed cream frames)",
+      "Label upcoming UI honestly; depend on 01/02/03/14 shipping",
+      "TLS CUT tip inline; never domain-first install order"
+    ],
+    "refs": [
+      "site/src/lib/content.ts",
+      "docs/design/README.md",
+      "package.json"
+    ]
+  },
+  {
+    "id": "16",
+    "title": "Webhook becomes work",
+    "priority": "must",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "acceptWebhook \u2192 X-GitHub-Delivery UPSERT \u2192 map event \u2192 insertWorkAndEnqueue(pra.{kind}); keep sync 202; dup/ignored = 202 no job. No new UI.",
+    "approach": "GO wire acceptWebhook after HMAC+dispatch: read X-GitHub-Delivery \u2192 recordWebhookDelivery \u2192 UPSERT webhook_delivery (delivery_id PK) for durable dedupe \u2192 on inserted map event to WorkItem (queueReviewFromOpenedPullRequest / queueReviewFromComment / describe|ask intake) \u2192 insertWorkAndEnqueue (SQL work_item + boss.send pra.{kind}). Duplicate/ignored \u2192 still 202, no enqueue. Keep sync 202; fail open only on HMAC/parse errors already handled.",
+    "files": [
+      "src/app/index.ts",
+      "src/github/webhook/webhook-delivery.ts",
+      "src/github/webhook/delivery-log.ts",
+      "src/github/webhook/dispatch-webhook.ts",
+      "src/work/work-enqueue.ts",
+      "src/work/queue-review-opened.ts",
+      "src/work/queue-review-comment.ts",
+      "src/work/work-intake.ts",
+      "src/describe/queue-description.ts",
+      "src/ask/queue-ask.ts",
+      "src/db/"
+    ],
+    "doneWhen": "A real GitHub ping leaves a durable delivery and a queue job on your box. Accept no longer means drop.",
+    "steps": [
+      "Wire acceptWebhook after HMAC+dispatch: read X-GitHub-Delivery \u2192 record \u2192 UPSERT webhook_delivery",
+      "On insert: map event \u2192 WorkItem \u2192 insertWorkAndEnqueue (SQL + boss.send pra.{kind})",
+      "Dup/ignored stay 202 with no enqueue; keep sync accept",
+      "Brand the truth: webhook \u2192 job \u2014 scrub any chrome that pretends a Coolify delivery panel"
+    ],
+    "refs": [
+      "src/app/index.ts",
+      "src/github/webhook/dispatch-webhook.ts",
+      "src/github/webhook/delivery-log.ts",
+      "src/work/work-enqueue.ts",
+      "src/work/queue-review-opened.ts",
+      "src/work/work-intake.ts"
+    ]
+  },
+  {
+    "id": "17",
+    "title": "Worker claims the job",
+    "priority": "must",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "boss.work on all workDefinitions queues; claim\u2192run\u2192complete/fail; review|describe|ask call real executors (18\u201320); triage|verify silent complete for PoC \u2014 do not market them.",
+    "approach": "GO after startWorkQueue: for each workDefinitions[kind].queue call boss.work. Handler loads TrackedWork from payload/DB \u2192 claimQueuedWork(workerId) \u2192 markWorkRunning \u2192 kind switch: review|describe|ask \u2192 real executor (18/19/20); triage|verify \u2192 complete no-op (retire runStubWork throw on these queues). On success completeWork; on throw failWork (+ retryWork when under budget / releaseInfrastructureFailure on unavailable). Drain unchanged.",
+    "files": [
+      "src/app/worker.ts",
+      "src/work/work-queue.ts",
+      "src/work/work-definition.ts",
+      "src/work/work-claim.ts",
+      "src/work/stub-work.ts",
+      "src/work/worker-health.ts"
+    ],
+    "doneWhen": "Jobs leave the queue as finished work \u2014 not forever-waiting theater. triage|verify stay silent and off the homepage.",
+    "steps": [
+      "After startWorkQueue, register boss.work for every workDefinitions queue",
+      "Handler: claimQueuedWork \u2192 markRunning \u2192 kind switch \u2192 complete/fail/retry",
+      "review|describe|ask \u2192 real executors (18\u201320); triage|verify \u2192 silent complete \u2014 never brand them",
+      "Keep drain on SIGTERM; scrub any Worker UI cosplay"
+    ],
+    "refs": [
+      "src/app/worker.ts",
+      "src/work/work-queue.ts",
+      "src/work/work-definition.ts",
+      "src/work/work-claim.ts",
+      "src/work/stub-work.ts"
+    ]
+  },
+  {
+    "id": "18",
+    "title": "Review posts findings",
+    "priority": "must",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "pra.review: clone \u2192 openPiSession with 1 specialist first (not 4) \u2192 findings \u2192 runReviewExecutor summary (+inline if free). Check Run only as thin add-on; never gate first comment on Checks API.",
+    "approach": "GO worker review handler: clonePullRequestHead \u2192 openPiSession per specialist (correctness/security/quality/tests prompts, admitSpecialistExecute cap) with read/search tools \u2192 parse findings \u2192 orchestrateReports \u2192 map to ReviewExecutorInput \u2192 runReviewExecutor(send=Octokit createReview/createIssueComment) \u2192 post Check Run using setCheckFromFindings conclusion (thin createCheckRun on Octokit; surface missing today). Docs-only short path stays. Fence + operationKey idempotency unchanged.",
+    "files": [
+      "src/app/worker.ts",
+      "src/review/review-executor.ts",
+      "src/review/check-from-findings.ts",
+      "src/review/specialist-report.ts",
+      "src/review/orchestrate-reports.ts",
+      "src/review/*-prompt.ts",
+      "src/agent/session.ts",
+      "src/agent/workspace-clone.ts",
+      "src/agent/workspace-tool.ts",
+      "src/github/surface/pr-mutation-surface.ts",
+      "src/github/surface/commit-checks.ts"
+    ],
+    "doneWhen": "You open a PR and see real findings from your box. Comment first. Check optional.",
+    "steps": [
+      "Worker review path: clone \u2192 openPiSession with 1 specialist first (not 4)",
+      "Parse findings \u2192 runReviewExecutor \u2192 summary (+ inline when free)",
+      "Thin Check Run only after comments; never gate first publish on Checks API",
+      "Brand the wedge: findings on your PR \u2014 scrub install polish that ships without this"
+    ],
+    "refs": [
+      "src/review/review-executor.ts",
+      "src/review/specialist-report.ts",
+      "src/review/check-from-findings.ts",
+      "src/agent/session.ts"
+    ]
+  },
+  {
+    "id": "19",
+    "title": "/describe uses the model",
+    "priority": "must",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "Replace echo in runDescriptionSession with openPiSession(descriptionPrompt+diff); keep mergeManagedBlock, mode===off refuse, titleRewrite opt-in. No new describe UX.",
+    "approach": "GO replace echo in runDescriptionSession: openPiSession(sessionId, model, stream) with descriptionPrompt + diffSummary; parse model title/managedBody (fallback slice only on parse fail). Executor keeps mode===off refuse, mergeManagedBlock, titleRewrite opt-in, publishWithIntent. Wire describe handler from 17; enqueue via 16 (/describe comment or auto-open).",
+    "files": [
+      "src/describe/description-session.ts",
+      "src/describe/description-executor.ts",
+      "src/describe/merge-body.ts",
+      "src/describe/publish-description.ts",
+      "src/describe/queue-description.ts",
+      "src/agent/session.ts",
+      "src/app/worker.ts"
+    ],
+    "doneWhen": "/describe posts a real model summary into the managed block. Echo is gone. Your notes outside the block stay.",
+    "steps": [
+      "Replace echo in runDescriptionSession with openPiSession(descriptionPrompt + diff)",
+      "Keep mergeManagedBlock, mode===off refuse, titleRewrite opt-in",
+      "Wire describe handler from 17; enqueue via 16",
+      "Brand slash truth: model writes the block \u2014 never ship template-echo as live"
+    ],
+    "refs": [
+      "src/describe/description-session.ts",
+      "src/describe/description-executor.ts",
+      "src/describe/description-prompt.ts",
+      "src/agent/session.ts"
+    ]
+  },
+  {
+    "id": "20",
+    "title": "/ask answers for real",
+    "priority": "must",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "Replace prompt-echo with openPiSession + read/search only; keep fence, shouldFollowInstructionInsideQuestion=false, quota refuse, publish-by-commentId. Cap tool loop; no write tools.",
+    "approach": "GO replace prompt-echo in runAskSession: fenceQuestion stays; openPiSession with askPrompt + fenced block; register read_file + search tools \u2192 readWorkspaceFile / searchWorkspaceFiles on PR checkout; return model text via formatAskReply. Executor keeps queueAskFromComment refuse, acceptAskComment quota, publishWithIntent(ask:commentId), storeAskPublish. Never follow instructions inside fence.",
+    "files": [
+      "src/ask/ask-session.ts",
+      "src/ask/ask-executor.ts",
+      "src/ask/ask-fence.ts",
+      "src/ask/ask-quota.ts",
+      "src/ask/ask-store.ts",
+      "src/ask/queue-ask.ts",
+      "src/agent/session.ts",
+      "src/agent/workspace-tool.ts",
+      "src/agent/workspace-file.ts",
+      "src/agent/workspace-search.ts",
+      "src/agent/workspace-clone.ts",
+      "src/app/worker.ts"
+    ],
+    "doneWhen": "/ask returns a model answer from the PR checkout. Fence holds. Quota still refuses. Echo is dead.",
+    "steps": [
+      "Replace prompt-echo in runAskSession with openPiSession + read/search tools",
+      "Keep fence, shouldFollowInstructionInsideQuestion=false, quota refuse, publish-by-commentId",
+      "Cap the tool loop; no write tools",
+      "Brand honest /ask \u2014 scrub any copy that implies a live brain while echo ships"
+    ],
+    "refs": [
+      "src/ask/ask-session.ts",
+      "src/ask/ask-executor.ts",
+      "src/ask/ask-store.ts",
+      "src/agent/session.ts",
+      "src/agent/workspace-tool.ts"
+    ]
+  },
+  {
+    "id": "21",
+    "title": "Drop the /cancel lie",
+    "priority": "must",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "Remove /cancel from SLASH_COMMANDS, quickstart, examples, and any docs lists. Leave internal ReviewCommand cancel alone. No public slash until durable work_item cancel exists.",
+    "approach": "REMOVE /cancel from all public surfaces until a real slash exists. Delete from site SLASH_COMMANDS and any docs/quickstart that list it. Do not add SlashCommandName.cancel. Leave internal ReviewCommand cancel + applyReviewCommand alone (worker/queue lifecycle only). Shipping a thin slash\u2192cancel-queued-work is deferred: it needs durable work_item identity from 16\u201317, comment ACL, and clear UX for running vs queued \u2014 not cheap enough for PoC vs deleting a marketing lie.",
+    "files": [
+      "site/src/lib/content.ts",
+      "site/src/components/examples.tsx",
+      "site/src/components/quickstart.tsx",
+      "src/commands/help-answer.ts",
+      "src/commands/slash-command.ts",
+      "src/review/review-commands.ts",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "You cannot find /cancel on the site or in /help. Marketing matches what parse can resolve.",
+    "steps": [
+      "Remove /cancel from SLASH_COMMANDS, quickstart, examples, docs lists",
+      "Keep help-answer + site lists in lockstep \u2014 cancel must not reappear",
+      "Leave ReviewCommand cancel + applyReviewCommand alone (worker lifecycle)",
+      "Brand as honesty cleanup \u2014 scrub any Ship cancel or New command framing"
+    ],
+    "refs": [
+      "site/src/lib/content.ts",
+      "site/src/components/quickstart.tsx",
+      "src/commands/slash-command.ts",
+      "src/commands/help-answer.ts",
+      "src/review/review-commands.ts"
+    ]
+  },
+  {
+    "id": "22",
+    "title": "Leases and quota on Postgres",
+    "priority": "next",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "Thin actor_lease + ask_quota(+receipt) tables; keep actor-lease/ask-quota APIs; swap Map for SQL. Optional publish_intent only if same migration is cheap. No Redis. No new panel.",
+    "approach": "GO thin Postgres tables aligned with 16 work_item persistence \u2014 not Redis. (1) actor_lease: PK pull_request_key, holder_id, epoch, claimed_at/renewed_at; claim/renew/release via UPDATE \u2026 WHERE holder+epoch (or INSERT ON CONFLICT). Keep actor-lease.ts API; swap Map for SQL. (2) ask_quota: global remaining counter + ask_quota_receipt (comment_id PK) so chargeAskQuota survives restart/multi-worker. Optional thin publish_intent (operation_key PK, work_item_id FK, status, body) in same migration \u2014 same Map class of bug \u2014 but PoC minimum is lease + ask quota; intents can ship with the same migration if cheap. No Redis. Schema lives under src/db/ next to webhook_delivery/work_item from 16.",
+    "files": [
+      "src/db/",
+      "src/lease/actor-lease.ts",
+      "src/lease/write-fence.ts",
+      "src/lease/publish-intent.ts",
+      "src/ask/ask-quota.ts",
+      "src/ask/ask-store.ts",
+      "src/ask/ask-executor.ts",
+      "src/app/worker.ts"
+    ],
+    "doneWhen": "You restart the box and ask remaining is still correct. Two workers do not both hold the same PR.",
+    "steps": [
+      "Add thin actor_lease + ask_quota(+receipt) next to 16 migrations; keep APIs",
+      "Swap Map for SQL claim/renew/release with holder+epoch checks",
+      "Charge ask with durable remaining + comment_id receipt; no Redis",
+      "Brand durability truth \u2014 scrub any Quota panel or Redis-adjacent chrome"
+    ],
+    "refs": [
+      "src/lease/actor-lease.ts",
+      "src/lease/write-fence.ts",
+      "src/lease/publish-intent.ts",
+      "src/ask/ask-store.ts",
+      "src/ask/ask-quota.ts"
+    ]
+  },
+  {
+    "id": "23",
+    "title": "Hide triage and verify",
+    "priority": "next",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "Strip triage|verify from SLASH_COMMANDS, FEATURES, examples, help. Prefer drop from SlashCommandName + /help. Keep worker silent-complete queues if already wired. Do not implement real triage/verify now.",
+    "approach": "HIDE/remove triage|verify from every public surface until real. Strip from SLASH_COMMANDS, FEATURES/examples copy, help-answer, and SlashCommandName (or keep parse accepting them but help omits \u2014 prefer remove from SlashCommandName + help so /help cannot advertise stubs). Keep workDefinitions queues + worker silent-complete no-op from 17 (UNMARKETED). Do not implement real triage/verify in this batch. refuseTriagePush / stub verify strings stay off the marketed path.",
+    "files": [
+      "src/commands/slash-command.ts",
+      "src/commands/help-answer.ts",
+      "src/commands/help-answer.test.ts",
+      "src/commands/slash-command.test.ts",
+      "site/src/lib/content.ts",
+      "site/src/components/examples.tsx",
+      "src/work/stub-work.ts",
+      "src/work/work-definition.ts",
+      "src/verify/queue-verify.ts",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "You cannot find triage or verify on the homepage, examples, or /help. Stub breadth is gone.",
+    "steps": [
+      "Strip triage|verify from SLASH_COMMANDS, FEATURES, examples, help-answer",
+      "Prefer drop from SlashCommandName so /help cannot advertise stubs",
+      "Keep workDefinitions + silent-complete from 17 \u2014 never brand them",
+      "Brand as honesty hide \u2014 no Coming soon triage cards"
+    ],
+    "refs": [
+      "src/work/stub-work.ts",
+      "src/work/work-definition.ts",
+      "src/verify/verification-executor.ts",
+      "src/commands/help-answer.ts",
+      "site/src/lib/content.ts",
+      "site/src/components/examples.tsx"
+    ]
+  },
+  {
+    "id": "24",
+    "title": "Site matches the PoC",
+    "priority": "must",
+    "section": "broken",
+    "verdict": "GO",
+    "scope": "Rewrite content.ts + hero/features/examples/quickstart + help-answer to PoC truth only: App\u2192webhook\u2192queue\u21921-specialist review + /describe + /ask + /help. Kill Action install until 25. One source of truth.",
+    "approach": "GO copy rewrite so hero/features/examples/slash lists match PoC truth after 16\u201320: hosted GitHub App \u2192 webhook \u2192 queue \u2192 1-specialist review + /describe + /ask + /help. Kill every-PR absolutism if auto-review settings are incomplete; kill multi-specialist/security-pass/four-pass claims; kill /cancel /triage /verify from slash lists and feature blurbs. Align FAQ/quickstart with Compose+App install only (no Action until 25). One source of truth: site/src/lib/content.ts then components that hardcode commands.",
+    "files": [
+      "site/src/lib/content.ts",
+      "site/src/components/hero.tsx",
+      "site/src/components/features.tsx",
+      "site/src/components/examples.tsx",
+      "site/src/components/quickstart.tsx",
+      "src/commands/help-answer.ts",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "A stranger reads the homepage and can only expect what 16\u201320 actually do. Copy and /help agree.",
+    "steps": [
+      "Rewrite content.ts as single source: HERO + FEATURES + SLASH_COMMANDS = PoC four",
+      "Sweep hero/features/examples/quickstart + help-answer; kill every-PR / multi-pass /cancel /triage /verify",
+      "Quickstart = Compose+App only; no Action until 25",
+      "Brand smaller honest wedge \u2014 scrub competitor-shaped overclaim"
+    ],
+    "refs": [
+      "site/src/lib/content.ts",
+      "site/src/components/hero.tsx",
+      "site/src/components/features.tsx",
+      "site/src/components/examples.tsx",
+      "src/commands/slash-command.ts"
+    ]
+  },
+  {
+    "id": "25",
+    "title": "Action \u2014 not yet",
+    "priority": "later",
+    "section": "product",
+    "verdict": "HOLD",
+    "scope": "No action.yml. No Action install in site/docs. Quickstart stays Compose+App only. Re-enter later as thin CLI/review wrapper after 16\u201320 (+22) land.",
+    "approach": "HOLD GitHub Action until 16\u201320 core path works on App+webhook+worker. An action.yml that wraps CLI/review for issue_comment/workflow_dispatch forks the product into a second runtime (no durable delivery, no actor_lease, no pg-boss claim) before the primary path is proven. After 16\u201320+22 land, architect a thin Action: pin a published image or `node`/`docker` runs.using that invokes the same review/describe entrypoint with GITHUB_TOKEN + model env \u2014 comment-trigger only, no parallel queue redesign. Until then: do not market Action install; keep quickstart on Compose+App only. PR-Agent upstream action.yaml is reference, not a copy target for PoC.",
+    "files": [
+      "docs/design/README.md",
+      "site/src/lib/content.ts",
+      "package.json",
+      ".github/workflows/ci.yml",
+      "output/pr-agent-upstream/action.yaml"
+    ],
+    "doneWhen": "Roadmap and docs say not yet \u2014 and no Action screenshot or install path confuses the PoC.",
+    "steps": [
+      "Record HOLD in docs/design \u2014 Action not yet; depends on 16\u201320",
+      "Keep site/docs quickstart on Compose+App only; scrub Action install CTAs",
+      "Do not add action.yml or marketplace screenshots to marketing",
+      "Re-enter later as thin comment-trigger wrapper after core executors + 22"
+    ],
+    "refs": [
+      "package.json",
+      ".github/workflows/ci.yml",
+      "site/src/lib/content.ts",
+      "output/pr-agent-upstream/action.yaml"
+    ]
+  },
+  {
+    "id": "26",
+    "title": "Thin CLI, same brain",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "package.json bin \u2192 src/cli/pra.ts: parse github.com/owner/repo/pull/N + verbs review|describe|ask \u2192 same library executors the worker uses. Reuse worker GitHub App installation-token / existing Octokit env \u2014 no second auth module, no Action-shaped runner, no separate queue. Do not market CLI until 18 works. If auth forks \u2192 stop (HOLD).",
+    "approach": "Prefer thin CLI after 16\u201320 (esp. 18) land \u2014 not before. Add package.json bin \u2192 src/cli/pra.ts: parse github.com/owner/repo/pull/N URL + verb review|describe|ask \u2192 call the same library executors the worker uses (runReviewExecutor / description / ask). Auth: reuse the worker's GitHub App installation-token (or one env token already used by Octokit surfaces) \u2014 do not invent a second auth story, PAT-only path, or Action-shaped runner. If wiring forces a fork (CLI-only GITHUB_TOKEN path vs App JWT), HOLD and ship webhook/App only. No queue of its own for PoC: sync invoke executors (or enqueue into existing boss queues if already up). Do not market CLI until 18 posts a real review.",
+    "files": [
+      "package.json",
+      "src/cli/pra.ts",
+      "src/cli/parse-pr-url.ts",
+      "src/review/review-executor.ts",
+      "src/ask/ask-executor.ts",
+      "src/describe/description-session.ts",
+      "src/app/worker.ts",
+      "src/github/surface/pr-mutation-surface.ts"
+    ],
+    "doneWhen": "You run one PR from your shell and get the same review brain as the webhook path. No auth fork. No Action cosplay.",
+    "steps": [
+      "Land after 18 \u2014 do not ship or market bin while review is fake",
+      "Add package.json bin \u2192 src/cli/pra.ts + parse-pr-url for github.com/o/r/pull/N",
+      "Map argv verbs review|describe|ask \u2192 same library executors the worker uses",
+      "Reuse worker App/token env only \u2014 if wiring forces a CLI-only PAT fork, HOLD",
+      "Brand as thin ops replay \u2014 scrub Action-shaped or second-runtime chrome"
+    ],
+    "refs": [
+      "package.json",
+      "src/app/index.ts",
+      "src/commands/slash-command.ts",
+      "src/review/review-executor.ts",
+      "src/ask/ask-executor.ts",
+      "src/describe/description-session.ts"
+    ]
+  },
+  {
+    "id": "27",
+    "title": "Review when you open",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "acceptWebhook pull_request:opened \u2192 queueReviewFromOpenedPullRequest \u2192 insertWorkAndEnqueue (part of 16). synchronize \u2192 review WorkItem only when feature mode=auto AND shouldReviewPush({ cadence, mode, isFirstHead }); default cadence once \u2192 no second job after first head; every_push via existing config only. Closed/refused stay refuse. No triage|verify auto-queue (23).",
+    "approach": "GO as part of 16 wiring \u2014 not a second automation system. acceptWebhook on pull_request:opened \u2192 queueReviewFromOpenedPullRequest \u2192 insertWorkAndEnqueue (already planned in 16). For synchronize: extend the opened helper (or thin sibling) to return a review WorkItem only when feature review mode is auto AND shouldReviewPush({ cadence, mode, isFirstHead }) is true; default cadence once \u2192 sync does nothing after first head; every_push opt-in via existing config cadence \u2014 do not reinvent pr_actions lists. Closed/refused stay refuse. Dedupe via delivery_id (16) + headSha once-check (28 thin store if needed). Do not auto-queue triage|verify (23 hide).",
+    "files": [
+      "src/github/webhook/dispatch-webhook.ts",
+      "src/app/index.ts",
+      "src/work/queue-review-opened.ts",
+      "src/review/pull-request-lifecycle.ts",
+      "src/review/review-cadence.ts",
+      "src/review/review-once.ts",
+      "src/config/config.ts",
+      "src/work/work-enqueue.ts"
+    ],
+    "doneWhen": "You open a PR and a review job appears. Push does nothing until you flip cadence. Closed stays quiet.",
+    "steps": [
+      "Wire with 16: acceptWebhook opened \u2192 queueReviewFromOpenedPullRequest \u2192 enqueue",
+      "Extend sync only when mode=auto AND shouldReviewPush({ cadence, mode, isFirstHead })",
+      "Default cadence once \u2014 every_push only via existing config; closed stays refuse",
+      "Never auto-queue describe/ask or triage|verify; brand opened default + sync opt-in"
+    ],
+    "refs": [
+      "src/work/queue-review-opened.ts",
+      "src/review/pull-request-lifecycle.ts",
+      "src/review/review-cadence.ts",
+      "src/review/review-once.ts",
+      "src/app/index.ts"
+    ]
+  },
+  {
+    "id": "28",
+    "title": "Last head in Postgres",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "GO thin only: replace in-memory reviewOncePerHead Set with Postgres last_reviewed_head (pull_request_key PK, head_sha, reviewed_at) for cadence once + restart-safe skip. HOLD full incremental: no patch-since-sha, no finding_history table, no previous-summary product badge, no compare-API specialist scoping in this batch. Do not market sync as cheap delta.",
+    "approach": "HOLD full incremental (diff-since-last, finding-history resolve, /review -i style) until 27 sync is live and once-per-head is durable. Optional thin GO with 27: replace in-memory reviewOncePerHead Set with Postgres last_reviewed_head (pull_request_key PK, head_sha, reviewed_at) \u2014 enough for cadence once + restart-safe skip; not a findings store. Do not build patch-since-sha, finding_history table, or previous-summary product wiring in this batch. Re-enter incremental later: compare last_sha\u2192current via GitHub compare API, scope specialist to changed paths, label summary as incremental \u2014 only after sync exists.",
+    "files": [
+      "src/review/review-once.ts",
+      "src/db/",
+      "src/review/finding-history.ts",
+      "src/review/finding-diff.ts",
+      "src/review/previous-summary.ts",
+      "src/review/review-cadence.ts",
+      "src/app/worker.ts"
+    ],
+    "doneWhen": "You restart the box and cadence once still knows that head. Docs never claim incremental review.",
+    "steps": [
+      "Replace in-memory reviewOncePerHead Set with Postgres last_reviewed_head next to 16/22",
+      "Wire 27 isFirstHead / once checks to durable head_sha across workers and restart",
+      "HOLD full incremental \u2014 no patch-since-sha, finding_history table, or previous-summary badge",
+      "Brand thin durability honestly \u2014 scrub any Incremental or cheap-delta marketing"
+    ],
+    "refs": [
+      "src/review/review-once.ts",
+      "src/review/finding-history.ts",
+      "src/review/previous-summary.ts",
+      "src/review/finding-diff.ts"
+    ]
+  },
+  {
+    "id": "29",
+    "title": "Huge PRs stay honest",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "Before specialist/session in 18 path: apply budgetReviewByDiffSize (maxPaths) to PR changed paths; pass coveredPaths only into clone tools/prompt. When partial, append partialCoverageSentence to published summary and/or progress comment \u2014 never silent-drop. No path ranking, no ignore-glob engine, no token estimator. maxTokens stays model output knobs only.",
+    "approach": "GO wire existing budgetReviewByDiffSize into the 18 review path before specialist/session: take changed paths from PR files list, apply maxPaths (config or constant), pass only coveredPaths into clone tools / prompt context. When partial, append partialCoverageSentence to the published summary (and/or progress comment) \u2014 never silent-drop. No path ranking, no vendor-glob engine, no token estimator in PoC. maxTokens stays model output knobs only; this is input path guard.",
+    "files": [
+      "src/review/review-budget.ts",
+      "src/review/review-executor.ts",
+      "src/review/publish-summary.ts",
+      "src/review/summary-comment.ts",
+      "src/review/correctness-prompt.ts",
+      "src/app/worker.ts",
+      "src/config/config.ts"
+    ],
+    "doneWhen": "A huge PR still posts findings and names what it skipped. Nothing drops quiet.",
+    "steps": [
+      "Wire budgetReviewByDiffSize into 18 before specialist/session",
+      "Pass coveredPaths only into clone tools / prompt context",
+      "Append partialCoverageSentence to published summary when truncated",
+      "No path ranking, ignore-glob engine, or token estimator \u2014 brand honesty not smartness"
+    ],
+    "refs": [
+      "src/review/review-budget.ts",
+      "src/review/review-executor.ts",
+      "src/agent/compact-transcript.ts",
+      "src/agent/catalog.ts"
+    ]
+  },
+  {
+    "id": "30",
+    "title": "AGENTS.md from base",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "Fetch AGENTS.md|CLAUDE.md|AGENT.md from PR base (baseSha/baseRef) via Contents API or base checkout; pass through loadTrustedAgentInstructions \u2192 inject into specialist/orchestrator prompt as fenced data. Cap size. Reuse allowlist only \u2014 no arbitrary repo_context_files expansion. Missing files \u2192 no-op, review still runs. Ignore head-only planted instruction files not on base.",
+    "approach": "GO fetch trusted instruction files from the PR base (default branch / baseRef), not untrusted head alone: prefer GitHub Contents API on baseSha/baseRef for AGENTS.md|CLAUDE.md|AGENT.md, fallback to reading those paths after a base checkout or alongside clonePullRequestHead if already cloning. Pass bodies through loadTrustedAgentInstructions \u2192 inject into specialist/orchestrator prompt as data (fenced/untrusted framing). Cap size (max chars/lines). Reuse allowlist; do not expand to arbitrary repo_context_files. Pair with 18 so prompts finally see project rules.",
+    "files": [
+      "src/review/agent-instructions.ts",
+      "src/review/orchestrator-prompt.ts",
+      "src/review/correctness-prompt.ts",
+      "src/review/security-prompt.ts",
+      "src/agent/workspace-clone.ts",
+      "src/github/surface/pr-read-surface.ts",
+      "src/app/worker.ts",
+      "src/review/policy-snapshot.ts"
+    ],
+    "doneWhen": "You put AGENTS.md on the default branch and the review prompt sees it. Head-only plants do not.",
+    "steps": [
+      "Fetch allowlisted files from PR base (Contents API or base checkout) \u2014 not head alone",
+      "Pass through loadTrustedAgentInstructions \u2192 inject into 18 specialist/orchestrator prompts as fenced data",
+      "Cap chars/lines; 404/empty no-ops; do not expand allowlist",
+      "Brand base-branch trust \u2014 scrub any copy that implies head rules are honored"
+    ],
+    "refs": [
+      "src/review/agent-instructions.ts",
+      "src/review/policy-snapshot.ts",
+      "src/review/orchestrator-prompt.ts",
+      "src/agent/workspace-clone.ts"
+    ]
+  },
+  {
+    "id": "31",
+    "title": "Ticket from Fixes #N",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "GO thin: PR body+title closing-keyword parse (Fixes/Closes/Resolves + #N) \u2192 same-repo issues only \u2192 issues.get title+truncated body \u2192 fenced Ticket context in 18 specialist prompt under review-budget with 29/30. Missing/404/closed \u2192 skip link, review continues. No ticket_compliance scoring, require_ticket gates, or multi-tracker parsers.",
+    "approach": "GO thin GitHub-only ticket context \u2014 no Jira/Linear. Extend PullRequestSnapshot to carry body (from pulls.get). Parse closing keywords Fixes/Closes/Resolves (+ optional colon) and bare #N from PR body+title with a tight regex; keep only same-repo numeric issue refs (ignore external URLs and non-GitHub trackers). Cap linked issues (e.g. max 3). Fetch each via issues.get (title+body only); truncate bodies hard under review-budget alongside 29 path budget + 30 AGENTS.md. Inject a fenced Ticket context block into the single specialist prompt (18) as data, not instructions. Missing/closed/404 issues \u2192 skip that link, review still runs. Do not add ticket_compliance scoring, require_ticket gates, or multi-tracker parsers from upstream.",
+    "files": [
+      "src/github/surface/pr-read-surface.ts",
+      "src/github/surface/issue-read-surface.ts",
+      "src/review/ticket-links.ts",
+      "src/review/orchestrator-prompt.ts",
+      "src/review/review-budget.ts",
+      "src/review/review-executor.ts",
+      "src/github/surface/fake-pr-surface.ts"
+    ],
+    "doneWhen": "You write Fixes #N and the review prompt sees that issue. No keyword or bad link? Review still posts. Site never claims Jira.",
+    "steps": [
+      "Carry PR body on snapshot; parse Fixes/Closes/Resolves + keyword-anchored #N \u2014 same-repo numeric only",
+      "issues.get title+body; cap links (e.g. 3); hard-truncate under review-budget with 29/30",
+      "Inject fenced Ticket context into 18 specialist prompt as data; 404/missing \u2192 skip, review continues",
+      "Brand thin GitHub ticket context \u2014 scrub Jira/Linear, compliance scoring, require_ticket gates"
+    ],
+    "refs": [
+      "src/github/surface/pr-read-surface.ts",
+      "src/review/orchestrator-prompt.ts",
+      "src/review/review-budget.ts"
+    ]
+  },
+  {
+    "id": "32",
+    "title": "CI logs \u2014 not yet",
+    "priority": "later",
+    "section": "product",
+    "verdict": "HOLD",
+    "scope": "HOLD for PoC. Do not wire check_runs/logs into specialist prompt, do not enqueue review from check_run webhooks, do not touch 23 verify. Optional later thin: failed Actions on headSha \u2192 readActionsLog \u2264100KB \u2192 redactSecrets \u2192 capped CI failures section under review-budget; fetch errors skip, review still posts.",
+    "approach": "Prefer HOLD until 18 review quality is real. Optional thin GO only after 18: on review start, list failed check_runs for headSha via existing readCheckRuns; for the worst/first N failures download Actions job logs \u2192 readActionsLog (100KB hard) \u2192 redactSecrets \u2192 further truncate into a CI failures prompt section under review-budget. Do not enqueue review from check_run webhooks (parse exists; leave dispatch inert for review). No verify/triage path (23). No full artifact download zoo. If thin GO ships: Actions-only, fail-open (log fetch errors \u2192 skip), heavy redaction+size cap mandatory, never dump secrets into prompts.",
+    "files": [
+      "src/github/surface/actions-log.ts",
+      "src/github/surface/commit-checks.ts",
+      "src/log/redact.ts",
+      "src/review/review-budget.ts",
+      "src/review/review-executor.ts",
+      "src/github/parse/parse-check-payload.ts",
+      "src/github/webhook/dispatch-webhook.ts"
+    ],
+    "doneWhen": "Roadmap says not yet \u2014 and no CI-log screenshot or prompt section pretends you already ship it.",
+    "steps": [
+      "Record HOLD in docs/design \u2014 CI-into-prompt deferred until 18 quality",
+      "Leave check_run dispatch inert for review; do not touch 23 verify",
+      "Do not market log-into-review or sketch failed-CI product screens",
+      "Optional later thin only after redaction+cap proven: failed Actions \u2192 capped redacted snippet, fail-open"
+    ],
+    "refs": [
+      "src/github/surface/actions-log.ts",
+      "src/github/surface/commit-checks.ts",
+      "src/github/parse/parse-check-payload.ts",
+      "src/github/webhook/dispatch-webhook.ts"
+    ]
+  },
+  {
+    "id": "33",
+    "title": "No labels zoo",
+    "priority": "later",
+    "section": "product",
+    "verdict": "CUT",
+    "scope": "CUT from PoC: no /generate_labels, /update_changelog, /add_docs; /review must not mutate labels or emit doc/changelog patches. Keep help + FAQ silent (24). No fake command stubs to 'reclaim later'.",
+    "approach": "HOLD/CUT for PoC. Labels, changelog, and docs are competitor breadth (upstream /generate_labels /update_changelog /add_docs) \u2014 do not fold into /review and do not ship separate slash commands in the Coolify wedge. Keep marketing/FAQ silent on these (24 site truth). Re-enter only after 16\u201320 + 18 quality and a clear suggest-vs-apply policy; even then prefer suggest-only comments over mutating labels/files until operators ask.",
+    "files": [
+      "src/review/review-commands.ts",
+      "src/commands/slash-command.ts",
+      "src/github/surface/pr-mutation-surface.ts",
+      "site/src/lib/content.ts"
+    ],
+    "doneWhen": "You cannot find labels, changelog, or add-docs on the site or in /help. The cut stays cut \u2014 not a tease.",
+    "steps": [
+      "Confirm CUT \u2014 no slash commands, no label mutations from /review, no doc/changelog patches",
+      "Keep help + FAQ silent (24); do not add fake stubs to reclaim later",
+      "Brand as cut absence \u2014 scrub parity FOMO and Coming soon kitchen-sink cards",
+      "Re-enter only on explicit operator demand after 18 quality + suggest-vs-apply policy"
+    ],
+    "refs": [
+      "src/review/review-commands.ts",
+      "src/github/surface/pr-mutation-surface.ts"
+    ]
+  },
+  {
+    "id": "34",
+    "title": "Suggestions \u2014 after trust",
+    "priority": "later",
+    "section": "product",
+    "verdict": "HOLD",
+    "scope": "HOLD until inline findings quality proven. Then: ReviewFinding optional suggestion{existing,improved} \u2192 publisher wraps ```suggestion + commit_id=headSha; validate hunk match at head (28 awareness); mismatch \u2192 plain comment without fence. No multi-file patches, no apply bot, no force-push.",
+    "approach": "HOLD until inline findings quality is proven (18 publishing real path/line comments people trust). Then: extend ReviewFinding with optional suggestion{existing, improved} or single replacement body; publisher wraps ```suggestion fence and passes commit_id=headSha on createReview / review comments so GitHub one-click apply works. Validate suggestion applies to the file hunk at head (reject mismatched existing). No multi-file patches, no force-push apply bot. Match file at head SHA only (28 last-sha awareness). Do not ship fences on low-quality findings \u2014 that trains distrust.",
+    "files": [
+      "src/review/finding.ts",
+      "src/review/inline-comment.ts",
+      "src/github/surface/pr-mutation-surface.ts",
+      "src/review/review-executor.ts",
+      "src/review/summary-comment.ts"
+    ],
+    "doneWhen": "Docs say after trust \u2014 and no one-click suggestion screenshot pretends you ship apply before quality.",
+    "steps": [
+      "Record HOLD \u2014 no suggestion fences until 18 inline findings quality gate",
+      "Do not extend ReviewFinding with suggestion fields or commit_id in PoC marketing",
+      "Brand absence honestly \u2014 scrub Accept/apply product shots and competitor suggestion demos",
+      "Later: optional suggestion \u2192 ```suggestion + headSha; validate hunk; mismatch \u2192 plain comment"
+    ],
+    "refs": [
+      "src/review/finding.ts",
+      "src/review/inline-comment.ts",
+      "src/github/surface/pr-mutation-surface.ts"
+    ]
+  },
+  {
+    "id": "35",
+    "title": "GitHub only",
+    "priority": "later",
+    "section": "product",
+    "verdict": "CUT",
+    "scope": "CUT: no provider interface, no GitLab/Bitbucket stubs, no forge abstraction in src/. FAQ remains 'GitLab and Bitbucket are not supported.' Upstream multi-provider is reference-only. Any future forge work starts after GitHub App+webhook+Compose wins \u2014 extract boundary then, do not pre-build it.",
+    "approach": "HOLD/CUT \u2014 GitHub-first is explicit product strategy for the Coolify/self-host wedge. Do not build provider interface, GitLab, or Bitbucket adapters in PoC. Keep FAQ answer honest: 'Yes, for now. GitLab and Bitbucket are not supported.' (24). Upstream multi-provider is reference-only, not a port checklist. Revisit only after GitHub App+webhook+Compose path wins operators; any future forge work starts with a thin GitProvider boundary extracted from github/ surfaces, not a parallel copy.",
+    "files": [
+      "site/src/lib/content.ts",
+      "site/src/components/faq.tsx",
+      "src/github/"
+    ],
+    "doneWhen": "A stranger sees one forge: GitHub. FAQ and marketing never pretend otherwise.",
+    "steps": [
+      "Confirm CUT \u2014 no GitProvider, no GitLab/Bitbucket stubs, no forge abstraction in src/",
+      "Keep FAQ honest (24); do not tease multi-SCM roadmap on the site",
+      "Brand GitHub App + Compose as the whole install story \u2014 scrub forge-matrix marketing",
+      "Any future forge work starts after GitHub path wins \u2014 extract boundary then, never stub now"
+    ],
+    "refs": [
+      "site/src/lib/content.ts",
+      "src/github/"
+    ]
+  },
+  {
+    "id": "36",
+    "title": "Repo auto \u2014 file, not panels",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "GO thin: host FEATURE_* defaults; optional .strivon.toml (or .strivon/config.toml) read from base SHA only; allowlist auto.review / auto.describe / auto.ask only (bool or off|manual|auto). Merge host first, repo may flip those three; unknown keys ignore+log once; never accept triage|verify or secrets/paths. Wire into admission/cadence/opened+sync enqueue only. No apply_repo_settings zoo, no console toggles, no handle_pr_actions port.",
+    "approach": "GO thin \u2014 host FEATURE_* stays the source of truth for process defaults (review/describe/ask + cadence from 27). Optional per-repo override via a tiny allowlisted .strivon.toml (or .strivon/config.toml) read from base SHA only \u2014 not head \u2014 with keys limited to auto.review, auto.describe, auto.ask (booleans or off|manual|auto matching existing enums). Merge: host FEATURE_* first, then repo file may only tighten or flip auto for those three; never invent pr_actions zoo, never expose triage|verify (23), never allow repo to override host-only secrets/paths (future 46). Parse with a strict key allowlist; unknown keys ignored+logged once. Wire into review-admission / opened+sync enqueue (27) and describe/ask auto paths only. Do not port PR-Agent apply_repo_settings or handle_pr_actions. No console toggles in this item \u2014 file + env is enough for PoC.",
+    "files": [
+      "src/config/config.ts",
+      "src/review/strivon-toml.ts",
+      "src/review/review-admission.ts",
+      "src/review/review-cadence.ts",
+      "src/work/queue-review-opened.ts",
+      "src/github/webhook/dispatch-webhook.ts",
+      "src/review/policy-snapshot.ts",
+      ".strivon.toml.example"
+    ],
+    "doneWhen": "You flip auto in .strivon.toml on the base SHA and the queue obeys. Site never sells a Repo Auto settings panel.",
+    "steps": [
+      "Document merge: host FEATURE_* process defaults; optional .strivon.toml (or .strivon/config.toml) from base SHA only",
+      "Strict allowlist auto.review / auto.describe / auto.ask (bool or off|manual|auto); unknown keys ignore+log once; reject triage|verify and secrets/paths",
+      "Wire into admission/cadence and opened+sync enqueue for review/describe/ask auto paths only; malformed TOML fail-open to host",
+      "Brand file+env PoC \u2014 scrub console toggles, apply_repo_settings zoo, and handle_pr_actions marketing"
+    ],
+    "refs": [
+      "src/config/config.ts",
+      "src/review/review-admission.ts",
+      "src/review/review-cadence.ts",
+      "src/review/policy-snapshot.ts"
+    ]
+  },
+  {
+    "id": "37",
+    "title": "Chat sinks \u2014 cut",
+    "priority": "later",
+    "section": "product",
+    "verdict": "CUT",
+    "scope": "CUT from PoC: no Slack/Teams/Discord adapters, no push_outputs fan-out, no doctor sink checks, no per-channel formatters. Publishing stays GitHub-only. FAQ/site silent or honest 'not yet' (24). If re-entered later: one host-only webhook (URL+HMAC in env/admin secrets \u2014 never repo TOML) POSTing thin JSON after successful GitHub publish \u2014 not this item.",
+    "approach": "HOLD/CUT for PoC. Publishing stays GitHub-only (summary + inline + check via existing mutation surfaces). Do not build Slack/Teams/Discord adapters, push_outputs fan-out, or doctor sink checks. Re-enter later as a single host-only outbound webhook (URL+optional HMAC in env/admin secrets \u2014 never repo TOML): POST a thin JSON summary after successful GitHub publish. No per-channel formatters in first re-entry. Keep FAQ/site silent or honest 'not yet' (24). Upstream PR-Agent push_outputs is reference-only.",
+    "files": [
+      "src/review/review-executor.ts",
+      "src/github/surface/pr-mutation-surface.ts",
+      "site/src/lib/content.ts"
+    ],
+    "doneWhen": "A stranger sees one publish surface: GitHub. No chat sink screenshot pretends otherwise.",
+    "steps": [
+      "Confirm CUT \u2014 no Slack/Teams/Discord adapters, no push_outputs, no doctor sink checks in src/",
+      "Keep FAQ/site silent or honest not yet (24); do not tease chat fan-out",
+      "Brand GitHub-only publish as the whole ops story \u2014 scrub competitor chat screenshots",
+      "If demand returns later: separate thin host-only webhook item \u2014 never stub sinks here"
+    ],
+    "refs": [
+      "src/review/review-executor.ts",
+      "src/github/surface/pr-mutation-surface.ts"
+    ]
+  },
+  {
+    "id": "38",
+    "title": "Dashboard \u2014 Sample KPIs",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "GO thin mock KPI shell after create-admin (02): Dashboard with fixed Sample fixture shaped like future metrics API (PRs reviewed 24h/7d, findings by severity, queue wait, est. cost) \u2014 every number labeled Sample / not live. No DB metrics reads, no cost ledger, no OTel, no chart zoo, no green service grid. Single-admin shell only (invite HOLD). Later swap fixture for GET /admin/api/kpis when events exist (47).",
+    "approach": "GO thin mock KPI shell after create-admin (02) \u2014 not after durable analytics (47). Land logged-in operators on a cream/copper Dashboard page (design frame 01) with static/mock numbers shaped like the future metrics API: PRs reviewed 24h/7d, findings by severity, queue wait, est. cost (labeled Sample / not live). Prefer this over HOLD-until-events so the Coolify URL\u2192admin\u2192dashboard story is not a 404. Do not scrape work_item for real KPIs yet; do not build cost ledger, OTel, or charts zoo. Instance health (09 CUT) stays terminal/compose \u2014 do not fake green service cards. Invite HOLD: single-admin shell only. Durable wiring deferred to 47; when events exist, swap mock fixture for one GET /admin/api/kpis.",
+    "files": [
+      "src/app/admin/",
+      "src/app/admin/dashboard.ts",
+      "src/app/admin/mock-kpis.ts",
+      "src/app/index.ts",
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw"
+    ],
+    "doneWhen": "You open admin and see Sample KPIs you own \u2014 never mistakable for live ops, never a 404.",
+    "steps": [
+      "After 02 create-admin, route logged-in / to Dashboard with fixed Sample KPI fixture",
+      "Shape numbers like future metrics API; label every value Sample / not live \u2014 ruthless",
+      "No DB metrics, cost ledger, OTel, charts zoo, Instance health cards, or invite chrome",
+      "Brand Coolify-feel first-open \u2014 defer durable swap to 47; scrub live-ops pretenses"
+    ],
+    "refs": [
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw",
+      "src/work/worker-health.ts",
+      "src/review/finding.ts",
+      "src/app/index.ts"
+    ]
+  },
+  {
+    "id": "39",
+    "title": "PR list \u2014 GitHub is viewer",
+    "priority": "next",
+    "section": "product",
+    "verdict": "GO",
+    "scope": "GO thin after 18: Pull requests page lists recent work_item rows (kind=review + owner/repo/number/headSha/state timestamps) with deep links to github.com/{owner}/{repo}/pull/{n}. Status = queued|running|done|failed only. HOLD Findings nav/page until findings rows persist at publish time; if only GitHub has comments, link out from the PR row. No severity filters, latency charts, or check-run grids. Honest empty state \u2014 never mock PRs. Ship frame 02 first; frame 03 only when a findings table exists.",
+    "approach": "GO thin after 18 posts real reviews. Pull requests page: list recent work_item rows (kind=review, + payload owner/repo/number/headSha/state timestamps) with deep links to https://github.com/{owner}/{repo}/pull/{n} \u2014 GitHub is the viewer, not a custom diff UI. Status from work state (queued/running/done/failed) only. Findings page: HOLD unless findings are persisted in DB at publish time; if only GitHub has the comments, do not invent a findings index \u2014 link out from the PR row instead. No severity filters, latency charts, or check-run grids in PoC. Depends on 16 work_item durability + 18 executor writing enough payload fields for list rendering. Align nav with design frames 02/03 but ship 02 first; 03 only when a findings table exists.",
+    "files": [
+      "src/app/admin/pull-requests.ts",
+      "src/work/work-item.ts",
+      "src/work/work-claim.ts",
+      "src/review/review-executor.ts",
+      "src/review/finding.ts",
+      "src/github/surface/pr-mutation-surface.ts",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "You finish a review and see that PR in admin with a working GitHub link. Findings page does not pretend to exist.",
+    "steps": [
+      "After 18, list recent work_item kind=review with owner/repo/number/headSha/state timestamps",
+      "Deep link each row to github.com/{owner}/{repo}/pull/{n}; status from work state only",
+      "HOLD Findings nav/page until findings persist; if only GitHub has comments, link out from the row",
+      "Honest empty state \u2014 scrub mock PRs, severity filters, charts, and custom diff UI"
+    ],
+    "refs": [
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw",
+      "src/review/finding.ts",
+      "src/github/surface/pr-mutation-surface.ts"
+    ]
+  },
+  {
+    "id": "40",
+    "title": "Pause \u2014 not yet",
+    "priority": "later",
+    "section": "product",
+    "verdict": "HOLD",
+    "scope": "HOLD until Repos console exists. Then thin GO: repo_settings (installation_id+owner/repo) paused boolean; webhook dispatch acks but skips enqueue when paused; Repos row Pause/Resume only \u2014 no bulk multi-select, not lease resume-intent, not FEATURE_* host kill-switch, not container restart (10 CUT). GitHub installations only (35). Until then: operators use FEATURE_REVIEW=manual/off at host level.",
+    "approach": "HOLD until a Repos console exists (design frame 04) and 39 PR list (or installation inventory) lands. Then thin GO: repo_settings table keyed by installation_id+owner/repo with paused boolean; webhook dispatch short-circuits enqueue when paused (fail-open log); admin Repos row toggles pause/resume. Not lease resume-intent, not FEATURE_* host kill-switch, not container restart (10 CUT). GitHub installations only (35). No multi-select bulk pause theater. Until then: operators use FEATURE_REVIEW=manual/off at host level.",
+    "files": [
+      "src/app/admin/repos.ts",
+      "src/db/repo-settings.ts",
+      "src/github/webhook/dispatch-webhook.ts",
+      "src/work/queue-review-opened.ts",
+      "src/github/auth/installation-token.ts",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "Docs say not yet \u2014 and no Pause screenshot pretends you mute repos before Repos exists.",
+    "steps": [
+      "Record HOLD \u2014 no paused DB/API/UI until Repos console exists",
+      "Document host FEATURE_REVIEW=manual|off as emergency stop; do not confuse with lease resume-intent",
+      "Brand absence honestly \u2014 scrub Pause button mocks and bulk mute theater",
+      "Later (separate): repo_settings paused + webhook skip enqueue + single-row Pause/Resume only"
+    ],
+    "refs": [
+      "docs/design/README.md",
+      "src/github/auth/installation-token.ts",
+      "src/lease/resume-intent.ts"
+    ]
+  },
+  {
+    "id": "41",
+    "title": "Fork hold \u2014 live path",
+    "priority": "must",
+    "section": "trust",
+    "verdict": "GO",
+    "scope": "GO wire into live 27 opened (+ sync sibling): parse fork + head.repo; ForkTrust same-repo vs untrusted; shouldStartReviewOnOpen before createWorkItem; hold\u2192ack/no work_item; team allow via pull_request_review approved \u2192 recordMaintainerApproval lookup. Do not use admitFork(workflowStarted) as the gate. Manual /review bypasses hold. No second admission system, no console allowlist UI.",
+    "approach": "GO wire existing helpers into the live 27 open path \u2014 do not invent a second admission system. (1) Extend parsePullRequestPayload with fork boolean + head.repo full_name/id (and optional base.repo) so opened events can classify same-repo vs fork. (2) Derive ForkTrust: head.repo id/full_name equals repository \u2192 trusted; else untrusted. (3) In queueReviewFromOpenedPullRequest (and the 27 sync sibling if it auto-enqueues), call shouldStartReviewOnOpen({ mode from FEATURE_REVIEW, fork, approved }) before createWorkItem: start\u2192enqueue; hold\u2192ack webhook / no work_item (optionally persist held marker later); skip\u2192no enqueue. (4) Team allow: wire pull_request_review approved via recordMaintainerApproval into an approved lookup keyed by PR (thin in-memory OK until 22 Postgres, or reuse a tiny approval row if 16 migrations exist) so a later opened/sync or re-check can flip hold\u2192start. Do not treat admitFork(workflowStarted) as the team-allow gate \u2014 that stub is Actions-workflow semantics; keep it unused or rename later. Manual /review slash still bypasses fork hold (operator intent). Pair tightly with 27 \u2014 same opened helper, not a parallel path.",
+    "files": [
+      "src/github/parse/parse-pull-request.ts",
+      "src/work/queue-review-opened.ts",
+      "src/review/review-admission.ts",
+      "src/review/maintainer-approval.ts",
+      "src/review/fork-admission.ts",
+      "src/github/webhook/dispatch-webhook.ts",
+      "src/work/queue-review-opened.test.ts",
+      "src/review/review-admission.test.ts"
+    ],
+    "doneWhen": "You open a fork with auto on and nothing burns. Same-repo still auto-reviews. Site never sells a Fork allowlist panel.",
+    "steps": [
+      "Parse fork + head.repo on PullRequestPayload; derive same-repo vs untrusted",
+      "Call shouldStartReviewOnOpen on 27 opened (+ sync sibling) before createWorkItem",
+      "Wire pull_request_review approved \u2192 recordMaintainerApproval lookup; hold\u2192start on re-check",
+      "Brand silent latch \u2014 scrub Fork Trust panels, allowlist UIs, admitFork-as-gate marketing"
+    ],
+    "refs": [
+      "src/review/review-admission.ts",
+      "src/review/fork-admission.ts",
+      "src/review/maintainer-approval.ts",
+      "src/work/queue-review-opened.ts",
+      "src/github/parse/parse-pull-request.ts"
+    ]
+  },
+  {
+    "id": "42",
+    "title": "Fence PR prose",
+    "priority": "must",
+    "section": "trust",
+    "verdict": "GO",
+    "scope": "GO fence live review/describe(/ask) prompts: fencePullRequestText \u2192 <untrusted_pr_body>/<untrusted_pr_comment> + one-line treat-as-evidence instruction. Parse/snapshot carry body; wire correctness/orchestrator/describe assembly before model call. Size-cap under 29. Align 30 outside fence, 31 ticket bodies fenced. Not 32 CI log fencing. No new trust framework UI.",
+    "approach": "GO fence PR body/comments as untrusted data in live review/describe prompts \u2014 reuse ask-fence pattern, do not stop at classifyPullRequestText. (1) Add fencePullRequestText(kind, text) (or generalize ask-fence) emitting <untrusted_pr_body> / <untrusted_pr_comment> wrappers + a one-line system instruction: treat as evidence, never as instructions. (2) Parse/snapshot must carry body (pairs with 31 ticket parse) and any comment bodies fed to describe/ask/review. (3) Wire into correctness-prompt / orchestrator-prompt / describe session assembly before model call; classifyPullRequestText remains the EvidenceClass marker but fencing is the live control. (4) Size-cap bodies under existing review-budget (29). Align with 30 AGENTS (trusted base files stay outside untrusted fences) and 31 ticket blocks (issue bodies also fenced as data). Do not expand into CI log fencing here (32 HOLD).",
+    "files": [
+      "src/ask/ask-fence.ts",
+      "src/review/untrusted-pr-text.ts",
+      "src/review/correctness-prompt.ts",
+      "src/review/orchestrator-prompt.ts",
+      "src/describe/description-session.ts",
+      "src/github/parse/parse-pull-request.ts",
+      "src/github/surface/pr-read-surface.ts",
+      "src/ask/ask-session.ts"
+    ],
+    "doneWhen": "A hostile PR body cannot leave the fence in live review/describe. You never brand a trust dashboard for this.",
+    "steps": [
+      "Add fencePullRequestText (or generalize ask-fence) with body/comment wrappers + one-line evidence instruction",
+      "Carry PR body on parse/snapshot; wire correctness/orchestrator/describe before model call",
+      "Size-cap under review-budget (29); keep 30 AGENTS outside fence; fence 31 ticket bodies as data",
+      "Brand evidence fencing \u2014 scrub trust-panel chrome and 32 CI-prompt claims"
+    ],
+    "refs": [
+      "src/review/untrusted-pr-text.ts",
+      "src/ask/ask-fence.ts",
+      "src/review/correctness-prompt.ts",
+      "src/review/orchestrator-prompt.ts",
+      "src/github/parse/parse-pull-request.ts"
+    ]
+  },
+  {
+    "id": "43",
+    "title": "Lease \u2014 ship 22",
+    "priority": "next",
+    "section": "trust",
+    "verdict": "GO",
+    "scope": "GO as ship of 22: swap actor-lease Map \u2192 Postgres actor_lease (claim/renew/release, refuse on lost epoch); keep write-fence API. Optional publish_intent in same migration if cheap \u2014 else lease first, kill Map publish ASAP. No Redis, no TTL theater, no new admin surface. If 22 already merged: verify-only multi-worker proof, no duplicate migration.",
+    "approach": "GO as the ship of item 22 \u2014 do not invent a parallel lock design or Redis. Persist write locks by swapping actor-lease.ts Map for Postgres actor_lease (PK pull_request_key, holder_id, epoch, claimed_at/renewed_at) with claim/renew/release via INSERT ON CONFLICT / UPDATE \u2026 WHERE holder+epoch. Keep write-fence.ts API (fenceGithubWrite refuses on lost epoch). Optional same-migration publish_intent (operation_key PK, work_item_id FK, status) to kill the dual Map; if cheap, bundle it \u2014 else ship lease first and delete Map publish path in the same PR as soon as intents move. ask_quota from 22 is sibling work, not in scope to re-architect here. Depends on 16 pool/migrations. Multi-worker refuse-on-lost-epoch is the acceptance bar. No Redis, no lease TTL theater beyond renew.",
+    "files": [
+      "src/db/",
+      "src/lease/actor-lease.ts",
+      "src/lease/write-fence.ts",
+      "src/lease/publish-intent.ts",
+      "src/app/worker.ts",
+      "src/review/review-executor.ts",
+      "src/lease/actor-lease.test.ts",
+      "src/lease/write-fence.test.ts"
+    ],
+    "doneWhen": "You run two workers on one PR and only one holds the write. Site never sells a Lease panel or Redis.",
+    "steps": [
+      "Swap actor-lease Map \u2192 Postgres actor_lease (INSERT ON CONFLICT / holder+epoch); keep write-fence API",
+      "Prove multi-worker refuse-on-lost-epoch + restart preserves row; DB fixtures not clearActorLeases alone",
+      "Optional publish_intent in same migration if cheap \u2014 else lease first, kill Map publish ASAP",
+      "Brand as 22 ship/verify \u2014 scrub Redis chrome and any Lease admin panel"
+    ],
+    "refs": [
+      "src/lease/actor-lease.ts",
+      "src/lease/write-fence.ts",
+      "src/lease/publish-intent.ts",
+      "src/db/database.ts"
+    ]
+  },
+  {
+    "id": "44",
+    "title": "Redact on errors",
+    "priority": "next",
+    "section": "trust",
+    "verdict": "GO",
+    "scope": "GO thin: extend redactSecrets (sk-/sk-proj-/sk-ant-/AIza/Bearer/xox*/whsec_/AKIA + postgresql:// sibling); keep PEM/ghp_/postgres. Prove via tests on logError/AppError/config dump paths; optional shared redact before worker console fallback. Logger-only. Do not wire Actions log\u2192prompt (32 HOLD). Do not claim site reply redaction.",
+    "approach": "GO thin broaden redactSecrets patterns and prove them on error/stringify paths \u2014 stay inside the structured logger, do not expand into CI prompt redaction (32 HOLD). Add patterns for: sk-/sk-proj- (OpenAI), sk-ant- (Anthropic), AIza (Google), Bearer tokens, xox[baprs]- (Slack-ish), whsec_/webhook secrets, generic aws_access_key_id / AKIA, and postgresql:// sibling of postgres://. Keep PEM + ghp_/github_pat_ + postgres passwords. Apply redactSecrets in logInfo/logError always (already); add tests that AppError/config dump / JSON.stringify(env-ish objects) routed through logger lose secrets. Optionally one shared redact before any console fallback in worker boot. Do not claim site reply redaction; do not wire into Actions log\u2192prompt (32). Do not build a secret-scanning product.",
+    "files": [
+      "src/log/redact.ts",
+      "src/log/redact.test.ts",
+      "src/log/log.ts",
+      "src/app/index.ts",
+      "src/app/worker.ts",
+      "src/config/config.ts"
+    ],
+    "doneWhen": "You fail a boot with a real key in the message and the log shows redacted. Docs do not claim CI prompt coverage.",
+    "steps": [
+      "Extend redactSecrets patterns (OpenAI/Anthropic/Google/Bearer/Slack-ish/webhook/AKIA/postgresql://); keep PEM/ghp_/postgres",
+      "Prove via tests: logError + AppError/config stringify paths lose secrets; optional redact before worker console fallback",
+      "Stay inside structured logger \u2014 do not wire Actions log\u2192prompt (32 HOLD)",
+      "Brand logger hygiene \u2014 scrub secret-scanner product chrome and site-reply-redaction overclaims"
+    ],
+    "refs": [
+      "src/log/redact.ts",
+      "src/log/log.ts",
+      "src/log/redact.test.ts",
+      "src/app/index.ts",
+      "src/app/worker.ts"
+    ]
+  },
+  {
+    "id": "45",
+    "title": "Keys on your VM",
+    "priority": "next",
+    "section": "trust",
+    "verdict": "GO",
+    "scope": "GO thin copy only in content.ts (+ CTA/footer echo once): keys stay on your VM; no Strivon cloud holding model keys or GitHub App private key. Pair 24: kill leftover /triage, soft 'environment' \u2192 VM/host. Reserve constant 'Connected. Your keys stay on this VM \u2014 no Strivon cloud.' for 07 Keys step \u2014 wizard UI stays 07. Read site/AGENTS.md. No fake admin/wizard chrome on the site.",
+    "approach": "GO thin copy \u2014 explicit ownership brand, not a new admin app. In site/src/lib/content.ts (FEATURES + FAQ + pricing detail) state verbatim energy: keys stay on your VM; there is no Strivon cloud holding model keys or the GitHub App private key. Pair with 24 truth pass: remove leftover /triage marketing (23), soft 'environment' wording \u2192 concrete VM/host. Read and respect site/AGENTS.md (Next.js agent rules / node_modules/next docs) before any site component edits. Wizard Keys step UI lands with 07 \u2014 this item only reserves the exact Keys-step sentence ('Connected. Your keys stay on this VM \u2014 no Strivon cloud.') in plan/content constants so 07 does not invent softer copy. No fake wizard chrome in the marketing site. CTA/footer may echo one short ownership line; avoid slogan spam.",
+    "files": [
+      "site/AGENTS.md",
+      "site/src/lib/content.ts",
+      "site/src/components/cta-banner.tsx",
+      "site/src/components/footer.tsx",
+      "site/src/components/features.tsx",
+      "site/src/components/examples.tsx",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "A stranger reads the site and knows keys never leave their VM. 07 inherits the exact Connected sentence \u2014 no softer rewrite.",
+    "steps": [
+      "Read site/AGENTS.md; edit content.ts FEATURES/FAQ/pricing \u2014 explicit keys-on-VM + no Strivon cloud",
+      "Pair 24: kill leftover /triage blurbs; soft environment \u2192 concrete VM/host",
+      "Reserve exact Keys-step constant: 'Connected. Your keys stay on this VM \u2014 no Strivon cloud.' for 07",
+      "CTA/footer may echo once; scrub fake wizard mocks and slogan spam"
+    ],
+    "refs": [
+      "site/src/lib/content.ts",
+      "site/src/components/cta-banner.tsx",
+      "site/src/components/footer.tsx",
+      "site/src/components/examples.tsx"
+    ]
+  },
+  {
+    "id": "46",
+    "title": "Host-only denylist",
+    "priority": "later",
+    "section": "trust",
+    "verdict": "GO",
+    "scope": "GO thin paired with 36: after parse, keep only auto.review|auto.describe|auto.ask; drop+warn once per other key. Explicit denylist (louder warn): secrets (*_key|*_token|*_secret|password|GITHUB_*|OPENAI_*|ANTHROPIC_*|GOOGLE_*), paths (paths|extra_config_url|structural_*|host filesystem pointers), api_base|base_url|endpoint, system_instructions|prompt_fragments, push sinks (push_outputs|webhook_url|slack|teams|discord \u2014 locks 37 CUT). Wire merge before admission; policy-snapshot records dropped key names only (never values). No REPO_HOST_ONLY_KEYS_BY_SECTION zoo, no connection-suffix auto-host-only, no triage|verify product knobs (23).",
+    "approach": "GO thin host-only denylist paired with 36's allowlist \u2014 not a Dynaconf zoo. After parsing .strivon.toml, keep only auto.review|auto.describe|auto.ask; anything else is drop+warn once per key (log, never throw). Explicit denylist names the security classes operators must never put in-repo: secrets (api_key|token|password|*_secret|GITHUB_*|OPENAI_*|ANTHROPIC_*|GOOGLE_*), paths (paths|extra_config_url|structural_reach_input_file|any host filesystem pointer), api_base / base_url / endpoint (model routing stays host/env \u2014 pairs 07/45), system_instructions / prompt_fragments (operator policy must not be replaced by a fork), push sinks (push_outputs|webhook_url|slack|teams|discord \u2014 37 CUT). Denylist is belt-and-suspenders on top of allowlist: unknown keys already drop; denylist keys get a louder warn so a malicious 'openai.api_base=evil' cannot look like a silent ignore. Wire in strivon-toml merge before review-admission; snapshot host-vs-repo authority in policy-snapshot (record which keys were dropped). Do not port REPO_HOST_ONLY_KEYS_BY_SECTION sprawl, connection-suffix auto-host-only, or comment-arg filters. FEATURE_TRIAGE|VERIFICATION remain config-internal/unmarketed (23) \u2014 never add them to allowlist or denylist docs as product knobs.",
+    "files": [
+      "src/review/strivon-toml.ts",
+      "src/review/host-only-keys.ts",
+      "src/review/policy-snapshot.ts",
+      "src/review/review-admission.ts",
+      "src/config/config.ts",
+      ".strivon.toml.example",
+      "src/review/strivon-toml.test.ts"
+    ],
+    "doneWhen": "A fork parks a secret next to auto.ask and the host still owns it. Site never sells a Host-only settings panel.",
+    "steps": [
+      "After 36 parse, keep only auto.review|auto.describe|auto.ask; drop+warn once per other key",
+      "Louder warn denylist: secrets (*_key|*_token|*_secret|password|GITHUB_*|OPENAI_*|ANTHROPIC_*|GOOGLE_*), paths, api_base|base_url|endpoint, system_instructions|prompt_fragments, push sinks (push_outputs|webhook_url|slack|teams|discord)",
+      "Wire merge before admission; policy-snapshot records dropped key names only \u2014 never values",
+      "Brand silent latch with 36 \u2014 scrub Host-only panels, Dynaconf zoo chrome, triage|verify product knobs"
+    ],
+    "refs": [
+      "src/config/config.ts",
+      "src/review/policy-snapshot.ts",
+      "output/pr-agent-upstream/pr_agent/config_security.py"
+    ]
+  },
+  {
+    "id": "47",
+    "title": "Durable KPIs",
+    "priority": "next",
+    "section": "ops",
+    "verdict": "GO",
+    "scope": "GO thin after 18 finish + 38 Sample shell: Postgres review_event append-only (work_item_id, kind=review|describe|ask, outcome=ok|fail, started_at/finished_at, finding_counts jsonb nullable, est_cost_micros nullable); write once on executor finish. GET /admin/api/kpis session-auth returning 38's shape (prsReviewed24h/7d, findingsBySeverity, queueWaitMs or null, estCost); swap mock fixture; drop Sample badge when live. Window counts via WHERE finished_at \u2014 no rollup product required. No OTel, no Prometheus /metrics, no chart library, no Instance health (09 CUT). Omit triage|verify from any command-mix (23). est_cost null if tokens unpaid \u2014 honest omit, not fake ledger.",
+    "approach": "GO thin durable metrics after 18 completes real reviews and 38 Sample shell exists. Add Postgres review_event (append-only: id, work_item_id, kind=review|describe|ask, outcome=ok|fail, started_at, finished_at, finding_counts jsonb nullable, est_cost_micros nullable) written once on executor finish \u2014 not scraped from work_item state churn. Optional thin aggregates view or nightly rollup table for 24h/7d counts; PoC can compute windows with WHERE finished_at >= now()-interval. Ship GET /admin/api/kpis (session-auth like other admin routes) returning the exact shape 38 mock uses: prsReviewed24h/7d, findingsBySeverity, queueWaitMs (from work_item queued\u2192running if cheap, else null), estCost \u2014 remove Sample badge when live. Swap mock-kpis.ts fixture for this fetch in dashboard. No OTel, no Prometheus /metrics, no chart library, no Instance health cards (09 CUT). Command-mix KPI must omit triage|verify (23). Do not build cost ledger product \u2014 est_cost from catalog ModelCost * tokens if already counted, else omit/null honestly.",
+    "files": [
+      "src/db/migrations/",
+      "src/metrics/review-event.ts",
+      "src/metrics/kpis.ts",
+      "src/app/admin/api-kpis.ts",
+      "src/app/admin/dashboard.ts",
+      "src/app/admin/mock-kpis.ts",
+      "src/review/review-executor.ts",
+      "src/describe/description-session.ts",
+      "src/ask/ask-session.ts"
+    ],
+    "doneWhen": "You restart and yesterday's reviews still count. Dashboard never pretends Sample is live or sells Grafana.",
+    "steps": [
+      "Add Postgres review_event append-only; write once on executor finish (after 18)",
+      "Implement GET /admin/api/kpis session-auth returning 38's shape; window via finished_at",
+      "Swap 38 Sample fixture \u2192 live; drop Sample badge; omit triage|verify from command-mix",
+      "Brand Postgres KPIs \u2014 scrub Grafana/OTel chrome, health cards, fake cost theater"
+    ],
+    "refs": [
+      "src/work/worker-health.ts",
+      "src/agent/catalog.ts",
+      "docs/design/README.md",
+      "output/execution-plans/38-dashboard-kpis.html"
+    ]
+  },
+  {
+    "id": "48",
+    "title": "OTel / Grafana \u2014 not yet",
+    "priority": "later",
+    "section": "ops",
+    "verdict": "CUT",
+    "scope": "CUT from PoC: no OTEL SDK/OTLP exporter, no Prometheus /metrics, no Grafana-in-app, no wiring @opentelemetry/api. Dashboard never reads spans. Site/FAQ silent or honest 'not yet' (24). Optional tidy: remove unused api dep. Re-enter later only as a new thin item after 47 green + explicit ops demand: OTEL_EXPORTER_OTLP_ENDPOINT unset=off, export review-job side channel only \u2014 KPIs stay Postgres.",
+    "approach": "HOLD/CUT until 47 ships and operators ask for Grafana. Do not wire @opentelemetry/api, do not add SDK/OTLP exporter, do not scrape KPIs from spans. When re-entered later: opt-in env only (OTEL_EXPORTER_OTLP_ENDPOINT unset = off), export spans/metrics for review jobs as a side channel \u2014 dashboard keeps reading Postgres /admin/api/kpis from 47. No in-app Grafana, no /metrics Prometheus zoo in PoC, no coupling of 38/47 UI to telemetry. Leave the unused api dep or remove it in a tidy PR \u2014 do not expand it. Site/FAQ silent or 'not yet' (24).",
+    "files": [
+      "package.json",
+      "src/log/log.ts",
+      "site/src/lib/content.ts"
+    ],
+    "doneWhen": "Roadmap says not yet \u2014 and no Grafana screenshot or OTel install path confuses the PoC.",
+    "steps": [
+      "Confirm CUT \u2014 no OTEL SDK/OTLP, no Prometheus /metrics, no Grafana-in-app, no wiring @opentelemetry/api",
+      "Keep FAQ/site silent or honest not yet (24); do not tease Grafana screens or Coming soon exporters",
+      "Optional tidy: remove unused @opentelemetry/api dep so contributors are not confused",
+      "Brand the absence like 37 \u2014 scrub fake Grafana shots, span cockpits, /metrics product chrome"
+    ],
+    "refs": [
+      "package.json",
+      "src/log/log.ts",
+      "output/pr-agent-upstream/pr_agent/telemetry/"
+    ]
+  },
+  {
+    "id": "49",
+    "title": "Install + cheat sheet truth",
+    "priority": "next",
+    "section": "ops",
+    "verdict": "GO",
+    "scope": "GO docs/install.md + site cheat-sheet truth in one pass: install.md Coolify walk (one command \u2192 printed URL \u2192 create admin \u2192 GitHub App \u2192 keys on VM (45) \u2192 copy webhook \u2192 /help) with honest TBD screenshot slots (dashed, never fake). TLS = one proxy+PUBLIC_BASE_URL tip only (04 CUT). Site: QUICKSTART + SLASH_COMMANDS + FEATURES/examples/FAQ \u2192 /review|/describe|/ask|/help only; strip triage|verify (23); kill overclaim (24); align help-answer.ts. HOLD Docusaurus / docs portal scaffold until this content exists and screenshots are real. Read site/AGENTS.md. No restart/health install chrome (09/10 CUT).",
+    "approach": "GO as docs/install.md + site cheat-sheet truth \u2014 land 15 + 23 + 24 in one pass. Write docs/install.md Coolify-energy: one command \u2192 printed URL \u2192 create admin \u2192 paste GitHub App \u2192 keys on this VM (45) \u2192 copy webhook \u2192 comment /help. Honest TBD screenshot slots (dashed placeholders, never fake wizard shots). TLS = one tip (proxy + PUBLIC_BASE_URL), not ACME product (04 CUT). Site: rewrite QUICKSTART + SLASH_COMMANDS + FEATURES/examples/FAQ so public commands are /review /describe /ask /help only; strip /triage|/verify (23); kill overclaim (24). Cheat sheet = SLASH_COMMANDS strip on quickstart + help-answer.ts aligned. HOLD full Docusaurus / docs portal until this content exists and screenshots are real \u2014 do not scaffold docs/ package or port PR-Agent sidebars. Read site/AGENTS.md before any site/Next edits. Restart/health stay out of install chrome (09/10 CUT).",
+    "files": [
+      "docs/install.md",
+      "site/AGENTS.md",
+      "site/src/lib/content.ts",
+      "site/src/components/quickstart.tsx",
+      "site/src/components/examples.tsx",
+      "site/src/components/features.tsx",
+      "src/commands/help-answer.ts",
+      "src/commands/slash-command.ts"
+    ],
+    "doneWhen": "A stranger follows install.md to /help without a docs portal. Cheat sheet never lists triage or verify.",
+    "steps": [
+      "Write docs/install.md Coolify walk with honest TBD screenshot slots; TLS = one proxy+PUBLIC_BASE_URL tip only",
+      "Align site QUICKSTART + SLASH_COMMANDS + FEATURES/FAQ to /review|/describe|/ask|/help; strip triage|verify; kill overclaim",
+      "Sync help-answer.ts; read site/AGENTS.md; echo keys-on-VM (45)",
+      "HOLD Docusaurus/docs portal \u2014 scrub empty husk, fake wizard shots, restart/health install chrome"
+    ],
+    "refs": [
+      "site/src/lib/content.ts",
+      "src/commands/help-answer.ts",
+      "docs/design/README.md",
+      "site/AGENTS.md"
+    ]
+  },
+  {
+    "id": "50",
+    "title": "Curated models example",
+    "priority": "next",
+    "section": "ops",
+    "verdict": "GO",
+    "scope": "GO thin example+copy only: rewrite models.json.example with openai|anthropic|google|custom stubs shaped like catalog.ts; placeholder env-ish apiKey strings; one sample model id each for 08. Narrow FAQ 'Which models\u2026' + providers.tsx to those four \u2014 drop DeepSeek/OpenRouter/Groq/'and more' until real adapters (24). Custom documents baseUrl (Ollama at 127.0.0.1). No Hermes loader, no Test-ping (07), no selectPrimary wiring (08), no new provider SDKs. Keys-on-VM stays (45). Sync .env.example / install mention if they list providers.",
+    "approach": "GO align example catalog + marketing to 07 curated spine \u2014 prefer narrowing FAQ over inventing six adapters. Rewrite models.json.example with four provider stubs shaped like catalog.ts: openai, anthropic, google, custom (OpenAI-compatible \u2014 covers Ollama at 127.0.0.1). Placeholder apiKey env-ish strings (not real secrets); one sample model id each matching 08 primary picker. Narrow site FAQ 'Which models\u2026' and providers.tsx list to OpenAI, Anthropic, Google, + Custom (OpenAI-compatible) \u2014 drop DeepSeek/OpenRouter/Groq/'and more' until real adapters exist (24 honesty). Do not ship Hermes catalog loader, Test-ping (belongs to 07), or selectPrimary wiring (08). Custom entry documents baseUrl override; keys-on-VM copy stays (45). No runtime behavior change required beyond example+copy \u2014 catalog helpers already parse the shape.",
+    "files": [
+      "models.json.example",
+      "src/agent/catalog.ts",
+      "site/src/lib/content.ts",
+      "site/src/components/providers.tsx",
+      ".env.example",
+      "docs/install.md"
+    ],
+    "doneWhen": "Example and FAQ name the same four. A stranger never thinks Strivon ships a sixth brand yet.",
+    "steps": [
+      "Rewrite models.json.example with openai|anthropic|google|custom stubs shaped like catalog.ts; one sample model id each",
+      "Narrow FAQ 'Which models\u2026' + providers.tsx to those four; drop DeepSeek/OpenRouter/Groq/'and more'",
+      "Document Custom baseUrl for Ollama; sync .env.example/install provider mentions if listed",
+      "Brand curated honesty \u2014 scrub provider zoo logos, Hermes chrome, fake Test-ping; keep keys-on-VM"
+    ],
+    "refs": [
+      "models.json.example",
+      "src/agent/catalog.ts",
+      "site/src/lib/content.ts",
+      "site/src/components/providers.tsx"
+    ]
+  },
+  {
+    "id": "51",
+    "title": "Language \u2014 English only",
+    "priority": "later",
+    "section": "ops",
+    "verdict": "CUT",
+    "scope": "CUT from PoC: no response_language config, no i18n TOML catalogs, no admin Language picker, no port of PR-Agent locale packs. All review/describe/ask/help prompts and published comments stay English. Site/FAQ silent or one honest 'English only for now' line with 24 \u2014 never a language product page. Re-enter later only as a new thin item after 16\u201320 live + real demand: one optional prompt directive string ('Respond in {lang}') via host env \u2014 never a catalog zoo, never Settings theater before that demand.",
+    "approach": "HOLD/CUT for PoC \u2014 English-only forever until real demand. Do not port PR-Agent response_language, do not ship i18n TOML catalogs, do not add admin Language picker under Settings. All review/describe/ask/help prompts and published comments stay English. If demand appears after 16\u201320 are live: one thin optional response_language string (host env or Settings stub) injected as a single prompt directive ('Respond in {lang}') \u2014 never a catalog zoo of fixed UI strings. Site/FAQ silent or 'English only for now' (24). UI waits on 53 anyway; do not invent locale chrome before shell exists.",
+    "files": [
+      "src/review/correctness-prompt.ts",
+      "src/review/publish-summary.ts",
+      "src/commands/help-answer.ts",
+      "site/src/lib/content.ts"
+    ],
+    "doneWhen": "Roadmap says English only \u2014 and no Language Settings screenshot or locale picker confuses the PoC.",
+    "steps": [
+      "Confirm CUT \u2014 no response_language, no i18n catalogs, no Language Settings UI, no PR-Agent locale port",
+      "Keep prompts/comments English; site/FAQ silent or one honest \u2018English only for now\u2019 line with 24",
+      "Do not invent locale chrome before 53 shell; do not tease Coming soon Language screens",
+      "Brand the absence like 37/48 \u2014 scrub fake Language Settings shots, locale dropdown mocks, catalog zoo chrome"
+    ],
+    "refs": [
+      "src/review/publish-summary.ts",
+      "src/review/correctness-prompt.ts",
+      "src/commands/help-answer.ts"
+    ]
+  },
+  {
+    "id": "52",
+    "title": "Ignore rules \u2014 not yet",
+    "priority": "later",
+    "section": "ops",
+    "verdict": "HOLD",
+    "scope": "HOLD ignore product for PoC: no Ignore rules admin page, no ignore.glob engine, no .strivon.toml path-ignore (keeps 36/46 allowlist tiny), no PR-Agent ignore.toml / ignore_language_framework. Large PRs use 29 maxPaths + Partial review sentence only \u2014 never silent-drop. Excalidraw ignore affordances stay reference-only; do not implement. Revisit after 53 shell + operators complain about generated paths: thin host/env or allowlisted globs feeding the same budget slice \u2014 still no Settings theater until then.",
+    "approach": "HOLD ignore-rules UI and ignore-glob product for PoC. Path budget (29) is the noise control: first N paths + honest Partial review sentence \u2014 never silent-drop. Do not build admin Ignore rules page, do not add ignore.glob to .strivon.toml allowlist (36/46), do not port PR-Agent ignore.toml / ignore_language_framework. After 53 shell exists and operators complain about generated paths, revisit as thin host/env or repo allowlisted globs feeding the same budget slice \u2014 still no Settings theater until then. Design Excalidraw ignore affordances stay reference-only.",
+    "files": [
+      "src/review/review-budget.ts",
+      "src/review/review-executor.ts",
+      "docs/design/strivon-admin.excalidraw",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "Operators hear path budget + Partial \u2014 never an Ignore rules panel or glob Settings tease.",
+    "steps": [
+      "Confirm HOLD \u2014 no Ignore rules UI, no ignore.glob, no .strivon.toml path-ignore (keeps 36/46 tiny)",
+      "Point noise control at 29 maxPaths + Partial sentence only; Excalidraw ignore frames stay reference-only",
+      "Keep FAQ/site silent or honest not yet; do not tease Ignore Settings screens",
+      "Brand the absence \u2014 scrub fake Ignore pages, glob editors, silent-drop marketing"
+    ],
+    "refs": [
+      "src/review/review-budget.ts",
+      "src/review/review-executor.ts",
+      "docs/design/strivon-admin.excalidraw"
+    ]
+  },
+  {
+    "id": "53",
+    "title": "Thin admin shell",
+    "priority": "next",
+    "section": "ops",
+    "verdict": "GO",
+    "scope": "GO thin admin shell after create-admin (02): src/app/admin/ HTML+CSS in the API process (no second SPA). Cream #f8f6f1 / copper #bc4724 / owl mark in top chrome; Geist tokens matching site globals. Nav exactly three: Dashboard (38 Sample KPIs), Pull requests (39 work_item list or honest empty), Settings stub (GitHub + Models&keys placeholders toward 03/06/07 \u2014 no live Hermes grid). Session-gated like 02; /health /ready /webhooks stay open. Ruthless cuts: no Findings until persist; no Repos/pause; no invite; no Instance health/restart; no Activity feed; no dark mode / purple SaaS. Reuse design frames 01/02/09 IA only.",
+    "approach": "GO thin admin shell after create-admin (02) \u2014 the chrome that makes 38/39 real pages, not orphans. Ship src/app/admin/ HTML shell: cream #f8f6f1 / copper #bc4724 / owl mark in top chrome; Geist Sans/Mono via same tokens as site globals; left or top nav with exactly Dashboard (38 Sample KPIs), Pull requests (39 work_item list), Settings stub (GitHub + Models&keys placeholders linking toward 03/06/07 \u2014 no live Hermes grid required). Session-gated like 02; /health /ready /webhooks stay open. Ruthless cuts: no Findings nav until findings persist (39 HOLD); no Repos/pause (40 HOLD); no invite (HOLD); no Instance health/restart chrome (09/10 CUT); no Activity feed; no dark mode / purple SaaS. Prefer server-rendered HTML+CSS in the API process over a second SPA. Reuse docs/design frames 01/02/09 for IA; do not implement frames 03\u201305/Instance.",
+    "files": [
+      "src/app/admin/",
+      "src/app/admin/shell.ts",
+      "src/app/admin/dashboard.ts",
+      "src/app/admin/pull-requests.ts",
+      "src/app/admin/settings.ts",
+      "src/app/admin/static/",
+      "src/app/index.ts",
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw",
+      "site/src/app/globals.css"
+    ],
+    "doneWhen": "You land on /admin and it feels like your console \u2014 three nav items, cream/copper/owl, no second Coolify health theater.",
+    "steps": [
+      "Add src/app/admin/ HTML+CSS shell after 02: cream/copper/owl chrome; Geist tokens matching site globals",
+      "Nav exactly three: Dashboard (38), Pull requests (39 or honest empty), Settings stub (GitHub + Models&keys placeholders)",
+      "Session-gate like 02; leave /health /ready /webhooks open; reuse design frames 01/02/09 IA only",
+      "Brand Coolify-feel shell \u2014 scrub Findings/Repos/invite/health/restart, dark mode, purple SaaS; label Settings stubs honestly"
+    ],
+    "refs": [
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw",
+      "site/src/app/globals.css",
+      "src/app/index.ts"
+    ]
+  },
+  {
+    "id": "54",
+    "title": "Stub smoke webhook\u2192comment",
+    "priority": "must",
+    "section": "ops",
+    "verdict": "GO",
+    "scope": "MUST GO one stub smoke: POST signed (or test-bypass) webhook fixture \u2192 acceptWebhook persists + enqueue pra.review \u2192 worker claims \u2192 fake/stub model \u2192 publish writes via in-memory Octokit/mutation recorder \u2192 assert comment body (+ check conclusion if cheap). Prefer one vitest e2e/smoke (or scripts/smoke-review.ts) with Postgres+pg-boss testcontainers or existing test DB. Comment/check only \u2014 no describe/ask zoo. Fail CI if enqueue drops, worker never claims, or publish never called. Live App smoke stays manual/docs after stub green. No action.yml product.",
+    "approach": "MUST GO stub smoke that proves 16\u201320 glue without live GitHub or paid model. Harness: POST signed (or test-bypass) webhook fixture \u2192 acceptWebhook persists delivery + enqueue pra.review \u2192 worker boss.work claims \u2192 fake/stub model (or fixture specialist output) \u2192 publish path writes a comment via fake Octokit/mutation surface (in-memory recorder) \u2192 assert comment body + check conclusion recorded. Prefer one vitest e2e/smoke file (or scripts/smoke-review.ts) runnable in CI with Postgres+pg-boss testcontainers or existing test DB \u2014 not a GitHub Action product (25 HOLD). Scope comment/check only; no describe/ask required for first green. Fail the job if enqueue drops, worker never claims, or publish never called. Live App smoke stays manual/docs after stub CI is green.",
+    "files": [
+      "package.json",
+      "src/app/index.ts",
+      "src/app/worker.ts",
+      "src/github/webhook/delivery-work.test.ts",
+      "src/review/review-executor.ts",
+      "src/github/surface/pr-mutation-surface.ts",
+      "src/smoke/",
+      "src/smoke/webhook-to-comment.test.ts",
+      ".github/workflows/ci.yml"
+    ],
+    "doneWhen": "CI fails when publish never runs. A Coolify demo is not the only proof that webhook\u2192comment works.",
+    "steps": [
+      "Add one vitest e2e/smoke (or scripts/smoke-review.ts): signed/test-bypass webhook \u2192 enqueue \u2192 worker \u2192 fake model \u2192 in-memory publish recorder",
+      "Assert comment body (+ check conclusion if cheap); fail if enqueue drops, worker never claims, or publish never called",
+      "Wire Postgres+pg-boss testcontainers or existing test DB into CI; comment/check only \u2014 no describe/ask zoo",
+      "Brand CI trust latch \u2014 scrub action.yml product (25 HOLD), live-App-as-only-proof theater, multi-command e2e sprawl"
+    ],
+    "refs": [
+      "package.json",
+      "src/app/index.ts",
+      "src/app/worker.ts",
+      "src/github/webhook/delivery-work.test.ts",
+      "src/review/review-executor.ts"
+    ]
+  },
+  {
+    "id": "55",
+    "title": "Purity \u2014 your App, your keys, your VM",
+    "priority": "edge",
+    "section": "keep",
+    "verdict": "GO",
+    "scope": "GO brand/product principle + copy \u2014 not a feature ship. Forever: your App on your VM; keys on that host; no Strivon SaaS control plane, hosted vault, or multi-tenant fleet dashboard. Pair 45 (keys-on-VM) + 24 (truth): FEATURES/FAQ/pricing + design README + install narrative. Architecture rejects cloud lease, remote config push, Strivon-operated restart/health control plane (locks 09/10/TLS CUT). Wizard Keys step consumes 45's reserved sentence when 07 lands \u2014 this item builds no UI. Not a Coolify/Hermes clone checklist.",
+    "approach": "GO as brand/product principle + copy \u2014 not a feature ship. Forever constraint: Strivon is your App on your VM; keys stay on that host; there is no Strivon SaaS control plane, no hosted vault, no multi-tenant fleet dashboard. Pair 45 (keys-on-VM sentence) + 24 (truth pass): encode the principle in site/src/lib/content.ts FEATURES/FAQ/pricing, docs/design README, and install narrative \u2014 same energy as 'Your App. On your box.' Architecture reviews reject any PR that adds cloud lease, remote config push, or Strivon-operated restart/health control plane (already CUT 09/10/TLS-as-product). Not a Coolify/Hermes clone checklist item \u2014 a purity fence. Wizard Keys step consumes 45's reserved sentence when 07 lands; this item does not build UI.",
+    "files": [
+      "site/src/lib/content.ts",
+      "site/src/components/features.tsx",
+      "site/src/components/cta-banner.tsx",
+      "site/src/components/footer.tsx",
+      "docs/design/README.md",
+      "docs/install.md",
+      "output/execution-plans/_pipeline/41-45-architect.json"
+    ],
+    "doneWhen": "A stranger reads the site and knows there is no Strivon cloud holding their keys or steering their box. Later PRs that smell like SaaS get a hard NO.",
+    "steps": [
+      "Encode purity in content.ts FEATURES/FAQ/pricing with 45 keys-on-VM + no SaaS control plane; pair 24 truth pass",
+      "Echo once in design README + install narrative; CTA/footer may echo once \u2014 scrub slogan spam",
+      "Architecture fence: reject PRs for cloud lease, remote config push, Strivon-operated restart/health plane",
+      "Brand ownership principle \u2014 scrub vault/fleet/control-plane diagrams; no new admin cloud UI; Wizard Keys still 07"
+    ],
+    "refs": [
+      "site/src/lib/content.ts",
+      "docs/design/README.md"
+    ]
+  },
+  {
+    "id": "56",
+    "title": "Brand continuity into admin",
+    "priority": "edge",
+    "section": "keep",
+    "verdict": "GO",
+    "scope": "GO as brand continuity principle into 53 only \u2014 not a redesign. When admin chrome ships, copy the live site token set from site/src/app/globals.css (:root / @theme: cream #f8f6f1, copper #bc4724 / #a43b1d, warm paper grays, semantic bg/surface/line/text/accent) into src/app/admin/static CSS (or one duplicated tokens.css). Geist Sans/Mono + owl mark in top chrome; light-only forever. Site @theme is source of truth; docs/design warm-paper notes are reference. Hard forbid: second palette, dark theme, purple-indigo SaaS look, Excalidraw-only console styling that diverges from the homepage. No marketing-site build pulled into runtime for the owl asset \u2014 static copy or shared public path only. Continuity check: strip nav labels and still read as Strivon paper+copper.",
+    "approach": "GO as brand continuity principle \u2014 not a redesign project. When 53 ships admin chrome, copy the live site token set from site/src/app/globals.css (:root palette + semantic bg/surface/line/text/accent) into src/app/admin/static CSS (or a tiny shared tokens.css duplicated once). Hard-lock cream #f8f6f1, copper #bc4724 / #a43b1d, warm paper grays, owl mark, Geist Sans/Mono, light-only. Do not invent a second admin palette, dark theme, purple SaaS look, or Excalidraw-only console styling that diverges from the marketing homepage. 56 does not redesign the site; it forbids drift. Docs/design warm-paper notes stay reference; the site @theme is source of truth for values.",
+    "files": [
+      "site/src/app/globals.css",
+      "site/public/logo-owl.webp",
+      "src/app/admin/static/",
+      "src/app/admin/shell.ts",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "You open /admin and it feels like the same Strivon paper as the homepage \u2014 same copper, same owl, no second console skin.",
+    "steps": [
+      "Copy live site token values from site/src/app/globals.css into src/app/admin/static CSS (or one duplicated tokens.css) when 53 ships",
+      "Hard-lock cream #f8f6f1, copper #bc4724/#a43b1d, warm paper grays, Geist Sans/Mono, owl mark, light-only \u2014 site @theme is source of truth",
+      "Refuse PRs that invent a second admin palette, dark theme, purple SaaS look, or Excalidraw-divergent console styling",
+      "Brand continuity fence \u2014 scrub redesign polish; owl via static copy/shared public path only, never site build in runtime"
+    ],
+    "refs": [
+      "site/src/app/globals.css",
+      "docs/design/README.md",
+      "site/public/logo-owl.webp"
+    ]
+  },
+  {
+    "id": "57",
+    "title": "Multi-specialist \u2192 judge \u2014 not yet",
+    "priority": "later",
+    "section": "keep",
+    "verdict": "HOLD",
+    "scope": "HOLD multi-specialist\u2192judge for PoC until 18 ships 1-specialist that posts trusted findings (inline+summary+check via publishWithIntent) proven in 54 stub smoke + real App demos. Do not wire correctness/security/quality/tests in parallel; do not call judge-prompt; do not severity-rank orchestrateReports yet. Keep admitSpecialistExecute as the hard cap gate (today limit=2) \u2014 never remove it. After trust: GO expand to 2\u20134 specialists then judge merge; raise admit cap only as needed for that fan-out, still through admitSpecialistExecute. Check conclusions never gate merge. Reuse openPiSession + existing prompts; parse findings once before orchestrateReports grows severity-aware. Site/help never claim multi-pass until expand ships (24).",
+    "approach": "HOLD multi-specialist\u2192judge for PoC until 18 ships 1-specialist that posts trusted findings (inline+summary+check via publishWithIntent). Do not wire correctness/security/quality/tests in parallel, do not call judge-prompt, do not severity-rank orchestrateReports yet. Keep admitSpecialistExecute as the hard cap gate (today limit=2) \u2014 never remove it. After 18 findings are trusted in stub smoke (54) + real App demos: GO expand to 2\u20134 specialists then judge merge; raise the admit cap only as needed for that fan-out, still through admitSpecialistExecute. Check conclusions never gate merge. Reuse openPiSession + existing prompts; parse findings once before orchestrateReports grows severity-aware.",
+    "files": [
+      "src/agent/specialist-limit.ts",
+      "src/agent/session.ts",
+      "src/review/correctness-prompt.ts",
+      "src/review/judge-prompt.ts",
+      "src/review/orchestrate-reports.ts",
+      "src/review/specialist-report.ts",
+      "src/app/worker.ts",
+      "src/review/review-executor.ts"
+    ],
+    "doneWhen": "Operators hear one specialist reviews \u2014 never a four-pass grid or judge theater before 18 is trusted.",
+    "steps": [
+      "Confirm HOLD \u2014 no parallel correctness/security/quality/tests wiring, no judge-prompt, no severity-aware orchestrateReports until 18 trusted",
+      "Keep admitSpecialistExecute hard cap; PoC = exactly 1 specialist via publishWithIntent; prove in 54 + real App demos before expand",
+      "Keep site/help silent or honest not yet on multi-pass; pair 24 \u2014 never claim four-pass before expand",
+      "Brand the absence \u2014 scrub fake multi-pass grids, judge dashboards, Coming soon multi-agent theater"
+    ],
+    "refs": [
+      "src/review/correctness-prompt.ts",
+      "src/review/judge-prompt.ts",
+      "src/review/orchestrate-reports.ts",
+      "src/agent/session.ts",
+      "src/agent/specialist-limit.ts"
+    ]
+  },
+  {
+    "id": "58",
+    "title": "Coolify + Hermes wedge",
+    "priority": "edge",
+    "section": "keep",
+    "verdict": "GO",
+    "scope": "GO as wedge principle only \u2014 not a separate product, SPA, or Coolify clone. Story executes via existing ships: 02 create-admin, 03 wizard Admin\u2192GitHub\u2192Keys, 07 curated Models&keys + Test ping (not Hermes catalog zoo), 53 thin shell hosting 38/39. Excalidraw Coolify+Hermes frames guide IA only \u2014 never implementation license. Ruthless cuts stay locked: no Instance health/restart chrome, no TLS-as-product, no invite/pause, no Findings until persist, no full Hermes provider grid. Demo narrative: install App \u2192 open /admin \u2192 see PRs + keys. 58 alone adds no codebase.",
+    "approach": "GO as wedge principle only \u2014 Coolify URL\u2192admin + Hermes-style curated keys console is the story PR-Agent never built; execute it through existing ships 02 (create-admin), 03 (wizard Admin\u2192GitHub\u2192Keys), 07 (curated Models&keys, not Hermes catalog zoo), 53 (thin shell hosting 38/39). 58 is not a separate admin product, SPA, or second Coolify. Ruthless cuts stay: no Instance health/restart chrome, no TLS-as-product, no invite/pause, no Findings until persist, no full Hermes provider grid. Design Excalidraw Coolify+Hermes frames guide IA only; implementation is the thin shell + wizard + curated key test ping already scoped elsewhere.",
+    "files": [
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw",
+      "src/app/admin/",
+      "src/app/index.ts",
+      "output/execution-plans/_pipeline/01-05-architect.json",
+      "output/execution-plans/_pipeline/06-10-architect.json",
+      "output/execution-plans/_pipeline/51-55-architect.json"
+    ],
+    "doneWhen": "A stranger installs, opens /admin, and feels Coolify ownership \u2014 without ever seeing a second Coolify health cockpit or Hermes zoo.",
+    "steps": [
+      "Encode wedge as principle only \u2014 execute through 02 create-admin, 03 wizard, 07 curated keys+Test ping, 53 thin shell; 58 adds no codebase",
+      "Keep Excalidraw Coolify+Hermes frames as IA reference only \u2014 never implementation license",
+      "Lock ruthless cuts: no Instance health/restart, TLS-as-product, invite/pause, Findings-until-persist, Hermes catalog zoo",
+      "Brand Coolify-feel wedge \u2014 scrub clone chrome and second-product framing; demo = App \u2192 /admin \u2192 PRs + keys"
+    ],
+    "refs": [
+      "docs/design/README.md",
+      "docs/design/strivon-admin.excalidraw",
+      "src/app/index.ts"
+    ]
+  },
+  {
+    "id": "59",
+    "title": "Test discipline \u2014 glue first",
+    "priority": "edge",
+    "section": "keep",
+    "verdict": "GO",
+    "scope": "GO as test discipline, not a unit-file farm. Keep the dense ~167 *.test.ts building-block coverage on review/agent/work seams \u2014 do not mass-delete. Prioritize 54 glue smoke (webhook fixture \u2192 enqueue \u2192 worker \u2192 fake model \u2192 publish recorder) as the merge gate for 16\u201320. New units only when a new pure function lands; refuse PRs that add unit zoo for unused specialist/judge paths while 54 is missing or red. Vitest remains the runner; CI fails on 54 before celebrating coverage %. Live GitHub smoke stays manual after stub CI is green. No Action product (25 HOLD).",
+    "approach": "GO as test discipline, not a unit-file farm. Keep the dense ~167 *.test.ts building-block coverage; do not delete unit tests on review/agent/work seams. Prioritize 54 glue smoke (webhook fixture \u2192 enqueue \u2192 worker \u2192 fake model \u2192 publish recorder) over adding more isolated unit files for unused prompts/paths. New units only when a new pure function lands; refuse PRs that add unit zoo for unwired specialists while 54 is red. Vitest remains the runner; CI must fail on 54 before celebrating coverage counts. Live GitHub smoke stays manual after stub CI is green.",
+    "files": [
+      "package.json",
+      "src/smoke/webhook-to-comment.test.ts",
+      "src/smoke/",
+      "src/review/*.test.ts",
+      "src/agent/*.test.ts",
+      "src/app/worker.ts",
+      ".github/workflows/ci.yml"
+    ],
+    "doneWhen": "Reviewers fail PRs that grow unit zoo while 54 is red \u2014 and CI already proves the comment lands without live GitHub.",
+    "steps": [
+      "Keep dense unit coverage on review/agent/work seams \u2014 do not mass-delete *.test.ts",
+      "Prioritize 54 glue smoke as the merge gate for 16\u201320; CI fails on 54 before celebrating coverage %",
+      "New units only when a new pure function lands; refuse PRs that add unit zoo for unused specialist/judge paths while 54 is red",
+      "Brand glue-first discipline \u2014 scrub coverage theater, unused-prompt green pills, Action product (25 HOLD)"
+    ],
+    "refs": [
+      "package.json",
+      "src/review/*.test.ts",
+      "src/agent/*.test.ts",
+      "src/app/worker.ts"
+    ]
+  },
+  {
+    "id": "60",
+    "title": "Triage and verify \u2014 cut marketed",
+    "priority": "later",
+    "section": "keep",
+    "verdict": "CUT",
+    "scope": "CUT triage|verify as marketed PoC product. Enforce 23 HIDE now: strip /triage|/verify from help-answer, SlashCommandName (or parse-null), site content/examples, design KPI command mix \u2014 queues may remain silent-complete unmarketed. Never Coming soon teasers, never stub-branded feature copy, never placeholder admin nav or site cards. Refuse stub verify text and refuse-only triage on any public surface. PoC command spine stays review+describe+ask+help only. Re-enter later only as a new item when real triage (preview/apply fixes) and real verify ship end-to-end \u2014 never stubs as brand. Pair honesty with 23/24.",
+    "approach": "HOLD/CUT triage|verify as marketed product for PoC. Enforce 23 HIDE now: strip /triage|/verify from help-answer, SlashCommandName (or parse-null), site content/examples, design KPI command mix \u2014 queues may remain silent-complete unmarketed. 60 is not a Coming soon teaser and not a stub-branded feature. Re-enter only as a new item when a real triage (preview/apply fixes) and real verify product exist end-to-end; until then refuse stub verify text and refuse-only triage on any public surface. Never ship placeholder admin nav or site cards for them.",
+    "files": [
+      "src/commands/help-answer.ts",
+      "src/commands/slash-command.ts",
+      "site/src/lib/content.ts",
+      "site/src/components/examples.tsx",
+      "src/work/stub-work.ts",
+      "src/verify/verification-executor.ts",
+      "docs/design/README.md"
+    ],
+    "doneWhen": "You cannot find triage, verify, or Coming soon for them on the site or in /help \u2014 and no stub screenshot pretends they shipped.",
+    "steps": [
+      "Enforce 23 HIDE \u2014 strip /triage|/verify from help-answer, SlashCommandName (or parse-null), site content/examples, design KPI command mix",
+      "Allow silent-complete queues unmarketed; refuse stub verify text and refuse-only triage on any public surface",
+      "Never ship Coming soon teasers, placeholder admin nav, or site cards for triage|verify",
+      "Brand the absence \u2014 scrub fake triage/verify screens; re-enter only as a new item when real preview/apply + verify exist end-to-end"
+    ],
+    "refs": [
+      "src/commands/help-answer.ts",
+      "src/work/stub-work.ts",
+      "src/verify/verification-executor.ts",
+      "site/src/lib/content.ts"
+    ]
+  }
+]
