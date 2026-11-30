@@ -4,10 +4,11 @@ Self-hosted GitHub pull request review agent with a web admin console, multi-pro
 
 ## Highlights
 
-- **Self-hosted GitHub App worker**: Verifies webhook signatures, queues runs durably in PostgreSQL via `pg-boss`, and posts inline review comments and replies on pull requests.
-- **UI-guided onboarding**: One-command installer generates a single-use `#setup=...` claim link to create the admin account, store GitHub App credentials, select repositories, and configure model providers in the browser.
-- **Multi-provider AI routing**: Supports encrypted provider keys, custom endpoints, and per-instance model selection.
-- **Bundled TLS & domain settings**: Includes Caddy configuration (`config/Caddyfile`) and DNS verification checks inside the console.
+- **Agentic ReAct PR review**: Inspects diffs with explicit line-numbered hunks, filters lockfiles/generated noise deterministically, groups large PRs into cohesive bundles, and explores full files, callers, and directory trees via read-only GitHub API tools before commenting.
+- **Verification & line-anchoring gate**: Filters duplicates against prior PR comments and memory, validates findings against diff hunks, and runs an adversarial reflection pass to cut false positives.
+- **Cross-run PR & repo memory**: Persists open/resolved/dismissed findings across commits (`migrations/0005_agent_memory.sql`), reads base-branch `.strivon.yml` / `.strivon/rules.md` / `AGENTS.md` / `CLAUDE.md` conventions, learns from `/remember`, `/forget`, and review-thread dismissals, and answers in-thread follow-ups.
+- **Self-hosted GitHub App worker**: Verifies webhook signatures, queues runs durably in PostgreSQL via `pg-boss`, and supports `/review`, `/improve`, `/describe`, `/ask`, `/remember`, and `/forget`.
+- **UI-guided onboarding & multi-provider routing**: One-command installer generates a single-use `#setup=...` claim link for admin auth, encrypted GitHub App + AI provider credentials (17 providers + custom endpoints), repository selection, and bundled Caddy HTTPS (`config/Caddyfile`).
 - **Docs & marketing site**: Next.js documentation and landing site under `site/`, including an end-to-end GitHub App setup guide at `/docs`.
 
 ## Quick Start
