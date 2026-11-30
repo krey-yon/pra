@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { AlertDialog } from "@astryxdesign/core/AlertDialog";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
+import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -39,6 +42,7 @@ export function SettingsScreen({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingConnectionId, setEditingConnectionId] = useState<string | null>(null);
   const [newProviderId, setNewProviderId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [connectionActionBusy, setConnectionActionBusy] = useState<string | null>(null);
   const [connectionMsg, setConnectionMsg] = useState<{
     kind: "idle" | "error" | "success";
@@ -76,6 +80,12 @@ export function SettingsScreen({
     };
   }, [tab]);
 
+  function openNewProvider(providerId: string) {
+    setEditingConnectionId(null);
+    setNewProviderId(providerId);
+    setDialogOpen(true);
+  }
+
   async function handleConnectionAction(action: "activate" | "remove", id: string) {
     setConnectionActionBusy(id);
     setConnectionMsg({ kind: "idle", text: "" });
@@ -93,6 +103,7 @@ export function SettingsScreen({
       });
     } finally {
       setConnectionActionBusy(null);
+      setConfirmRemoveId(null);
     }
   }
 
@@ -104,23 +115,39 @@ export function SettingsScreen({
       p.id.toLowerCase().includes(queryLower),
   );
 
-  return (
-    <VStack gap={6}>
-      <VStack gap={1}>
-        <Heading level={1} type="display-3">
-          Settings
-        </Heading>
-        <Text color="secondary">
-          Manage encrypted model connections, GitHub App credentials, enabled repositories, and
-          HTTPS domains.
-        </Text>
-      </VStack>
+  const quickMenuProviders = setup.providers.slice(0, 6).map((p) => ({
+    label: p.name,
+    onClick: () => openNewProvider(p.id),
+  }));
 
-      <TabList
-        value={tab}
-        onChange={(next) => setTab(next as SettingsTab)}
-        hasDivider
-      >
+  return (
+    <VStack gap={5}>
+      <HStack hAlign="between" vAlign="end" wrap="wrap" gap={3}>
+        <VStack gap={0.5}>
+          <Heading level={1} type="display-3">
+            Settings
+          </Heading>
+          <Text color="secondary">
+            Manage encrypted model connections, GitHub App credentials, enabled repositories, and
+            HTTPS domains.
+          </Text>
+        </VStack>
+        {tab === "models" && setup.providers.length ? (
+          <DropdownMenu
+            button={{ label: "+ Add model connection", variant: "primary", size: "sm" }}
+            items={[
+              ...quickMenuProviders,
+              { type: "divider" },
+              {
+                label: "Custom HTTPS endpoint…",
+                onClick: () => openNewProvider("custom"),
+              },
+            ]}
+          />
+        ) : null}
+      </HStack>
+
+      <TabList value={tab} onChange={(next) => setTab(next as SettingsTab)} hasDivider>
         <Tab value="models" label="Models & keys" data-settings-tab="models" />
         <Tab value="github" label="GitHub" data-settings-tab="github" />
         <Tab value="repositories" label="Repositories" data-settings-tab="repositories" />
@@ -129,13 +156,11 @@ export function SettingsScreen({
       </TabList>
 
       {tab === "models" ? (
-        <VStack gap={6}>
+        <VStack gap={4}>
           <Card padding={5}>
-            <VStack gap={4}>
+            <VStack gap={3}>
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                <Heading level={2}>
-                  Saved connections
-                </Heading>
+                <Heading level={2}>Saved connections</Heading>
                 <Badge variant="neutral" label={`${setup.connections.length} connected`} />
               </HStack>
 
@@ -208,7 +233,7 @@ export function SettingsScreen({
                               isLoading={isBusy}
                               label="Remove"
                               data-remove-connection={conn.id}
-                              onClick={() => void handleConnectionAction("remove", conn.id)}
+                              onClick={() => setConfirmRemoveId(conn.id)}
                             />
                           ) : null}
                         </HStack>
@@ -219,7 +244,7 @@ export function SettingsScreen({
               ) : (
                 <EmptyState
                   title="Connect your first model"
-                  description="Choose a provider below. API keys are encrypted and stored only on this host."
+                  description="Choose a provider below. API keys stay encrypted on this host."
                   isCompact
                 />
               )}
@@ -232,18 +257,23 @@ export function SettingsScreen({
             </VStack>
           </Card>
 
-          <Card padding={5}>
-            <VStack gap={4}>
-              <HStack hAlign="between" vAlign="end" wrap="wrap" gap={4}>
-                <VStack gap={0.5}>
-                  <Heading level={2}>
-                    Add or switch provider
-                  </Heading>
-                  <Text size="sm" color="secondary">
-                    {Math.max(0, setup.providers.length - 1)} built-in API providers plus custom
-                    HTTPS endpoints.
-                  </Text>
-                </VStack>
+          <Card padding={4}>
+            <Collapsible
+              defaultIsOpen
+              trigger={
+                <HStack hAlign="between" vAlign="center" width="100%" gap={3}>
+                  <VStack gap={0.5} hAlign="start">
+                    <Heading level={2}>Provider catalog</Heading>
+                    <Text size="sm" color="secondary">
+                      {Math.max(0, setup.providers.length - 1)} built-in API providers plus custom
+                      HTTPS endpoints.
+                    </Text>
+                  </VStack>
+                  <Badge variant="neutral" label={`${setup.providers.length} available`} />
+                </HStack>
+              }
+            >
+              <VStack gap={3} paddingBlockStart={3}>
                 <TextInput
                   id="provider-search"
                   type="search"
@@ -251,54 +281,58 @@ export function SettingsScreen({
                   isLabelHidden
                   value={providerQuery}
                   onChange={setProviderQuery}
-                  placeholder="Find a provider…"
-                  width={260}
+                  placeholder="Filter providers (e.g. OpenAI, Anthropic, Groq, DeepSeek)…"
+                  size="sm"
+                  width="100%"
                 />
-              </HStack>
 
-              {filteredProviders.length ? (
-                <Grid columns={{ minWidth: 200, max: 4, repeat: "fit" }} gap={3}>
-                  {filteredProviders.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      data-provider={p.id}
-                      className="strivon-provider-tile"
-                      onClick={() => {
-                        setEditingConnectionId(null);
-                        setNewProviderId(p.id);
-                        setDialogOpen(true);
-                      }}
-                    >
-                      <HStack hAlign="between" vAlign="center" width="100%" gap={3}>
-                        <HStack gap={2} vAlign="center">
-                          <Text type="code" size="sm" weight="semibold" className="strivon-monogram">
-                            {p.id === "custom" ? "+" : p.name.slice(0, 2).toUpperCase()}
-                          </Text>
-                          <VStack gap={0} hAlign="start">
-                            <Text weight="semibold" size="sm">
-                              {p.name}
+                {filteredProviders.length ? (
+                  <div className="strivon-scroll-panel">
+                    <Grid columns={{ minWidth: 200, max: 4, repeat: "fit" }} gap={2}>
+                      {filteredProviders.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          data-provider={p.id}
+                          className="strivon-provider-tile"
+                          onClick={() => openNewProvider(p.id)}
+                        >
+                          <HStack hAlign="between" vAlign="center" width="100%" gap={3}>
+                            <HStack gap={2} vAlign="center">
+                              <Text
+                                type="code"
+                                size="sm"
+                                weight="semibold"
+                                className="strivon-monogram"
+                              >
+                                {p.id === "custom" ? "+" : p.name.slice(0, 2).toUpperCase()}
+                              </Text>
+                              <VStack gap={0} hAlign="start">
+                                <Text weight="semibold" size="sm">
+                                  {p.name}
+                                </Text>
+                                <Text size="sm" color="secondary">
+                                  {p.id === "custom" ? "Custom endpoint" : "API key"}
+                                </Text>
+                              </VStack>
+                            </HStack>
+                            <Text color="secondary" aria-hidden="true">
+                              ↗
                             </Text>
-                            <Text size="sm" color="secondary">
-                              {p.id === "custom" ? "Your HTTPS endpoint" : "API key"}
-                            </Text>
-                          </VStack>
-                        </HStack>
-                        <Text color="secondary" aria-hidden="true">
-                          ↗
-                        </Text>
-                      </HStack>
-                    </button>
-                  ))}
-                </Grid>
-              ) : (
-                <Banner
-                  status="info"
-                  title="No matching provider"
-                  description="Use Custom compatible endpoint to connect another OpenAI, Anthropic, or Google-compatible HTTPS service."
-                />
-              )}
-            </VStack>
+                          </HStack>
+                        </button>
+                      ))}
+                    </Grid>
+                  </div>
+                ) : (
+                  <Banner
+                    status="info"
+                    title="No matching provider"
+                    description="Use Custom compatible endpoint to connect another OpenAI, Anthropic, or Google-compatible HTTPS service."
+                  />
+                )}
+              </VStack>
+            </Collapsible>
           </Card>
 
           <Dialog
@@ -308,11 +342,8 @@ export function SettingsScreen({
             purpose="form"
             padding={5}
           >
-            <VStack gap={4}>
-              <DialogHeader
-                title="Configure model connection"
-                onOpenChange={setDialogOpen}
-              />
+            <VStack gap={3}>
+              <DialogHeader title="Configure model connection" onOpenChange={setDialogOpen} />
               {dialogOpen ? (
                 <ProviderConnectionForm
                   setup={setup}
@@ -333,6 +364,21 @@ export function SettingsScreen({
               ) : null}
             </VStack>
           </Dialog>
+
+          <AlertDialog
+            isOpen={confirmRemoveId !== null}
+            onOpenChange={(open) => {
+              if (!open) setConfirmRemoveId(null);
+            }}
+            title="Remove saved connection?"
+            description="This deletes the encrypted API key for this saved model connection from your instance."
+            actionLabel="Remove connection"
+            actionVariant="destructive"
+            isActionLoading={Boolean(confirmRemoveId && connectionActionBusy === confirmRemoveId)}
+            onAction={() => {
+              if (confirmRemoveId) void handleConnectionAction("remove", confirmRemoveId);
+            }}
+          />
         </VStack>
       ) : null}
 
@@ -380,18 +426,18 @@ export function SettingsScreen({
 
       {tab === "account" ? (
         <VStack maxWidth={720}>
-          <Card padding={6}>
+          <Card padding={5}>
             <VStack gap={3}>
-              <Heading level={2}>
-                Instance owner
-              </Heading>
+              <HStack hAlign="between" vAlign="center">
+                <Heading level={2}>Instance owner</Heading>
+                <Badge variant="success" label="Protected" />
+              </HStack>
               <Text type="code" weight="semibold">
                 {session.user?.email}
               </Text>
               <Text size="sm" color="secondary">
                 Your account, sessions, encrypted credentials, and review history remain on this
-                self-hosted instance. Public registration closes automatically after the owner
-                account is created.
+                self-hosted instance. Public registration closes automatically after owner creation.
               </Text>
             </VStack>
           </Card>

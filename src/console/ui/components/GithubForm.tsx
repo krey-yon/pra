@@ -1,18 +1,21 @@
 import { useState, type FormEvent } from "react";
+import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Link } from "@astryxdesign/core/Link";
+import { Popover } from "@astryxdesign/core/Popover";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch, copyToClipboard, safeGithubUrl } from "../api.ts";
 import type { InstallationOption, RepositoryItem, SetupPayload } from "../types.ts";
-import { InlineStatusMessage, NativeSelectField } from "./FormPrimitives.tsx";
+import { InlineStatusMessage, SelectorField } from "./FormPrimitives.tsx";
 
 export function GithubConnectionForm({
   setup,
@@ -99,7 +102,7 @@ export function GithubConnectionForm({
     const domKey =
       (document.getElementById("github-private-key") as HTMLTextAreaElement | null)?.value ?? privateKey;
     const domInstall =
-      (document.getElementById("github-installation") as HTMLSelectElement | null)?.value ??
+      (document.getElementById("github-installation") as HTMLInputElement | null)?.value ??
       selectedInstallation;
 
     setBusy(true);
@@ -151,27 +154,55 @@ export function GithubConnectionForm({
   }
 
   return (
-    <Card padding={6}>
+    <Card padding={5}>
       <form id="github-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
-        <VStack gap={5}>
-          <VStack gap={1}>
-            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+        <VStack gap={4}>
+          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+            <VStack gap={0.5}>
               <Heading level={2}>
                 {isSettings ? "GitHub App connection" : "Connect your GitHub App"}
               </Heading>
-              <Link
-                href="https://docs.github.com/en/apps/creating-github-apps"
-                target="_blank"
-                rel="noopener noreferrer"
+              <Text size="sm" color="secondary">
+                Connect an App you own, then verify to discover installed repositories.
+              </Text>
+            </VStack>
+
+            <HStack gap={2} vAlign="center">
+              <Popover
+                label="Required GitHub App permissions"
+                width={340}
+                padding={4}
+                content={
+                  <VStack gap={2}>
+                    <Text weight="semibold" size="sm">
+                      Required App settings
+                    </Text>
+                    <Text size="sm" color="secondary">
+                      Permissions: Contents (Read-only), Pull requests (Read &amp; write), Issues
+                      (Read &amp; write).
+                    </Text>
+                    <Text size="sm" color="secondary">
+                      Events: Pull request, Issue comment (optional: Pull request review comment for
+                      in-thread replies).
+                    </Text>
+                    <Link
+                      href="https://docs.github.com/en/apps/creating-github-apps"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      GitHub App documentation ↗
+                    </Link>
+                  </VStack>
+                }
               >
-                GitHub App docs ↗
-              </Link>
+                <Button variant="ghost" size="sm" label="Permissions guide" />
+              </Popover>
+              <Badge
+                variant={setup.setup.githubConfigured ? "success" : "neutral"}
+                label={setup.setup.githubConfigured ? "Verified" : "Unverified"}
+              />
             </HStack>
-            <Text size="sm" color="secondary">
-              Create an App owned by you, install it on your repositories, then paste its App ID and
-              private key.
-            </Text>
-          </VStack>
+          </HStack>
 
           <FormLayout>
             <TextInput
@@ -192,20 +223,20 @@ export function GithubConnectionForm({
               label="Private key (.pem)"
               value={privateKey}
               onChange={setPrivateKey}
-              rows={4}
+              rows={3}
               hasSpellCheck={false}
               autoComplete="off"
               placeholder={
                 github?.hasPrivateKey
-                  ? "A key is saved. Leave blank to keep it."
+                  ? "Saved key on host. Leave blank to keep."
                   : "-----BEGIN RSA PRIVATE KEY-----"
               }
-              description="Encrypted on your instance. Never returned to this form."
+              description="Encrypted on your host. Never sent back to the browser."
               isRequired={!github?.hasPrivateKey}
             />
 
             {installationOptions.length ? (
-              <NativeSelectField
+              <SelectorField
                 id="github-installation"
                 label="Installation"
                 value={selectedInstallation || String(installationOptions[0]!.id)}
@@ -214,35 +245,42 @@ export function GithubConnectionForm({
                   value: String(o.id),
                   label: `${o.account || "Installation"} · ${o.id}`,
                 }))}
-                description="Choose the installation whose repositories this instance reviews."
+                description="Choose which GitHub installation this instance reviews."
               />
             ) : null}
           </FormLayout>
 
-          <Divider />
+          <Collapsible
+            defaultIsOpen={false}
+            trigger={
+              <HStack hAlign="between" vAlign="center" width="100%" gap={2}>
+                <Text size="sm" weight="medium">
+                  Webhook URL &amp; signing secret
+                </Text>
+                <Text type="code" size="sm" color="secondary" maxLines={1}>
+                  {webhookUrl}
+                </Text>
+              </HStack>
+            }
+          >
+            <VStack gap={3} paddingBlockStart={2}>
+              <HStack gap={2} vAlign="end" wrap="wrap">
+                <TextInput
+                  id="webhook-url"
+                  label="Webhook URL"
+                  value={webhookUrl}
+                  isReadOnly
+                  width="100%"
+                />
+                <Button
+                  id="copy-webhook-url"
+                  variant="secondary"
+                  size="sm"
+                  label={webhookCopied ? "Copied" : "Copy URL"}
+                  onClick={() => void handleCopyUrl()}
+                />
+              </HStack>
 
-          <VStack gap={3}>
-            <HStack gap={2} vAlign="end" wrap="wrap">
-              <TextInput
-                id="webhook-url"
-                label="Webhook URL"
-                value={webhookUrl}
-                isReadOnly
-                description="GitHub must reach this URL. Live reviews require your public HTTPS address."
-                width="100%"
-              />
-              <Button
-                id="copy-webhook-url"
-                variant="secondary"
-                label={webhookCopied ? "Copied" : "Copy URL"}
-                onClick={() => void handleCopyUrl()}
-              />
-            </HStack>
-
-            <VStack gap={2}>
-              <Text size="sm" weight="medium">
-                Webhook secret
-              </Text>
               <HStack gap={3} vAlign="center" wrap="wrap">
                 <Button
                   id="reveal-webhook"
@@ -258,29 +296,17 @@ export function GithubConnectionForm({
                   </Text>
                 ) : null}
               </HStack>
-              {webhookSecret ? (
-                <TextInput
-                  id="webhook-secret"
-                  label="Generated webhook secret"
-                  isLabelHidden
-                  value={webhookSecret}
-                  isReadOnly
-                />
-              ) : (
-                <TextInput
-                  id="webhook-secret"
-                  label="Generated webhook secret"
-                  isLabelHidden
-                  value=""
-                  isReadOnly
-                  containerClassName="strivon-hidden-input"
-                />
-              )}
-              <Text size="sm" color="secondary">
-                Paste this generated secret into your GitHub App webhook settings.
-              </Text>
+
+              <TextInput
+                id="webhook-secret"
+                label="Generated webhook secret"
+                isLabelHidden
+                value={webhookSecret}
+                isReadOnly
+                containerClassName={webhookSecret ? undefined : "strivon-hidden-input"}
+              />
             </VStack>
-          </VStack>
+          </Collapsible>
 
           {safeInstallLink ? (
             <Banner
@@ -300,13 +326,15 @@ export function GithubConnectionForm({
 
           <InlineStatusMessage id="github-error" message={statusMsg.text} kind={statusMsg.kind} />
 
+          <Divider />
+
           <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
             <Text size="sm" color="secondary">
               {isSettings
                 ? setup.setup.githubConfigured
                   ? "Connection verified"
-                  : "Connection needs verification"
-                : "Only repositories accessible to this App can be enabled."}
+                  : "Needs verification"
+                : "Only selected repositories can receive reviews."}
             </Text>
             <Button
               id="github-submit"

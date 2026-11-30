@@ -5,7 +5,9 @@ import { Card } from "@astryxdesign/core/Card";
 import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
+import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
+import { Popover } from "@astryxdesign/core/Popover";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
@@ -28,6 +30,7 @@ export function RepositoriesForm({
   const [selected, setSelected] = useState<Set<string>>(
     () => new Set(repositories.filter((r) => r.enabled).map((r) => r.githubId)),
   );
+  const [repoQuery, setRepoQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ kind: "idle" | "error" | "success"; text: string }>({
     kind: "idle",
@@ -49,11 +52,17 @@ export function RepositoriesForm({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const checkedBoxes = Array.from(
+    const domChecked = Array.from(
       event.currentTarget.querySelectorAll<HTMLInputElement>('input[name="repository"]:checked'),
     ).map((el) => el.value);
+    // Keep filtered-out selections + DOM checkboxes synchronized cleanly.
+    const merged = new Set(selected);
+    for (const id of domChecked) merged.add(id);
+    const checkedIds = repoQuery.trim()
+      ? [...merged]
+      : domChecked;
 
-    if (!isSettings && checkedBoxes.length === 0) {
+    if (!isSettings && checkedIds.length === 0) {
       setStatusMsg({ kind: "error", text: "Choose at least one repository to finish setup." });
       return;
     }
@@ -63,7 +72,7 @@ export function RepositoriesForm({
     try {
       const data = await apiFetch<{ repositories: RepositoryItem[] }>("/api/repositories", {
         method: "POST",
-        body: { ids: checkedBoxes },
+        body: { ids: checkedIds },
       });
       if (!isSettings) {
         await apiFetch("/api/setup/complete", { method: "POST", body: {} });
@@ -81,24 +90,47 @@ export function RepositoriesForm({
     }
   }
 
+  const queryLower = repoQuery.trim().toLowerCase();
+  const visibleRepos = repositories.filter(
+    (r) =>
+      !queryLower ||
+      `${r.owner}/${r.name}`.toLowerCase().includes(queryLower) ||
+      r.defaultBranch.toLowerCase().includes(queryLower),
+  );
+
   return (
-    <Card padding={6}>
+    <Card padding={5}>
       <form id="repositories-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
         <VStack gap={4}>
           <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-            <Heading level={2}>
-              {isSettings ? "Enabled repositories" : "Available repositories"}
-            </Heading>
-            <Badge variant="neutral" label={`${repositories.length} installed`} />
+            <VStack gap={0.5}>
+              <Heading level={2}>
+                {isSettings ? "Enabled repositories" : "Available repositories"}
+              </Heading>
+              <Text size="sm" color="secondary">
+                {selected.size} of {repositories.length} selected for automated PR reviews.
+              </Text>
+            </VStack>
+            <HStack gap={2} vAlign="center">
+              {repositories.length > 4 ? (
+                <TextInput
+                  type="search"
+                  label="Filter repositories"
+                  isLabelHidden
+                  value={repoQuery}
+                  onChange={setRepoQuery}
+                  placeholder="Filter repositories…"
+                  size="sm"
+                  width={220}
+                />
+              ) : null}
+              <Badge variant="neutral" label={`${repositories.length} installed`} />
+            </HStack>
           </HStack>
 
-          <Text size="sm" color="secondary">
-            Only repositories accessible to your GitHub App installation appear here.
-          </Text>
-
           {repositories.length ? (
-            <VStack gap={0} className="strivon-row-list">
-              {repositories.map((repo) => {
+            <VStack gap={0} className="strivon-row-list strivon-scroll-panel">
+              {visibleRepos.map((repo) => {
                 const checked = selected.has(repo.githubId);
                 return (
                   <label key={repo.githubId} className="strivon-repo-row">
@@ -252,39 +284,73 @@ export function NetworkSettingsForm({
   }
 
   return (
-    <Card padding={6}>
+    <Card padding={5}>
       <form id="network-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
-        <VStack gap={5}>
-          <VStack gap={1}>
-            <Heading level={2}>
-              Domains &amp; HTTPS access
-            </Heading>
-            <Text size="sm" color="secondary">
-              Point your domain to this server, then open Strivon over HTTPS. The server IP remains
-              available while DNS updates.
-            </Text>
-          </VStack>
+        <VStack gap={4}>
+          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+            <VStack gap={0.5}>
+              <Heading level={2}>Domains &amp; HTTPS access</Heading>
+              <Text size="sm" color="secondary">
+                Point DNS to your server IP to serve webhooks and console over HTTPS.
+              </Text>
+            </VStack>
+            <HStack gap={2} vAlign="center">
+              <Popover
+                label="DNS record instructions"
+                width={340}
+                padding={4}
+                content={
+                  <VStack gap={2}>
+                    <Text size="sm" weight="semibold">
+                      At your DNS provider
+                    </Text>
+                    <HStack gap={2} vAlign="center" wrap="wrap">
+                      <Badge variant="neutral" label="A / AAAA" />
+                      <Text id="dns-target" type="code" size="sm">
+                        {serverIp || "Your server IP"}
+                      </Text>
+                    </HStack>
+                    <Text size="sm" color="secondary">
+                      Allow inbound ports 80 and 443.{" "}
+                      {network.managedHttps
+                        ? "Bundled Caddy issues TLS certificates on the first HTTPS visit."
+                        : "Managed HTTPS is disabled; route via your reverse proxy."}
+                    </Text>
+                  </VStack>
+                }
+              >
+                <Button variant="ghost" size="sm" label="DNS setup help" />
+              </Popover>
+              <Badge
+                variant={network.managedHttps ? "success" : "neutral"}
+                label={network.managedHttps ? "Auto TLS" : "Proxy TLS"}
+              />
+            </HStack>
+          </HStack>
 
           <FormLayout>
-            <TextInput
-              id="server-ip"
-              htmlName="server-ip"
-              label="Server public IP"
-              value={serverIp}
-              onChange={setServerIp}
-              placeholder="203.0.113.10"
-              autoComplete="off"
-            />
-            <TextInput
-              id="public-url"
-              htmlName="public-url"
-              type="url"
-              label="Primary dashboard URL"
-              value={publicUrl}
-              onChange={setPublicUrl}
-              placeholder="https://reviews.example.com"
-              autoComplete="url"
-            />
+            <Grid columns={{ minWidth: 220, max: 2, repeat: "fit" }} gap={3}>
+              <TextInput
+                id="server-ip"
+                htmlName="server-ip"
+                label="Server public IP"
+                value={serverIp}
+                onChange={setServerIp}
+                placeholder="203.0.113.10"
+                autoComplete="off"
+              />
+              <TextInput
+                id="public-url"
+                htmlName="public-url"
+                type="url"
+                label="Primary dashboard URL"
+                value={publicUrl}
+                onChange={setPublicUrl}
+                placeholder="https://reviews.example.com"
+                autoComplete="url"
+              />
+            </Grid>
+
             <TextArea
               id="allowed-domains"
               htmlName="allowed-domains"
@@ -294,38 +360,16 @@ export function NetworkSettingsForm({
               rows={2}
               hasSpellCheck={false}
               placeholder="pr.example.com"
-              description="One domain per line (up to 10 total). Removing a domain revokes its dashboard access."
+              description="One domain per line (up to 10). Removing a domain revokes access."
             />
           </FormLayout>
 
-          <VStack gap={2} padding={4} className="strivon-subpanel">
-            <Text size="sm" weight="semibold" color="accent">
-              At your DNS provider
-            </Text>
-            <HStack gap={2} vAlign="center" wrap="wrap">
-              <Badge variant="neutral" label="A / AAAA" />
-              <Text size="sm" weight="medium">
-                Your domain →
-              </Text>
-              <Text id="dns-target" type="code" size="sm">
-                {serverIp || "Your server IP"}
-              </Text>
-            </HStack>
-            <Text size="sm" color="secondary">
-              Allow inbound ports 80 and 443.{" "}
-              {network.managedHttps
-                ? "The bundled Caddy proxy provisions certificates on the first HTTPS visit."
-                : "Managed HTTPS is off in this mode. Use an external reverse proxy or run the production installer."}
-            </Text>
-          </VStack>
-
           {network.environmentUrl ? (
             <Text size="sm" color="secondary">
-              Environment configuration also allows{" "}
+              Environment override:{" "}
               <Text type="code" size="sm">
                 {network.environmentUrl}
               </Text>
-              .
             </Text>
           ) : null}
 
@@ -349,9 +393,11 @@ export function NetworkSettingsForm({
             />
           </HStack>
 
-          <Text id="dns-result" size="sm" color="secondary" role="status">
-            {dnsMessage}
-          </Text>
+          {dnsMessage ? (
+            <Text id="dns-result" size="sm" color="secondary" role="status">
+              {dnsMessage}
+            </Text>
+          ) : null}
         </VStack>
       </form>
     </Card>
