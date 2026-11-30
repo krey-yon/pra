@@ -99,8 +99,8 @@ export function Quickstart() {
           <div className="space-y-4">
             <CodeBlock label="Terminal" code={COMPOSE_SNIPPET} />
             <div>
-              <p className="mb-2 text-xs font-medium text-text-tertiary">Minimum keys to set</p>
-              <CodeBlock label=".env" code={ENV_SNIPPET} />
+              <p className="mb-2 text-xs font-medium text-text-tertiary">Console onboarding</p>
+              <CodeBlock label="Setup link" code={ENV_SNIPPET} />
             </div>
           </div>
         </Step>

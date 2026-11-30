@@ -95,18 +95,18 @@ export const FAQ_ITEMS = [
 
 export const QUICKSTART_HEADING = "Installation";
 export const QUICKSTART_INTRO =
-  "You need Docker, a GitHub App, and one model provider key. GitHub must reach your host over HTTPS.";
+  "You need Docker, a GitHub App, and one model provider key. Start the stack, open the printed setup link, and finish onboarding in the web console.";
 
 export const QUICKSTART_STEPS = [
   {
     n: "01",
     title: "Create a GitHub App",
-    body: "Register the App, generate a private key, and install it on a test repository. If you install it on selected repositories only, include that one.",
+    body: "Register the App, generate a .pem private key, and install it on a test repository. If you install it on selected repositories only, include that one.",
   },
   {
     n: "02",
-    title: "Fill .env and start the stack",
-    body: "Copy the example env file. Paste the App private key as one line, the webhook secret, and a provider key. Then start Strivon with Docker Compose.",
+    title: "Run the installer and open the console",
+    body: "Start Strivon with one command, open the single-use #setup=... link printed in your terminal, and paste your GitHub App credentials and AI provider key in the web console.",
   },
   {
     n: "03",
@@ -117,27 +117,31 @@ export const QUICKSTART_STEPS = [
 
 export const APP_FIELDS = [
   { label: "Webhook URL", value: "https://your-host/webhooks", mono: true },
-  { label: "Homepage URL", value: "https://strivon.dev", mono: true },
+  {
+    label: "Permissions",
+    value: "Contents (Read-only), Pull requests (Read & write), Issues (Read & write)",
+    mono: false,
+  },
   {
     label: "Subscribe to",
-    value:
-      "Pull requests, issue comments, pull request review comments, workflow runs, check suites, check runs, and statuses.",
+    value: "Pull request, Issue comment",
     mono: false,
   },
 ] as const;
 
-export const COMPOSE_SNIPPET = `cp .env.example .env
-# Paste the one-line GitHub App PEM, WEBHOOK_SECRET,
-# and your provider key
-docker compose build
-docker compose up -d`;
+export const COMPOSE_SNIPPET = `# Production self-host setup (Docker + Postgres + Caddy)
+bash scripts/install.sh
 
-export const ENV_SNIPPET = `GITHUB_APP_ID=...
-GITHUB_APP_PRIVATE_KEY=...
-WEBHOOK_SECRET=...
-PI_PROVIDER=openai
-PI_MODEL=gpt-4o-mini
-OPENAI_API_KEY=sk-...`;
+# Or run an isolated local Docker trial on localhost:7334
+bash scripts/try-strivon.sh`;
+
+export const ENV_SNIPPET = `# Printed once by the installer:
+http://127.0.0.1:7334/#setup=<private-token>
+
+# Configure in the Strivon Console:
+# 1. Create admin account
+# 2. Add GitHub App ID, Webhook Secret & .pem key
+# 3. Save an AI provider key & enable repositories`;
 
 export const SLASH_COMMANDS = [
   "/review",
