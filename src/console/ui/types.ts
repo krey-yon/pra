@@ -1,0 +1,190 @@
+export type ConsoleRoute =
+  | "dashboard"
+  | "repositories"
+  | "reviews"
+  | "findings"
+  | "activity"
+  | "settings";
+
+export type SettingsTab = "models" | "github" | "repositories" | "domains" | "account";
+
+export interface SetupProgress {
+  githubConfigured: boolean;
+  providerConfigured: boolean;
+  complete: boolean;
+}
+
+export interface SessionState {
+  hasOwner: boolean;
+  authenticated: boolean;
+  user: { id: string; email: string; orgId: string } | null;
+  csrfToken: string | null;
+  setup: SetupProgress;
+  bootstrapClaimed: boolean;
+}
+
+export interface GithubSetupSummary {
+  appId: string;
+  installationId: number;
+  hasPrivateKey: boolean;
+  configured: boolean;
+  testedAt: string | null;
+}
+
+export interface ProviderSummary {
+  provider: string;
+  modelId: string;
+  baseUrl?: string;
+  api?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  hasApiKey: boolean;
+  configured: boolean;
+  testedAt: string | null;
+}
+
+export interface SavedConnection extends ProviderSummary {
+  id: string;
+  active: boolean;
+}
+
+export interface ProviderChoice {
+  id: string;
+  name: string;
+}
+
+export interface ModelOption {
+  id: string;
+  name?: string;
+  api: string;
+  baseUrl?: string;
+  contextWindow: number;
+  maxTokens: number;
+}
+
+export interface NetworkSettings {
+  publicUrl: string;
+  serverIp: string;
+  domains: string[];
+  environmentUrl?: string | null;
+  managedHttps?: boolean;
+}
+
+export interface SetupPayload {
+  setup: SetupProgress;
+  github: GithubSetupSummary | null;
+  provider: ProviderSummary | null;
+  providers: ProviderChoice[];
+  connections: SavedConnection[];
+  network: NetworkSettings;
+}
+
+export interface RepositoryItem {
+  githubId: string;
+  installationId: number;
+  owner: string;
+  name: string;
+  url: string;
+  private: boolean;
+  defaultBranch: string;
+  description: string;
+  enabled: boolean;
+}
+
+export interface InstallationOption {
+  id: number;
+  account: string;
+}
+
+export interface ReviewRun {
+  id: string;
+  owner: string;
+  repository: string;
+  prNumber: number;
+  command: string;
+  status: string;
+  headSha: string | null;
+  queuedAt: string | null;
+  publishedAt: string | null;
+  findings: number;
+  githubUrl: string;
+}
+
+export interface FindingItem {
+  id: string;
+  runId: string;
+  owner: string;
+  repository: string;
+  prNumber: number;
+  publishedAt: string | null;
+  path: string;
+  line: number;
+  body: string;
+  severity: string;
+  githubUrl: string;
+  headSha: string | null;
+}
+
+export interface ActivityEvent {
+  id: string;
+  runId: string;
+  event: string;
+  occurredAt: string | null;
+  owner: string;
+  repository: string;
+  prNumber: number;
+}
+
+export interface DashboardKpis {
+  publishedReviews: number;
+  completionRate: number | null;
+  p95LatencySeconds: number | null;
+  publishedFindings: number;
+  estimatedCostUsd: number | null;
+  activeRepositories: number;
+  enabledRepositories: number;
+  inputTokens: number;
+  outputTokens: number;
+  usageCoverage: number | null;
+}
+
+export interface DailyReviewPoint {
+  day: string;
+  received: number;
+  completed: number;
+}
+
+export interface SeverityCount {
+  severity: string;
+  count: number;
+}
+
+export interface QueueCount {
+  status: string;
+  count: number;
+}
+
+export interface DashboardData {
+  kpis: DashboardKpis;
+  dailyReviews: DailyReviewPoint[];
+  severityDistribution: SeverityCount[];
+  queue: QueueCount[];
+  recentRuns: ReviewRun[];
+  days: number;
+  asOf: string;
+  usageNote: string;
+}
+
+export interface RepoTreeResponse {
+  path: string;
+  kind: "directory" | "file";
+  content?: string;
+  entries?: Array<{ name: string; path: string; kind: "directory" | "file" }>;
+}
+
+export interface DnsCheckResult {
+  domain: string;
+  expected: string;
+  addresses: string[];
+  matches: boolean;
+}
