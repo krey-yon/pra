@@ -2,132 +2,109 @@ import { expect, test } from "vitest";
 import { AppError } from "../errors/app-error.ts";
 import { loadConfig } from "./config.ts";
 
-test("loadConfig throws when FEATURE_REVIEW=off", () => {
-  const previousFeatureReview = process.env.FEATURE_REVIEW;
-  process.env.FEATURE_REVIEW = "off";
-  try {
-    expect(() => {
-      loadConfig();
-    }).toThrow(/^invalid feature flag$/);
-    expect(errorFromLoadConfig()).toMatchObject({
-      name: "AppError",
-      code: "invalid_feature_flag",
-    });
-    expect(errorFromLoadConfig()).toBeInstanceOf(AppError);
-  } finally {
-    restoreFeatureReview(previousFeatureReview);
-  }
-});
+function environment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
+    DATABASE_URL: "postgresql://fixture:fixture@localhost:5432/fixture",
+    WEBHOOK_SECRET: "test-only-webhook-secret",
+    ...overrides,
+  };
+}
 
-test("loadConfig throws when FEATURE_REVIEW_CADENCE=always", () => {
-  const previousFeatureReviewCadence = process.env.FEATURE_REVIEW_CADENCE;
-  process.env.FEATURE_REVIEW_CADENCE = "always";
-  try {
-    expectInvalidFeatureFlag();
-  } finally {
-    restoreEnv("FEATURE_REVIEW_CADENCE", previousFeatureReviewCadence);
-  }
-});
-
-test("loadConfig throws when FEATURE_REVIEW=manual and FEATURE_REVIEW_CADENCE=every_push", () => {
-  const previousFeatureReview = process.env.FEATURE_REVIEW;
-  const previousFeatureReviewCadence = process.env.FEATURE_REVIEW_CADENCE;
-  process.env.FEATURE_REVIEW = "manual";
-  process.env.FEATURE_REVIEW_CADENCE = "every_push";
-  try {
-    expectInvalidFeatureFlag();
-  } finally {
-    restoreEnv("FEATURE_REVIEW", previousFeatureReview);
-    restoreEnv("FEATURE_REVIEW_CADENCE", previousFeatureReviewCadence);
-  }
-});
-
-test("loadConfig throws when FEATURE_DESCRIBE=always", () => {
-  const previousFeatureDescribe = process.env.FEATURE_DESCRIBE;
-  process.env.FEATURE_DESCRIBE = "always";
-  try {
-    expectInvalidFeatureFlag();
-  } finally {
-    restoreEnv("FEATURE_DESCRIBE", previousFeatureDescribe);
-  }
-});
-
-test("loadConfig throws when FEATURE_ASK=auto", () => {
-  const previousFeatureAsk = process.env.FEATURE_ASK;
-  process.env.FEATURE_ASK = "auto";
-  try {
-    expectInvalidFeatureFlag();
-  } finally {
-    restoreEnv("FEATURE_ASK", previousFeatureAsk);
-  }
-});
-
-test("loadConfig throws when FEATURE_TRIAGE=auto", () => {
-  const previousFeatureTriage = process.env.FEATURE_TRIAGE;
-  process.env.FEATURE_TRIAGE = "auto";
-  try {
-    expectInvalidFeatureFlag();
-  } finally {
-    restoreEnv("FEATURE_TRIAGE", previousFeatureTriage);
-  }
-});
-
-test("loadConfig throws when FEATURE_VERIFICATION=always", () => {
-  const previousFeatureVerification = process.env.FEATURE_VERIFICATION;
-  process.env.FEATURE_VERIFICATION = "always";
-  try {
-    expectInvalidFeatureFlag();
-  } finally {
-    restoreEnv("FEATURE_VERIFICATION", previousFeatureVerification);
-  }
-});
-
-test("loadConfig throws when FEATURE_TITLE_REWRITE=yes", () => {
-  const previousFeatureTitleRewrite = process.env.FEATURE_TITLE_REWRITE;
-  process.env.FEATURE_TITLE_REWRITE = "yes";
-  try {
-    expectInvalidFeatureFlag();
-  } finally {
-    restoreEnv("FEATURE_TITLE_REWRITE", previousFeatureTitleRewrite);
-  }
-});
-
-function expectInvalidFeatureFlag(): void {
-  const error = errorFromLoadConfig();
-  expect(error).toBeInstanceOf(AppError);
-  expect(error).toMatchObject({
-    name: "AppError",
-    code: "invalid_feature_flag",
-    message: "invalid feature flag",
+test("configuration reads the supplied environment and disables unfinished features", () => {
+  const config = loadConfig(environment());
+  expect(config).toMatchObject({
+    role: "web",
+    port: 7224,
+    featureReview: "approval",
+    featureReviewCadence: "once",
+    featureDescribe: "auto",
+    featureAsk: "manual",
+    featureTriage: "off",
+    featureVerification: "off",
+    featureTitleRewrite: false,
+    webhookSecret: "test-only-webhook-secret",
   });
-}
+});
 
-function errorFromLoadConfig(): unknown {
+test.each([
+  { FEATURE_REVIEW: "off" },
+  { FEATURE_REVIEW_CADENCE: "always" },
+  { FEATURE_REVIEW: "manual", FEATURE_REVIEW_CADENCE: "every_push" },
+  { FEATURE_DESCRIBE: "always" },
+  { FEATURE_ASK: "auto" },
+  { FEATURE_TRIAGE: "auto" },
+  { FEATURE_VERIFICATION: "always" },
+  { FEATURE_TITLE_REWRITE: "yes" },
+])("rejects invalid feature combinations: %j", (flags) => {
+  let error: unknown;
   try {
-    loadConfig();
-  } catch (error: unknown) {
-    return error;
+    loadConfig(environment(flags));
+  } catch (caught) {
+    error = caught;
   }
-  return undefined;
-}
+  expect(error).toBeInstanceOf(AppError);
+  expect(error).toMatchObject({ code: "invalid_feature_flag", message: "invalid feature flag" });
+});
 
-function restoreFeatureReview(previousFeatureReview: string | undefined): void {
-  restoreEnv("FEATURE_REVIEW", previousFeatureReview);
-}
+test.each(["1", "7224", "65535"])("accepts valid PORT=%s", (port) => {
+  expect(loadConfig(environment({ PORT: port })).port).toBe(Number(port));
+});
 
-function restoreEnv(name: FeatureFlagEnv, previous: string | undefined): void {
-  if (previous === undefined) {
-    delete process.env[name];
-    return;
+test.each(["", "0", "-1", "65536", "1.5", "1e3", " 7224", "7224x", "999999999999999999"])(
+  "rejects invalid PORT without silently falling back: %s",
+  (port) => expect(() => loadConfig(environment({ PORT: port }))).toThrow("invalid PORT"),
+);
+
+test("unknown roles fail rather than starting a web process", () => {
+  expect(() => loadConfig(environment({ ROLE: "accidental-secret-value" }))).toThrow(
+    "invalid ROLE",
+  );
+});
+
+test("database connection configuration has no credential default", () => {
+  expect(() => loadConfig({ WEBHOOK_SECRET: "test-webhook" })).toThrow("DATABASE_URL");
+});
+
+test.each([
+  "https://example.com/db",
+  "postgres://",
+  "postgres://localhost",
+  "postgres://localhost/db#fragment",
+  "postgres://local\nhost/db",
+  " postgres://localhost/db",
+  "",
+])("rejects invalid database URL without exposing it", (url) => {
+  expect(() => loadConfig(environment({ DATABASE_URL: url }))).toThrow(AppError);
+  try {
+    loadConfig(environment({ DATABASE_URL: url }));
+  } catch (error) {
+    expect((error as Error).message).not.toContain("example.com");
+    expect((error as Error).message).not.toContain("fragment");
   }
-  process.env[name] = previous;
-}
+});
 
-type FeatureFlagEnv =
-  | "FEATURE_REVIEW"
-  | "FEATURE_REVIEW_CADENCE"
-  | "FEATURE_DESCRIBE"
-  | "FEATURE_ASK"
-  | "FEATURE_TRIAGE"
-  | "FEATURE_VERIFICATION"
-  | "FEATURE_TITLE_REWRITE";
+test("both PostgreSQL URL protocols are accepted", () => {
+  for (const protocol of ["postgres", "postgresql"]) {
+    const url = `${protocol}://fixture:fixture@localhost:5432/fixture`;
+    expect(loadConfig(environment({ DATABASE_URL: url })).databaseUrl).toBe(url);
+  }
+});
+
+test("web requires webhook secret; worker does not", () => {
+  expect(() => loadConfig(environment({ WEBHOOK_SECRET: undefined }))).toThrow("WEBHOOK_SECRET");
+  expect(
+    loadConfig(environment({ ROLE: "worker", WEBHOOK_SECRET: undefined })).webhookSecret,
+  ).toBeUndefined();
+});
+
+test("configuration errors never expose a malformed URL or secret value", () => {
+  const secret = "private-value-not-for-errors";
+  try {
+    loadConfig(environment({ DATABASE_URL: `https://user:${secret}@example.com/db` }));
+    throw new Error("expected invalid config");
+  } catch (error) {
+    expect(error).toBeInstanceOf(AppError);
+    expect((error as Error).message).not.toContain(secret);
+    expect((error as Error).message).not.toContain("example.com");
+  }
+});
