@@ -1,6 +1,6 @@
 export const PRODUCT_NAME = "Strivon";
 export const SITE_ORIGIN = "https://strivon.dev";
-export const DOCS_URL = "https://strivon.dev/#usage";
+export const DOCS_URL = "/docs";
 
 export const HERO_HEADING = "Strivon: Every pull request gets a reviewer you host";
 export const HERO_HEADING_PILL = "reviewer";
