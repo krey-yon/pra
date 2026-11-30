@@ -261,7 +261,9 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
   });
 
   test("recovery scheduling fairly rotates batches and survives dispatcher loss", async () => {
-    const ids = await Promise.all(Array.from({ length: 5 }, (_, i) => run(fixture(`fair-${i}`))));
+    const ids = await Promise.all(
+      Array.from({ length: 5 }, (_, i) => run({ ...fixture(`fair-${i}`), prNumber: 10 + i })),
+    );
     const batches = await Promise.all([store.pendingRunIds(2), store.pendingRunIds(2)]);
     expect(new Set(batches.flat()).size).toBe(4);
     const last = await store.pendingRunIds(2);

@@ -47,7 +47,7 @@ describe.skipIf(databaseUrl === undefined)("PostgreSQL durable intake and migrat
     await Promise.all([runMigrations(pool), runMigrations(pool)]);
     await assertSchemaReady(pool);
     const history = await pool.query("SELECT id FROM strivon.schema_migration");
-    expect(history.rowCount).toBe(4);
+    expect(history.rowCount).toBe(5);
     await pool.query("UPDATE strivon.schema_migration SET checksum = repeat('0', 64)");
     await expect(runMigrations(pool)).rejects.toMatchObject({ code: "migration_mismatch" });
     await expect(assertSchemaReady(pool)).rejects.toMatchObject({ code: "migration_mismatch" });
