@@ -1,0 +1,21 @@
+{
+  admin off
+  on_demand_tls {
+    ask http://pra-web:7224/internal/tls/allow
+  }
+}
+
+https:// {
+  tls {
+    on_demand
+  }
+  @internal path /internal/*
+  respond @internal 404
+  reverse_proxy pra-web:7224
+}
+
+http:// {
+  @internal path /internal/*
+  respond @internal 404
+  redir https://{host}{uri} 308
+}
