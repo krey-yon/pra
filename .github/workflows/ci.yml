@@ -2,11 +2,35 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, wrap-up]
   pull_request:
 
 jobs:
-  test:
+  typecheck-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.2"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run check:runtime
+      - run: npm run lint
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.2"
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run --exclude '**/*.integration.test.ts'
+
+  postgres-integration:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -29,12 +53,26 @@ jobs:
           node-version: "24.22.2"
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run check:runtime
-      - run: npm run lint
-      - run: npm test
-      - name: site install and build
-        working-directory: site
+      - run: npm run test:integration
+
+  site-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.2"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - working-directory: site
         run: |
           npm ci
+          npm run lint
           npm run build
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t strivon:smoke .
+      - run: docker run --rm --entrypoint node strivon:smoke --input-type=module -e "await import('./src/app/index.ts'); console.log('Container entrypoint OK')"

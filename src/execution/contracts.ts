@@ -23,7 +23,7 @@ export type RunInput = {
   replyToCommentId?: number | null;
   commentPath?: string | null;
   commentLine?: number | null;
-  reviewMode?: "review" | "improve" | null;
+  reviewMode?: "review" | "improve" | "full" | "cancel" | null;
 };
 export type Finding = {
   path: string;
@@ -50,6 +50,7 @@ export type Run = RunInput & {
   id: string;
   status: RunStatus;
   headSha: string | null;
+  previousReviewedHead?: string | null;
   output: GeneratedOutput | null;
   attempts: number;
 };
@@ -84,6 +85,7 @@ export type RepoPolicy = {
   extraInstructions: string;
   maxFindings: number;
   minSeverity: Finding["severity"];
+  failOnSeverity?: "none" | Finding["severity"];
   verifyFindings: boolean;
   enableSuggestions: boolean;
 };
@@ -136,6 +138,7 @@ export type Snapshot = {
   draft: boolean;
   files: SnapshotFile[];
   partial: boolean;
+  incrementalFromSha?: string | null;
   trustedInstructions: string;
   skippedFiles?: SkippedFile[];
   commitMessages?: string[];
@@ -156,6 +159,11 @@ export type Reconciliation =
   | { kind: "found"; externalId: string }
   | { kind: "absent" }
   | { kind: "unknown" };
+export type CheckRunOutcome = {
+  conclusion: "success" | "failure" | "neutral" | "cancelled";
+  title: string;
+  summary: string;
+};
 export interface ScmGateway {
   snapshot(run: Run, signal: AbortSignal): Promise<Snapshot>;
   canExecute(run: Run, signal: AbortSignal): Promise<boolean>;
@@ -165,6 +173,12 @@ export interface ScmGateway {
   ): Promise<{ headSha: string; open: boolean; isFork: boolean }>;
   publish(run: Run, output: GeneratedOutput, marker: string, signal: AbortSignal): Promise<string>;
   reconcile(run: Run, marker: string, signal: AbortSignal): Promise<Reconciliation>;
+  publishCheckRun?(
+    run: Run,
+    status: "in_progress" | "completed",
+    outcome?: CheckRunOutcome,
+    signal?: AbortSignal,
+  ): Promise<void>;
 }
 export interface GenerationGateway {
   generate(run: Run, snapshot: Snapshot, signal: AbortSignal): Promise<GeneratedOutput>;

@@ -55,7 +55,7 @@ test("slash commands require PR comments, a matching actor and a complete comman
     { action: "edited" },
     { commentBody: "/ask" },
     { commentBody: "Some text /review" },
-    { commentBody: "/cancel" },
+    { commentBody: "/unknown" },
   ]) {
     expect(
       planRuns("github.com", { kind: "issue_comment", payload: { ...payload, ...change } }, policy),
@@ -162,4 +162,29 @@ test("supports /improve, /remember, /forget, and pull_request_review_comment rep
       policy,
     ),
   ).toEqual([]);
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "issue_comment", payload: { ...baseIssueComment, commentId: 24, commentBody: "/cancel" } },
+      policy,
+    )[0],
+  ).toMatchObject({
+    command: "ask",
+    reviewMode: "cancel",
+    question: "/cancel",
+    dedupeKey: "comment:24:cancel",
+  });
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "issue_comment", payload: { ...baseIssueComment, commentId: 25, commentBody: "/review full" } },
+      policy,
+    )[0],
+  ).toMatchObject({
+    command: "review",
+    reviewMode: "full",
+    dedupeKey: "comment:25:review",
+  });
 });

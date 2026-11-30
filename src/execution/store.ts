@@ -140,6 +140,25 @@ export class ExecutionStore {
             [outboxId, runId],
           );
           if (inserted.rows.length) await event(client, runId, "queued");
+          if (input.command === "review" && input.requestedHead) {
+            const superseded = await client.query<{ id: string }>(
+              `UPDATE strivon.review_run
+              SET status='superseded',last_error_code='superseded_by_newer_commit',
+                  terminal_at=clock_timestamp(),owner_token=NULL,lease_expires_at=NULL
+              WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
+                AND pr_number=$5 AND command='review' AND id<>$6
+                AND status IN ('queued','running','prepared')
+                AND (input->>'requestedHead' IS DISTINCT FROM $7)
+              RETURNING id`,
+              [...identity(input), runId, input.requestedHead],
+            );
+            for (const stale of superseded.rows) {
+              await event(client, stale.id, "superseded", {
+                code: "superseded_by_newer_commit",
+                replacedBy: runId,
+              });
+            }
+          }
         }
         await client.query(
           `UPDATE strivon.outbox_message SET consumer_accepted_at=clock_timestamp(),
@@ -350,6 +369,38 @@ export class ExecutionStore {
       await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]);
       await event(client, lease.run.id, "completed");
       lease.run.status = "completed";
+    });
+  }
+
+  async lastCompletedReviewHead(run: Run): Promise<string | null> {
+    const result = await this.pool.query<{ head_sha: string | null }>(
+      `SELECT head_sha FROM strivon.review_run
+       WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
+         AND command='review' AND status='completed' AND head_sha IS NOT NULL AND id<>$6
+       ORDER BY published_at DESC NULLS LAST, terminal_at DESC NULLS LAST LIMIT 1`,
+      [...identity(run), run.id],
+    );
+    return result.rows[0]?.head_sha ?? null;
+  }
+
+  async cancelActiveRuns(run: Run): Promise<number> {
+    return inTransaction(this.pool, async (client) => {
+      const cancelled = await client.query<{ id: string }>(
+        `UPDATE strivon.review_run
+         SET status='superseded',last_error_code='cancelled_by_user',
+             terminal_at=clock_timestamp(),owner_token=NULL,lease_expires_at=NULL
+         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
+           AND pr_number=$5 AND id<>$6 AND status IN ('queued','running','prepared')
+         RETURNING id`,
+        [...identity(run), run.id],
+      );
+      for (const row of cancelled.rows) {
+        await event(client, row.id, "superseded", {
+          code: "cancelled_by_user",
+          cancelledBy: run.id,
+        });
+      }
+      return cancelled.rowCount ?? 0;
     });
   }
 

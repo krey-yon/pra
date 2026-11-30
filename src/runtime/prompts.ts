@@ -124,6 +124,9 @@ export function formatContextPrompt(options: {
     `<pr_metadata>`,
     `repository: ${run.owner}/${run.repository}#${run.prNumber}`,
     `base_sha: ${snapshot.baseSha} | head_sha: ${snapshot.headSha}`,
+    ...(snapshot.incrementalFromSha
+      ? [`incremental_from_sha: ${snapshot.incrementalFromSha} (reviewing only commits since prior review)`]
+      : []),
     `title: ${snapshot.title.slice(0, 1_000)}`,
     snapshot.body.trim() ? `description:\n${snapshot.body.slice(0, 4_000)}` : `description: (empty)`,
     ...(snapshot.commitMessages?.length

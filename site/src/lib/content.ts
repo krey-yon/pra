@@ -191,11 +191,13 @@ http://127.0.0.1:7334/#setup=<private-token>
 
 export const SLASH_COMMANDS = [
   "/review",
+  "/review full",
   "/improve",
   "/describe",
   "/ask <question>",
   "/remember <rule>",
   "/forget <rule>",
+  "/cancel",
 ] as const;
 
 export const ALTERNATIVE_ROWS = [
