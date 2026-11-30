@@ -1,22 +1,47 @@
 import { AppError } from "../errors/app-error.ts";
-/** One admission rule for setup probes and actual review execution. Bytes are conservative token bounds. */
-export function reviewBudget(
-  contextWindow: number,
-  modelMaxTokens: number,
-): { maxTokens: number; inputBytes: number } {
+
+export type ReviewBudget = {
+  maxTokens: number;
+  inputBytes: number;
+  maxContextTokens: number;
+  toolReserveTokens: number;
+};
+
+/**
+ * Computes conservative token and byte budgets from a model's declared limits.
+ * Reserves room for system instructions, tool turns, and structured output.
+ */
+export function reviewBudget(contextWindow: number, modelMaxTokens: number): ReviewBudget {
   if (
     !Number.isSafeInteger(contextWindow) ||
     !Number.isSafeInteger(modelMaxTokens) ||
     contextWindow <= 0 ||
     modelMaxTokens <= 0
-  )
+  ) {
     throw new AppError("model_context_limit", "model context limits are invalid");
-  const maxTokens = Math.min(4096, modelMaxTokens);
-  const inputBytes = Math.min(100_000, contextWindow - maxTokens - 8_000);
-  if (inputBytes < 2_000)
+  }
+  const maxTokens = Math.min(8192, Math.max(1024, Math.min(4096, modelMaxTokens)));
+  const toolReserveTokens = Math.min(8_000, Math.floor(contextWindow * 0.15));
+  const systemReserveTokens = 3_500;
+  const availableInputTokens = contextWindow - maxTokens - toolReserveTokens - systemReserveTokens;
+  if (availableInputTokens < 1_000) {
     throw new AppError(
       "model_context_limit",
       "selected model has insufficient review context budget",
     );
-  return { maxTokens, inputBytes };
+  }
+  // ~3.5 UTF-8 bytes per code token conservatively, capped at 480 KB per single pass.
+  const inputBytes = Math.min(480_000, Math.max(2_000, Math.floor(availableInputTokens * 3.5)));
+  return {
+    maxTokens,
+    inputBytes,
+    maxContextTokens: availableInputTokens,
+    toolReserveTokens,
+  };
+}
+
+/** Fast conservative token estimator for code + JSON payloads (~3.5 chars/token). */
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  return Math.ceil(Buffer.byteLength(text, "utf8") / 3.5);
 }

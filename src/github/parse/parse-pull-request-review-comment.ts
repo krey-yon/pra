@@ -12,6 +12,9 @@ export type PullRequestReviewCommentPayload = {
   commentPath: string;
   commentUserLogin: string;
   senderLogin: string;
+  inReplyToId?: number;
+  commentLine?: number;
+  diffHunk?: string;
 };
 
 export function parsePullRequestReviewCommentPayload(
@@ -25,7 +28,7 @@ export function parsePullRequestReviewCommentPayload(
   const comment = readRecord(readProperty(root, "comment"));
   const commentUser = readRecord(readProperty(comment, "user"));
   const sender = readRecord(readProperty(root, "sender"));
-  return {
+  const result: PullRequestReviewCommentPayload = {
     action: readNonEmptyString(readProperty(root, "action")),
     installationId: readPositiveInteger(readProperty(installation, "id")),
     repositoryFullName: readNonEmptyString(readProperty(repository, "full_name")),
@@ -38,6 +41,26 @@ export function parsePullRequestReviewCommentPayload(
     commentUserLogin: readNonEmptyString(readProperty(commentUser, "login")),
     senderLogin: readNonEmptyString(readProperty(sender, "login")),
   };
+  if (
+    typeof comment.in_reply_to_id === "number" &&
+    Number.isSafeInteger(comment.in_reply_to_id) &&
+    comment.in_reply_to_id > 0
+  ) {
+    result.inReplyToId = comment.in_reply_to_id;
+  }
+  const line =
+    typeof comment.line === "number"
+      ? comment.line
+      : typeof comment.original_line === "number"
+        ? comment.original_line
+        : undefined;
+  if (typeof line === "number" && Number.isSafeInteger(line) && line > 0) {
+    result.commentLine = line;
+  }
+  if (typeof comment.diff_hunk === "string" && comment.diff_hunk.length > 0) {
+    result.diffHunk = comment.diff_hunk.slice(0, 8_000);
+  }
+  return result;
 }
 
 function parseJson(text: string): unknown {

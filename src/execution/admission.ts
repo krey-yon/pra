@@ -29,6 +29,7 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
   )
     return [];
   const common = { sourceHost, installationId: p.installationId, owner, repository };
+
   if (dispatch.kind === "pull_request") {
     if (!positive(p.pullRequestNumber) || p.pullRequestState !== "open") return [];
     if (!["opened", "reopened", "synchronize"].includes(String(p.action))) return [];
@@ -51,32 +52,130 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
       dedupeKey: `auto:${command}:${head}`,
     }));
   }
-  if (
-    dispatch.kind !== "issue_comment" ||
-    p.action !== "created" ||
-    p.isPullRequest !== true ||
-    !positive(p.issueNumber) ||
-    !positive(p.commentId)
-  )
-    return [];
-  const actor = text(p.commentUserLogin),
-    sender = text(p.senderLogin),
-    body = text(p.commentBody, 8_192);
-  if (!actor || actor.endsWith("[bot]") || actor !== sender || !body) return [];
-  const match = /^\/(review|describe|ask)(?:\s+([\s\S]*))?$/.exec(body.trim());
-  if (!match) return [];
-  const command = match[1] as Command;
-  if (command === "describe" && policy.featureDescribe === "off") return [];
-  if (command === "ask" && (policy.featureAsk === "off" || !match[2]?.trim())) return [];
-  return [
-    {
-      ...common,
-      prNumber: p.issueNumber,
-      command,
-      requestedHead: null,
-      actor,
-      question: command === "ask" ? match[2].trim() : null,
-      dedupeKey: `comment:${p.commentId}:${command}`,
-    },
-  ];
+
+  if (dispatch.kind === "issue_comment") {
+    if (
+      p.action !== "created" ||
+      p.isPullRequest !== true ||
+      !positive(p.issueNumber) ||
+      !positive(p.commentId)
+    )
+      return [];
+    const actor = text(p.commentUserLogin),
+      sender = text(p.senderLogin),
+      body = text(p.commentBody, 8_192);
+    if (!actor || actor.endsWith("[bot]") || actor !== sender || !body) return [];
+
+    const match =
+      /^\/(review|improve|describe|ask|remember|forget)(?:\s+([\s\S]*))?$/.exec(body.trim());
+    if (!match) return [];
+    const rawCommand = match[1]!;
+    const arg = match[2]?.trim() ?? "";
+
+    if (rawCommand === "describe" && policy.featureDescribe === "off") return [];
+    if ((rawCommand === "ask" || rawCommand === "remember" || rawCommand === "forget") &&
+      (policy.featureAsk === "off" || !arg)) {
+      return [];
+    }
+
+    const command: Command =
+      rawCommand === "improve"
+        ? "review"
+        : rawCommand === "remember" || rawCommand === "forget"
+          ? "ask"
+          : (rawCommand as Command);
+
+    const question =
+      rawCommand === "ask"
+        ? arg
+        : rawCommand === "remember" || rawCommand === "forget"
+          ? `/${rawCommand} ${arg}`
+          : null;
+
+    return [
+      {
+        ...common,
+        prNumber: p.issueNumber,
+        command,
+        requestedHead: null,
+        actor,
+        question,
+        dedupeKey: `comment:${p.commentId}:${command}`,
+        ...(rawCommand === "improve" ? { reviewMode: "improve" as const } : {}),
+      },
+    ];
+  }
+
+  if (dispatch.kind === "pull_request_review_comment") {
+    if (
+      p.action !== "created" ||
+      !positive(p.pullRequestNumber) ||
+      !positive(p.commentId) ||
+      policy.featureAsk === "off"
+    )
+      return [];
+    const actor = text(p.commentUserLogin),
+      sender = text(p.senderLogin),
+      commentPath = text(p.commentPath, 1000),
+      body = text(p.commentBody, 8_192);
+    if (!actor || actor.endsWith("[bot]") || actor !== sender || !commentPath || !body) return [];
+
+    const trimmed = body.trim();
+    const slash = /^\/(review|improve|ask|remember|forget)(?:\s+([\s\S]*))?$/.exec(trimmed);
+    const inReplyToId = positive(p.inReplyToId) ? p.inReplyToId : null;
+    const commentLine = positive(p.commentLine) ? p.commentLine : null;
+
+    if (slash) {
+      const rawCommand = slash[1]!;
+      const arg = slash[2]?.trim() ?? "";
+      if ((rawCommand === "ask" || rawCommand === "remember" || rawCommand === "forget") && !arg) {
+        return [];
+      }
+      const command: Command =
+        rawCommand === "improve"
+          ? "review"
+          : rawCommand === "remember" || rawCommand === "forget"
+            ? "ask"
+            : (rawCommand as Command);
+      return [
+        {
+          ...common,
+          prNumber: p.pullRequestNumber,
+          command,
+          requestedHead: null,
+          actor,
+          question:
+            command === "ask"
+              ? rawCommand === "ask"
+                ? arg
+                : `/${rawCommand} ${arg}`
+              : null,
+          dedupeKey: `review_comment:${p.commentId}:${command}`,
+          replyToCommentId: command === "ask" ? (inReplyToId ?? p.commentId) : null,
+          commentPath,
+          commentLine,
+          ...(rawCommand === "improve" ? { reviewMode: "improve" as const } : {}),
+        },
+      ];
+    }
+
+    // Conversational in-thread reply (validated in worker against bot thread authorship).
+    if (!inReplyToId || !trimmed) return [];
+    return [
+      {
+        ...common,
+        prNumber: p.pullRequestNumber,
+        command: "ask",
+        requestedHead: null,
+        actor,
+        question: trimmed,
+        dedupeKey: `review_comment:${p.commentId}:reply`,
+        replyToCommentId: inReplyToId,
+        commentPath,
+        commentLine,
+      },
+    ];
+  }
+
+  return [];
 }

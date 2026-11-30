@@ -4,6 +4,7 @@ import { PublicationNotSent } from "../execution/publication-error.ts";
 import type { Run, RuntimeDependencies } from "../execution/contracts.ts";
 import { createManagedGeneration } from "./connections.ts";
 import { createGithub } from "../runtime/github.ts";
+import { PostgresAgentMemory } from "../runtime/memory.ts";
 import { ConsoleStore } from "./store.ts";
 import type { SavedConfiguration } from "./types.ts";
 
@@ -16,6 +17,7 @@ export function createDatabaseRuntime(
   }),
 ): RuntimeDependencies {
   const store = new ConsoleStore(pool, key);
+  const memory = new PostgresAgentMemory(pool);
   let cached: { orgId: string; version: number; deps: RuntimeDependencies } | undefined;
   async function resolve(run: Run): Promise<RuntimeDependencies> {
     const settings = await store.runtimeConfiguration();
@@ -40,6 +42,7 @@ export function createDatabaseRuntime(
     return cached.deps;
   }
   return {
+    memory,
     generation: {
       generate: async (run, snapshot, signal) =>
         (await resolve(run)).generation.generate(run, snapshot, signal),

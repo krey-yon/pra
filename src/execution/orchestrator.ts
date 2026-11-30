@@ -1,6 +1,6 @@
 import { AppError } from "../errors/app-error.ts";
 import { PublicationNotSent } from "./publication-error.ts";
-import type { RuntimeDependencies, RunLease } from "./contracts.ts";
+import type { RuntimeDependencies, RunLease, Snapshot } from "./contracts.ts";
 import type { ExecutionStore } from "./store.ts";
 
 const permanentErrors = new Set([
@@ -25,7 +25,7 @@ export async function executeRun(
   const controller = new AbortController();
   const signal = AbortSignal.any([
     controller.signal,
-    AbortSignal.timeout(45_000),
+    AbortSignal.timeout(120_000),
     ...(parentSignal ? [parentSignal] : []),
   ]);
   let renewal: Promise<unknown> | undefined;
@@ -89,7 +89,7 @@ async function performRun(
     return;
   }
   signal.throwIfAborted();
-  const snapshot = await deps.scm.snapshot(run, signal);
+  const snapshot: Snapshot = await deps.scm.snapshot(run, signal);
   if (
     snapshot.state !== "open" ||
     (run.requestedHead !== null && run.requestedHead !== snapshot.headSha)
@@ -106,15 +106,46 @@ async function performRun(
     await store.finish(lease, "held", "actor_permission_denied");
     return;
   }
+  if (run.replyToCommentId && run.dedupeKey.endsWith(":reply")) {
+    const parentComment = snapshot.priorReviewComments?.find(
+      (c) => c.id === run.replyToCommentId,
+    );
+    const mentionsBot = Boolean(run.question && /\b@?strivon\b/i.test(run.question));
+    if (!parentComment?.isBot && !mentionsBot) {
+      await store.finish(lease, "held", "reply_not_addressed_to_agent");
+      return;
+    }
+  }
   if (run.output && run.headSha !== snapshot.headSha) {
     await store.finish(lease, "superseded", "prepared_head_changed");
     return;
   }
   if (!run.output) {
     await store.setHead(lease, snapshot.headSha);
-    const output = await deps.generation.generate(run, snapshot, signal);
-    signal.throwIfAborted();
-    await store.saveOutput(lease, output);
+    if (deps.memory) {
+      const feedback = await deps.memory.applyFeedback(run).catch(() => ({
+        handled: false,
+        responseBody: undefined,
+      }));
+      if (feedback.handled && feedback.responseBody) {
+        await store.saveOutput(lease, {
+          body: feedback.responseBody,
+          findings: [],
+          partial: false,
+          usage: null,
+        });
+      } else {
+        snapshot.memory = await deps.memory.loadContext(run).catch(() => ({
+          prFindings: [],
+          repoRules: [],
+        }));
+      }
+    }
+    if (!run.output) {
+      const output = await deps.generation.generate(run, snapshot, signal);
+      signal.throwIfAborted();
+      await store.saveOutput(lease, output);
+    }
   }
   const head = await deps.scm.currentHead(run, signal);
   if (!head.open || head.headSha !== run.headSha || head.isFork) {
@@ -132,4 +163,9 @@ async function performRun(
   if (signal.aborted) throw new PublicationNotSent("execution_aborted");
   const externalId = await deps.scm.publish(run, run.output!, publication.marker, signal);
   await store.acknowledge(lease, externalId);
+  if (run.command === "review" && deps.memory && run.output && run.headSha) {
+    await deps.memory
+      .recordReview(run, run.headSha, run.output.findings, snapshot.files)
+      .catch(() => {});
+  }
 }

@@ -1,15 +1,32 @@
 import { AppError } from "../errors/app-error.ts";
 import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
 import { PublicationNotSent } from "../execution/publication-error.ts";
-import type { Reconciliation, Run, ScmGateway, Snapshot } from "../execution/contracts.ts";
+import type {
+  CheckSummary,
+  PriorComment,
+  Reconciliation,
+  RepoPolicy,
+  RepoToolGateway,
+  Run,
+  ScmGateway,
+  SkippedFile,
+  Snapshot,
+} from "../execution/contracts.ts";
+import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "./diff-context.ts";
+import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
 
 export type GithubConfig = { appId: string; privateKey: string };
 export type Fetch = typeof globalThis.fetch;
 const origin = "https://api.github.com";
 const maxResponseBytes = 2_097_152;
+const maxPatchCharsPerFile = 40_000;
+const maxTotalPatchBytes = 420_000;
+const maxRepoFileReadBytes = 128_000;
+
 export function createGithub(config: GithubConfig, request: Fetch = globalThis.fetch): ScmGateway {
   const tokens = new Map<string, { token: string; expires: number }>();
   let botLogin: string | undefined;
+
   async function json(
     path: string,
     method: string,
@@ -65,6 +82,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       throw new AppError("scm_request_failed", "GitHub request failed");
     }
   }
+
   async function token(run: Run, signal: AbortSignal): Promise<string> {
     checkRun(run);
     const cacheKey = `${run.installationId}:${run.owner}/${run.repository}`;
@@ -95,6 +113,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     tokens.set(cacheKey, { token: value, expires });
     return value;
   }
+
   async function api(
     run: Run,
     path: string,
@@ -105,13 +124,16 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
   ) {
     return json(path, method, await token(run, signal), signal, body, allow404);
   }
+
   function base(run: Run): string {
     checkRun(run);
     return `/repos/${encodeURIComponent(run.owner)}/${encodeURIComponent(run.repository)}`;
   }
+
   async function pr(run: Run, signal: AbortSignal) {
     return readPR(await api(run, `${base(run)}/pulls/${run.prNumber}`, signal));
   }
+
   async function guard(run: Run, signal: AbortSignal) {
     const current = await pr(run, signal);
     if (
@@ -124,68 +146,390 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       throw new AppError("scm_stale_head", "PR is no longer eligible for publication");
     return current;
   }
+
+  async function readBaseTextFile(
+    run: Run,
+    path: string,
+    ref: string,
+    signal: AbortSignal,
+    maxBytes = 8_000,
+  ): Promise<{ content: string; oversized: boolean } | null> {
+    if (!safePath(path)) return null;
+    const raw = await api(
+      run,
+      `${base(run)}/contents/${encodeRepoPath(path)}?ref=${encodeURIComponent(ref)}`,
+      signal,
+      "GET",
+      undefined,
+      true,
+    );
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const file = raw as Record<string, unknown>;
+    if (
+      file.type !== "file" ||
+      file.encoding !== "base64" ||
+      typeof file.content !== "string" ||
+      typeof file.size !== "number"
+    ) {
+      return null;
+    }
+    if (file.size > maxBytes) return { content: "", oversized: true };
+    const decoded = Buffer.from(file.content, "base64");
+    if (decoded.byteLength > maxBytes || decoded.includes(0)) return { content: "", oversized: true };
+    return { content: decoded.toString("utf8"), oversized: false };
+  }
+
+  async function safeOptionalArray(run: Run, path: string, signal: AbortSignal): Promise<unknown[]> {
+    try {
+      const raw = await api(run, path, signal, "GET", undefined, true);
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function safeOptionalRecord(
+    run: Run,
+    path: string,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      const raw = await api(run, path, signal, "GET", undefined, true);
+      return raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function buildRepoTools(
+    run: Run,
+    headSha: string,
+    baseSha: string,
+    cachedFiles: Snapshot["files"],
+  ): RepoToolGateway {
+    const fileCache = new Map<string, string | null>();
+    const searchCache = new Map<string, { path: string; fragment: string }[]>();
+
+    async function fetchFullFile(
+      filePath: string,
+      ref: "head" | "base",
+      signal?: AbortSignal,
+    ): Promise<string | null> {
+      if (!safePath(filePath)) return null;
+      const cacheKey = `${ref}:${filePath}`;
+      if (fileCache.has(cacheKey)) return fileCache.get(cacheKey) ?? null;
+      const sha = ref === "base" ? baseSha : headSha;
+      try {
+        const res = await readBaseTextFile(
+          run,
+          filePath,
+          sha,
+          signal ?? AbortSignal.timeout(10_000),
+          maxRepoFileReadBytes,
+        );
+        const content = res && !res.oversized ? res.content : null;
+        fileCache.set(cacheKey, content);
+        return content;
+      } catch {
+        fileCache.set(cacheKey, null);
+        return null;
+      }
+    }
+
+    return {
+      async readFile(filePath, ref, startLine = 1, endLine, signal) {
+        const full = await fetchFullFile(filePath, ref, signal);
+        if (full === null) return null;
+        const allLines = full.split(/\r?\n/);
+        const totalLines = allLines.length;
+        const start = Math.max(1, Math.min(totalLines, Math.floor(startLine)));
+        const maxSpan = 260;
+        const rawEnd = endLine ? Math.floor(endLine) : start + maxSpan - 1;
+        const end = Math.max(start, Math.min(totalLines, start + maxSpan - 1, rawEnd));
+        const numbered = allLines
+          .slice(start - 1, end)
+          .map((line, i) => `${String(start + i).padStart(4)} | ${line}`)
+          .join("\n");
+        return { path: filePath, ref, totalLines, content: numbered };
+      },
+
+      async searchCode(query, pathPrefix, signal) {
+        const trimmed = query.trim().slice(0, 120);
+        if (!trimmed) return [];
+        const cleanPrefix = pathPrefix && safePath(pathPrefix) ? pathPrefix : undefined;
+        const cacheKey = `${trimmed}::${cleanPrefix ?? ""}`;
+        const cached = searchCache.get(cacheKey);
+        if (cached) return cached;
+
+        const q = `${trimmed} repo:${run.owner}/${run.repository}${cleanPrefix ? ` path:${cleanPrefix}` : ""}`;
+        const results: { path: string; fragment: string }[] = [];
+        try {
+          const raw = await api(
+            run,
+            `/search/code?q=${encodeURIComponent(q)}&per_page=10`,
+            signal ?? AbortSignal.timeout(10_000),
+            "GET",
+            undefined,
+            true,
+          );
+          if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+            const items = (raw as { items?: unknown }).items;
+            if (Array.isArray(items)) {
+              for (const item of items.slice(0, 10)) {
+                if (!item || typeof item !== "object") continue;
+                const rec = item as { path?: unknown; name?: unknown };
+                if (typeof rec.path === "string" && safePath(rec.path)) {
+                  results.push({ path: rec.path, fragment: "matched repository index" });
+                }
+              }
+            }
+          }
+        } catch {
+          // Search API has stricter rate limits; fall through to in-snapshot/cache scan below.
+        }
+
+        if (results.length === 0) {
+          const needle = trimmed.toLowerCase();
+          for (const file of cachedFiles) {
+            if (cleanPrefix && !file.path.startsWith(cleanPrefix)) continue;
+            const matchLine = file.patch
+              .split("\n")
+              .find((l) => l.toLowerCase().includes(needle));
+            if (matchLine) {
+              results.push({ path: file.path, fragment: matchLine.slice(0, 160) });
+              if (results.length >= 10) break;
+            }
+          }
+        }
+        searchCache.set(cacheKey, results);
+        return results;
+      },
+
+      async listDirectory(dirPath, ref, signal) {
+        const cleaned = dirPath.trim().replace(/^\/+|\/+$/g, "");
+        if (cleaned && !safePath(cleaned)) return [];
+        const sha = ref === "base" ? baseSha : headSha;
+        try {
+          const raw = await api(
+            run,
+            `${base(run)}/contents/${cleaned ? encodeRepoPath(cleaned) : ""}?ref=${encodeURIComponent(sha)}`,
+            signal ?? AbortSignal.timeout(10_000),
+            "GET",
+            undefined,
+            true,
+          );
+          if (!Array.isArray(raw)) return [];
+          const out: { name: string; path: string; type: "file" | "dir" }[] = [];
+          for (const entry of raw.slice(0, 80)) {
+            if (!entry || typeof entry !== "object") continue;
+            const e = entry as Record<string, unknown>;
+            if (
+              typeof e.name === "string" &&
+              typeof e.path === "string" &&
+              (e.type === "file" || e.type === "dir")
+            ) {
+              out.push({ name: e.name, path: e.path, type: e.type });
+            }
+          }
+          return out;
+        } catch {
+          return [];
+        }
+      },
+    };
+  }
+
   return {
     async snapshot(run, signal) {
       const current = await pr(run, signal);
-      // Fetch only from the target installation. Fork state is verified before model use by the application.
-      const rawFiles = await api(
-        run,
-        `${base(run)}/pulls/${run.prNumber}/files?per_page=100&page=1`,
-        signal,
-      );
-      if (!Array.isArray(rawFiles)) throw malformed();
-      let partial = current.changedFiles > rawFiles.length || rawFiles.length >= 100;
+      // Paginate up to 5 pages (500 changed files) so large PRs don't lose tail files at page 1.
+      const allRawFiles: unknown[] = [];
+      let partial = false;
+      for (let page = 1; page <= 5; page++) {
+        const pageItems = await api(
+          run,
+          `${base(run)}/pulls/${run.prNumber}/files?per_page=100&page=${page}`,
+          signal,
+        );
+        if (!Array.isArray(pageItems)) throw malformed();
+        allRawFiles.push(...pageItems);
+        if (pageItems.length < 100) break;
+        if (page === 5 && current.changedFiles > allRawFiles.length) partial = true;
+      }
+      if (current.changedFiles > allRawFiles.length && allRawFiles.length >= 500) partial = true;
+
+      // Load trusted repo policy & root instructions from baseSha before filtering diffs.
+      let repoPolicy: RepoPolicy = { ...DEFAULT_REPO_POLICY, ignorePatterns: [] };
+      const policyYaml =
+        (await readBaseTextFile(run, ".strivon.yml", current.baseSha, signal, 16_000)) ??
+        (await readBaseTextFile(run, ".strivon.yaml", current.baseSha, signal, 16_000));
+      if (policyYaml && !policyYaml.oversized && policyYaml.content) {
+        repoPolicy = parseRepoPolicyYaml(policyYaml.content);
+      }
+
+      const candidateFiles: Snapshot["files"] = [];
+      const skippedFiles: SkippedFile[] = [];
+
+      for (const raw of allRawFiles) {
+        const f = record(raw);
+        const path = string(f.filename);
+        if (!safePath(path)) throw malformed();
+        const ignoreReason = classifyIgnoredPath(path, repoPolicy.ignorePatterns);
+        if (ignoreReason) {
+          skippedFiles.push({ path, reason: ignoreReason });
+          continue;
+        }
+        if (typeof f.patch !== "string") {
+          skippedFiles.push({ path, reason: "binary or patch omitted by GitHub" });
+          partial = true;
+          continue;
+        }
+        if (f.patch.length > maxPatchCharsPerFile) {
+          skippedFiles.push({ path, reason: `large patch (${f.patch.length} chars)` });
+          partial = true;
+          continue;
+        }
+        const hunks = parsePatchHunks(f.patch);
+        candidateFiles.push({
+          path,
+          patch: f.patch,
+          changedLines: hunks.changedLines,
+          hunkRightLines: hunks.hunkRightLines,
+          status: typeof f.status === "string" ? f.status : undefined,
+          additions: typeof f.additions === "number" ? f.additions : undefined,
+          deletions: typeof f.deletions === "number" ? f.deletions : undefined,
+        });
+      }
+
+      const prioritized = prioritizeFiles(candidateFiles);
       const files: Snapshot["files"] = [];
       let bytes = 0;
-      for (const raw of rawFiles) {
-        const f = record(raw),
-          path = string(f.filename);
-        if (!safePath(path)) throw malformed();
-        if (
-          typeof f.patch !== "string" ||
-          f.patch.length > 25_000 ||
-          bytes + f.patch.length > 180_000
-        ) {
+      for (const file of prioritized) {
+        if (bytes + file.patch.length > maxTotalPatchBytes) {
+          skippedFiles.push({ path: file.path, reason: "exceeded aggregate patch budget" });
           partial = true;
           continue;
         }
-        bytes += f.patch.length;
-        files.push({ path, patch: f.patch, changedLines: addedLines(f.patch) });
+        bytes += file.patch.length;
+        files.push(file);
       }
+
+      // Load trusted instructions from baseSha (root + up to 2 touched directories).
       let trustedInstructions = "";
-      for (const path of ["AGENTS.md", "CLAUDE.md"]) {
-        const raw = await api(
-          run,
-          `${base(run)}/contents/${path}?ref=${encodeURIComponent(current.baseSha)}`,
-          signal,
-          "GET",
-          undefined,
-          true,
-        );
-        if (raw === null) continue;
-        const file = record(raw);
-        if (
-          file.type !== "file" ||
-          file.encoding !== "base64" ||
-          typeof file.content !== "string" ||
-          typeof file.size !== "number" ||
-          file.size > 8_000
-        ) {
+      const touchedDirs = [
+        ...new Set(
+          files
+            .map((f) => f.path.split("/")[0])
+            .filter((d): d is string => Boolean(d) && d.includes(".") === false),
+        ),
+      ].slice(0, 2);
+
+      const instructionPaths = [
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".strivon/rules.md",
+        ...touchedDirs.map((d) => `${d}/AGENTS.md`),
+      ];
+      for (const path of instructionPaths) {
+        const res = await readBaseTextFile(run, path, current.baseSha, signal, 8_000);
+        if (!res) continue;
+        if (res.oversized) {
           partial = true;
           continue;
         }
-        const text = Buffer.from(file.content, "base64").toString("utf8");
-        if (Buffer.byteLength(text, "utf8") > 8_000) {
-          partial = true;
-          continue;
+        if (res.content.trim()) {
+          trustedInstructions += `\n[${path} @ ${current.baseSha.slice(0, 7)}]\n${res.content}`;
         }
-        trustedInstructions += `\n${path} at ${current.baseSha}:\n${text}`;
       }
+      if (repoPolicy.extraInstructions) {
+        trustedInstructions += `\n[.strivon.yml @ ${current.baseSha.slice(0, 7)}]\n${repoPolicy.extraInstructions}`;
+      }
+
+      // Enrich with commit messages, prior review comments, and CI check status (all optional/safe).
+      const [rawCommits, rawComments, rawChecks] = await Promise.all([
+        safeOptionalArray(run, `${base(run)}/pulls/${run.prNumber}/commits?per_page=20`, signal),
+        safeOptionalArray(run, `${base(run)}/pulls/${run.prNumber}/comments?per_page=40`, signal),
+        safeOptionalRecord(
+          run,
+          `${base(run)}/commits/${encodeURIComponent(current.headSha)}/check-runs?per_page=20`,
+          signal,
+        ),
+      ]);
+
+      const commitMessages: string[] = [];
+      for (const c of rawCommits) {
+        if (!c || typeof c !== "object") continue;
+        const commit = (c as { commit?: { message?: unknown } }).commit;
+        if (commit && typeof commit.message === "string" && commit.message.trim()) {
+          commitMessages.push(commit.message.split("\n")[0]!.trim().slice(0, 200));
+        }
+      }
+
+      const priorReviewComments: PriorComment[] = [];
+      for (const c of rawComments) {
+        if (!c || typeof c !== "object") continue;
+        const item = c as Record<string, unknown>;
+        const user =
+          item.user && typeof item.user === "object"
+            ? (item.user as Record<string, unknown>)
+            : null;
+        const login = typeof user?.login === "string" ? user.login : "unknown";
+        if (typeof item.id !== "number" || typeof item.body !== "string") continue;
+        priorReviewComments.push({
+          id: item.id,
+          author: login,
+          isBot: login.endsWith("[bot]") || (Boolean(botLogin) && login === botLogin),
+          path: typeof item.path === "string" ? item.path : undefined,
+          line:
+            typeof item.line === "number"
+              ? item.line
+              : typeof item.original_line === "number"
+                ? item.original_line
+                : undefined,
+          body: item.body.slice(0, 800),
+          inReplyToId:
+            typeof item.in_reply_to_id === "number" ? item.in_reply_to_id : undefined,
+        });
+      }
+
+      const checkRuns: CheckSummary[] = [];
+      const runsList = rawChecks && Array.isArray(rawChecks.check_runs) ? rawChecks.check_runs : [];
+      for (const cr of runsList.slice(0, 20)) {
+        if (!cr || typeof cr !== "object") continue;
+        const r = cr as Record<string, unknown>;
+        if (typeof r.name !== "string" || typeof r.status !== "string") continue;
+        const output =
+          r.output && typeof r.output === "object"
+            ? (r.output as Record<string, unknown>)
+            : null;
+        checkRuns.push({
+          name: r.name,
+          status: r.status,
+          conclusion: typeof r.conclusion === "string" ? r.conclusion : null,
+          title: typeof output?.title === "string" ? output.title.slice(0, 200) : undefined,
+        });
+      }
+
       const after = await pr(run, signal);
       if (after.headSha !== current.headSha || after.baseSha !== current.baseSha)
         throw new AppError("scm_stale_head", "PR changed during context retrieval");
-      return { ...current, files, partial, trustedInstructions };
+
+      return {
+        ...current,
+        files,
+        partial,
+        trustedInstructions,
+        skippedFiles,
+        commitMessages,
+        priorReviewComments,
+        checkRuns,
+        repoPolicy,
+        repoTools: buildRepoTools(run, current.headSha, current.baseSha, files),
+      };
     },
+
     async canExecute(run, signal) {
       if (run.actor === null) return true;
       const raw = record(
@@ -197,6 +541,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       );
       return ["admin", "maintain", "write"].includes(String(raw.permission));
     },
+
     async currentHead(run, signal) {
       const current = await pr(run, signal);
       return {
@@ -205,6 +550,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         isFork: current.isFork,
       };
     },
+
     async publish(run, output, marker, signal) {
       let prepared: { path: string; token: string; body: unknown };
       try {
@@ -227,28 +573,36 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           run.command === "describe"
             ? `## Proposed PR description\n\n${output.body}\n\nReviewed commit: \`${current.headSha}\`\n\n${marker}`
             : `${output.body}\n\n${marker}`;
-        prepared =
-          run.command === "review"
-            ? {
-                path: `${base(run)}/pulls/${run.prNumber}/reviews`,
-                token: await token(run, signal),
-                body: {
-                  commit_id: current.headSha,
-                  body,
-                  event: "COMMENT",
-                  comments: output.findings.map((f) => ({
-                    path: f.path,
-                    line: f.line,
-                    side: "RIGHT",
-                    body: `**${f.severity}** — ${f.body}`,
-                  })),
-                },
-              }
-            : {
-                path: `${base(run)}/issues/${run.prNumber}/comments`,
-                token: await token(run, signal),
-                body: { body },
-              };
+
+        if (run.command === "review") {
+          prepared = {
+            path: `${base(run)}/pulls/${run.prNumber}/reviews`,
+            token: await token(run, signal),
+            body: {
+              commit_id: current.headSha,
+              body,
+              event: "COMMENT",
+              comments: output.findings.map((f) => ({
+                path: f.path,
+                line: f.line,
+                side: "RIGHT",
+                body: `**${f.severity}** — ${f.body}`,
+              })),
+            },
+          };
+        } else if (run.command === "ask" && run.replyToCommentId) {
+          prepared = {
+            path: `${base(run)}/pulls/${run.prNumber}/comments/${run.replyToCommentId}/replies`,
+            token: await token(run, signal),
+            body: { body },
+          };
+        } else {
+          prepared = {
+            path: `${base(run)}/issues/${run.prNumber}/comments`,
+            token: await token(run, signal),
+            body: { body },
+          };
+        }
         signal.throwIfAborted();
       } catch (error) {
         // Only guards/read/auth preparation are covered. No publication request has begun.
@@ -261,11 +615,14 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       const raw = record(await json(prepared.path, "POST", prepared.token, signal, prepared.body));
       return String(integer(raw.id));
     },
+
     async reconcile(run, marker, signal): Promise<Reconciliation> {
       const resource =
         run.command === "review"
           ? `pulls/${run.prNumber}/reviews`
-          : `issues/${run.prNumber}/comments`;
+          : run.command === "ask" && run.replyToCommentId
+            ? `pulls/${run.prNumber}/comments`
+            : `issues/${run.prNumber}/comments`;
       for (let page = 1; page <= 10; page++) {
         const entries = await api(
           run,
@@ -291,6 +648,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     },
   };
 }
+
 function readPR(raw: unknown) {
   const p = record(raw),
     head = record(p.head),
@@ -311,6 +669,7 @@ function readPR(raw: unknown) {
     changedFiles: integer(p.changed_files, true),
   };
 }
+
 function checkRun(run: Run): void {
   if (
     run.sourceHost !== "github.com" ||
@@ -325,44 +684,42 @@ function checkRun(run: Run): void {
   )
     throw new AppError("scm_config", "invalid GitHub run target");
 }
+
 function safePath(value: string): boolean {
   return (
+    value.length > 0 &&
     value.length <= 1000 &&
     !value.startsWith("/") &&
     !value.split("/").includes("..") &&
+    !value.split("/").includes(".") &&
     ![...value].some((c) => c.charCodeAt(0) <= 31 || c === "\\")
   );
 }
-export function addedLines(patch: string): number[] {
-  const lines: number[] = [];
-  let line: number | undefined;
-  for (const text of patch.split("\n")) {
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
-    if (hunk) {
-      line = Number(hunk[1]);
-      continue;
-    }
-    if (line === undefined || text.startsWith("\\")) continue;
-    if (text.startsWith("+")) {
-      lines.push(line);
-      line++;
-    } else if (!text.startsWith("-")) line++;
-  }
-  return lines;
+
+function encodeRepoPath(value: string): string {
+  return value.split("/").map(encodeURIComponent).join("/");
 }
+
+export function addedLines(patch: string): number[] {
+  return parsePatchHunks(patch).changedLines;
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw malformed();
   return value as Record<string, unknown>;
 }
+
 function string(value: unknown, allowEmpty = false): string {
   if (typeof value !== "string" || (!allowEmpty && !value)) throw malformed();
   return value;
 }
+
 function integer(value: unknown, zero = false): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < (zero ? 0 : 1))
     throw malformed();
   return value;
 }
+
 function malformed(): AppError {
   return new AppError("scm_response_invalid", "GitHub returned an invalid response");
 }

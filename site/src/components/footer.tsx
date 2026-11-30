@@ -15,6 +15,8 @@ const GROUPS = [
     { href: "/#usage", label: "Installation" },
     { href: "/#faq", label: "Questions & answers" },
     { href: "/#alternatives", label: "Compare tools" },
+    { href: "/privacy", label: "Privacy" },
+    { href: "/terms", label: "Terms" },
   ] },
 ] as const;
 

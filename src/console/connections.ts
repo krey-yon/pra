@@ -224,7 +224,7 @@ function pinnedFetch(endpoint: Awaited<ReturnType<typeof publicModelEndpoint>>):
         },
       );
       req.once("error", reject);
-      req.setTimeout(12_000, () => req.destroy(new Error("provider timeout")));
+      req.setTimeout(60_000, () => req.destroy(new Error("provider timeout")));
       if (body !== undefined && body !== null) req.write(body);
       req.end();
     });
