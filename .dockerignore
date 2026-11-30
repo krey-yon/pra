@@ -4,3 +4,15 @@ dist
 .env
 tests
 coverage
+
+.secrets
+.env.*
+docs
+output
+.verification
+
+# Isolated first-install Docker trial
+.strivon-trial/
+
+# Installed instance credentials and bootstrap link material
+.strivon/
