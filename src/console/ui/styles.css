@@ -1,0 +1,255 @@
+@font-face {
+  font-family: "Geist";
+  src: url("/assets/geist-sans.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/assets/geist-mono.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+body {
+  background: var(--color-background-body);
+  color: var(--color-text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+.strivon-boot {
+  margin-inline: auto;
+  min-height: 70dvh;
+}
+
+.strivon-center-column {
+  margin-inline: auto;
+  width: 100%;
+}
+
+.strivon-owl-img {
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.strivon-wordmark {
+  display: inline-flex;
+  align-items: center;
+}
+
+.strivon-nav-icon {
+  object-fit: contain;
+  display: block;
+}
+
+.strivon-auth-grid {
+  min-height: 100dvh;
+}
+
+.strivon-auth-story {
+  background: var(--color-accent-muted);
+  border-inline-end: 1px solid var(--color-border);
+}
+
+.strivon-auth-main {
+  background: var(--color-background-body);
+}
+
+.strivon-msg-empty {
+  display: none;
+}
+
+.strivon-hidden-marker {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  margin: 0;
+}
+
+.strivon-hidden-input {
+  display: none;
+}
+
+.strivon-select-label {
+  color: var(--color-text-primary);
+}
+
+.strivon-native-select {
+  width: 100%;
+  min-height: 2.25rem;
+  padding: var(--spacing-1-5) var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.strivon-native-select:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+  outline-offset: 2px;
+}
+
+.strivon-subpanel {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-body);
+}
+
+.strivon-row-list {
+  border-top: 1px solid var(--color-border);
+}
+
+.strivon-row-list > * {
+  border-bottom: 1px solid var(--color-border);
+}
+
+.strivon-repo-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-1);
+  cursor: pointer;
+}
+
+.strivon-repo-row input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--color-accent);
+  flex-shrink: 0;
+}
+
+.strivon-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-element);
+  background: var(--color-accent-muted);
+  color: var(--color-text-accent);
+  flex-shrink: 0;
+}
+
+.strivon-provider-tile {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.strivon-provider-tile:hover {
+  background: var(--color-overlay-hover);
+  border-color: var(--color-accent);
+}
+
+.strivon-provider-tile:focus-visible {
+  outline: 2px solid var(--focus-outline-color);
+  outline-offset: 2px;
+}
+
+.strivon-code-viewer {
+  margin: 0;
+  padding: var(--spacing-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-body);
+  overflow-x: auto;
+  max-height: 28rem;
+  font-family: var(--font-family-code);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+.strivon-volume-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.strivon-axis-line {
+  stroke: var(--color-border-emphasized);
+  stroke-width: 1;
+}
+
+.strivon-grid-line {
+  stroke: var(--color-border);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.strivon-axis-label {
+  fill: var(--color-text-secondary);
+  font-family: var(--font-family-code);
+  font-size: 11px;
+}
+
+.strivon-bar-received {
+  fill: var(--color-border-emphasized);
+}
+
+.strivon-bar-completed {
+  fill: var(--color-accent);
+}
+
+.strivon-swatch {
+  display: inline-block;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 2px;
+}
+
+.strivon-swatch-received {
+  background: var(--color-border-emphasized);
+}
+
+.strivon-swatch-completed {
+  background: var(--color-accent);
+}
+
+.strivon-sev-track {
+  width: 100%;
+  height: 0.5rem;
+  border-radius: var(--radius-element);
+  overflow: hidden;
+  background: var(--color-background-muted);
+}
+
+.strivon-sev-segment {
+  display: block;
+  height: 100%;
+}
+
+.strivon-sev-high {
+  background: var(--color-error);
+}
+
+.strivon-sev-medium {
+  background: var(--color-warning);
+}
+
+.strivon-sev-low {
+  background: var(--color-text-secondary);
+}
+
+.strivon-sev-empty {
+  background: var(--color-border);
+}
+
+.strivon-queue-cell {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-body);
+}
