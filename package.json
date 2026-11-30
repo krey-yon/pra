@@ -1,57 +1,42 @@
 {
   "name": "pra",
   "version": "0.1.0",
+  "private": true,
   "description": "",
+  "keywords": [],
+  "homepage": "https://github.com/krey-yon/pra#readme",
+  "bugs": {
+    "url": "https://github.com/krey-yon/pra/issues"
+  },
+  "license": "ISC",
+  "author": "",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/krey-yon/pra.git"
+  },
+  "type": "module",
   "main": "index.js",
   "scripts": {
     "test": "vitest run",
     "dev": "node --watch src/app/index.ts",
     "start": "node src/app/index.ts",
-    "build": "tsc --noEmit",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint --deny-warnings",
+    "build": "tsc --noEmit && tsc -p tsconfig.console.json --noEmit && vite build --config vite.console.config.ts",
+    "build:console": "vite build --config vite.console.config.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.console.json --noEmit",
+    "lint": "oxlint --deny-warnings --ignore-pattern 'themes/**' --ignore-pattern 'src/themes/**' --ignore-pattern 'src/console/assets/console.js'",
     "fmt": "oxfmt",
     "dev:local": "node dev/boot-local.ts",
-    "print:webhook": "node dev/print-public-webhook-url.ts"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/krey-yon/pra.git"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "module",
-  "bugs": {
-    "url": "https://github.com/krey-yon/pra/issues"
-  },
-  "homepage": "https://github.com/krey-yon/pra#readme",
-  "private": true,
-  "engines": {
-    "node": ">=24.22.2"
-  },
-  "devEngines": {
-    "runtime": {
-      "name": "node",
-      "version": ">=24.22.2",
-      "onFail": "error"
-    },
-    "packageManager": {
-      "name": "npm",
-      "version": ">=11.19.1 <12",
-      "onFail": "error"
-    }
-  },
-  "devDependencies": {
-    "@types/node": "^26.6.5",
-    "@types/pg": "^8.23.1",
-    "oxfmt": "^0.74.0",
-    "oxlint": "^1.89.0",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.5",
-    "vitest": "^5.0.5"
+    "print:webhook": "node dev/print-public-webhook-url.ts",
+    "db:migrate": "node scripts/migrate.ts",
+    "init:secrets": "node scripts/init-secrets.mjs",
+    "test:integration": "vitest run src/db/durable-intake.integration.test.ts src/app/webhook.integration.test.ts src/execution/store.integration.test.ts src/execution/worker.integration.test.ts src/console/identity.integration.test.ts src/console/server.integration.test.ts src/console/worker-runtime.integration.test.ts",
+    "check:runtime": "node --input-type=module -e \"await import('./src/app/index.ts'); console.log('Runtime module imports passed');\"",
+    "try:docker": "bash scripts/try-strivon.sh",
+    "install:stack": "bash scripts/install.sh"
   },
   "dependencies": {
+    "@astryxdesign/core": "^0.7.17",
+    "@astryxdesign/theme-neutral": "^0.7.17",
     "@earendil-works/pi-agent-core": "1.4.0",
     "@earendil-works/pi-ai": "1.4.0",
     "@ff-labs/fff-node": "^0.11.0",
@@ -60,14 +45,46 @@
     "@octokit/plugin-throttling": "^11.0.5",
     "@octokit/rest": "^22.0.1",
     "@opentelemetry/api": "^1.10.0",
+    "@stylexjs/stylex": "^0.19.2",
     "evlog": "^2.33.1",
     "pg": "^8.23.1",
     "pg-boss": "^12.38.0",
-    "quickjs-emscripten": "0.32.0"
+    "quickjs-emscripten": "0.32.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@astryxdesign/cli": "^0.7.17",
+    "@fontsource/geist": "^5.3.0",
+    "@fontsource/geist-mono": "^5.3.0",
+    "@types/node": "^26.6.5",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "oxfmt": "^0.74.0",
+    "oxlint": "^1.89.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5"
   },
   "overrides": {
     "@earendil-works/pi-agent-core": "1.4.0",
     "@earendil-works/pi-ai": "1.4.0",
     "quickjs-emscripten": "0.32.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": ">=11.19.1 <12",
+      "onFail": "error"
+    },
+    "runtime": {
+      "name": "node",
+      "version": ">=24.22.2",
+      "onFail": "error"
+    }
+  },
+  "engines": {
+    "node": ">=24.22.2"
   }
 }
