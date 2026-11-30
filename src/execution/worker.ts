@@ -7,6 +7,7 @@ import { planRuns } from "./admission.ts";
 import type { RuntimeDependencies } from "./contracts.ts";
 import { executeRun } from "./orchestrator.ts";
 import { ExecutionStore } from "./store.ts";
+import { PostgresAgentMemory } from "../runtime/memory.ts";
 
 export const inboxQueue = "strivon.inbox.v1";
 export const runQueue = "strivon.run.v1";
@@ -25,6 +26,9 @@ export async function startExecutionWorker(
   deps: RuntimeDependencies,
 ): Promise<{ stop: () => Promise<void>; tick: () => Promise<void> }> {
   const store = new ExecutionStore(pool);
+  const effectiveDeps: RuntimeDependencies = deps.memory
+    ? deps
+    : { ...deps, memory: new PostgresAgentMemory(pool) };
   const stopping = new AbortController();
   await boss.start();
   for (const name of [inboxQueue, runQueue])
@@ -49,7 +53,7 @@ export async function startExecutionWorker(
       await executeRun(
         store,
         requireId(job.data.runId),
-        deps,
+        effectiveDeps,
         AbortSignal.any([job.signal, stopping.signal]),
       );
   });
@@ -57,7 +61,7 @@ export async function startExecutionWorker(
     await boss.send(
       runQueue,
       { runId },
-      { singletonKey: runId, singletonSeconds: 30, expireInSeconds: 60 },
+      { singletonKey: runId, singletonSeconds: 30, expireInSeconds: 180 },
     );
   }
   let active: Promise<void> | undefined;
