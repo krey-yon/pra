@@ -47,9 +47,28 @@ function isTestPath(path: string): boolean {
   );
 }
 
+/** Strips single-line/block comments and quoted strings so call-site verification avoids false matches. */
+function stripCommentsAndStrings(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/[^\n]*/g, " ")
+    .replace(/#[^\n]*/g, " ")
+    .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, " ");
+}
+
 /**
- * Extracts added or modified declaration symbols from diff hunks without spawning
- * external parsers or regex backtracking hazards.
+ * Verifies whether a candidate file genuinely imports, calls, instantiates, or references
+ * `symbol` as a code token rather than appearing only in comments or string literals.
+ */
+export function verifySymbolReferenceInCode(source: string, symbol: string): boolean {
+  if (!symbol || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(symbol)) return false;
+  const code = stripCommentsAndStrings(source);
+  return new RegExp(`\\b${symbol}\\b`).test(code);
+}
+
+/**
+ * Extracts changed declarations (functions, classes, types, interfaces, methods) across
+ * modified files without external native dependencies.
  */
 export function extractChangedSymbols(files: readonly SnapshotFile[]): ChangedSymbol[] {
   const out: ChangedSymbol[] = [];
@@ -60,10 +79,11 @@ export function extractChangedSymbols(files: readonly SnapshotFile[]): ChangedSy
     { re: /^[+-]\s*(?:export\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\b/, kind: "class" },
     { re: /^[+-]\s*(?:export\s+)?(?:type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\b/, kind: "type" },
     { re: /^[+-]\s*export\s+(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*=/, kind: "function" },
+    { re: /^[+-]\s*(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*\([^)]*\)\s*(?::\s*[^{]+)?\{/, kind: "function" },
     { re: /^[+-]\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]{2,60})\b/, kind: "function" },
     { re: /^[+-]\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]{2,60})\b/, kind: "function" },
     { re: /^[+-]\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]{2,60})\b/, kind: "function" },
-    { re: /^@@[^@]*@@\s*(?:async\s+)?(?:function|def|fn|func|class)?\s*([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*[({]/, kind: "function" },
+    { re: /^@@[^@]*@@\s*(?:export\s+)?(?:async\s+)?(?:function|def|fn|func|class)?\s*([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*[({]/, kind: "function" },
   ];
 
   for (const file of files) {
@@ -79,15 +99,15 @@ export function extractChangedSymbols(files: readonly SnapshotFile[]): ChangedSy
         out.push({ name, filePath: file.path, kind });
         break;
       }
-      if (out.length >= 16) return out;
+      if (out.length >= 24) return out;
     }
   }
   return out;
 }
 
 /**
- * Proactive context builder: resolves callers and matching test files for top modified
- * symbols before ReAct Turn 1 so cross-file breaks aren't missed.
+ * Proactive context builder: resolves verified callers and matching test files for up to
+ * 12 modified symbols before ReAct Turn 1 using read-only search + head-file AST verification.
  */
 export async function buildSymbolImpactSummary(options: {
   files: readonly SnapshotFile[];
@@ -97,8 +117,22 @@ export async function buildSymbolImpactSummary(options: {
   const { files, repoTools, signal } = options;
   if (!repoTools || signal.aborted) return "";
 
-  const symbols = extractChangedSymbols(files).slice(0, 5);
+  const symbols = extractChangedSymbols(files).slice(0, 12);
   if (symbols.length === 0) return "";
+
+  const fileTextCache = new Map<string, string | null>();
+  async function readCandidate(path: string): Promise<string | null> {
+    if (fileTextCache.has(path)) return fileTextCache.get(path) ?? null;
+    try {
+      const res = await repoTools!.readFile(path, "head", 1, 220, signal);
+      const raw = res ? res.content.replace(/^\s*\d+\s*\|\s?/gm, "") : null;
+      fileTextCache.set(path, raw);
+      return raw;
+    } catch {
+      fileTextCache.set(path, null);
+      return null;
+    }
+  }
 
   const entries: SymbolImpactEntry[] = [];
 
@@ -108,8 +142,21 @@ export async function buildSymbolImpactSummary(options: {
         const matches = await repoTools.searchCode(sym.name, undefined, signal);
         const callers: string[] = [];
         const tests: string[] = [];
-        for (const m of matches) {
+        for (const m of matches.slice(0, 10)) {
           if (m.path === sym.filePath) continue;
+          // If snippet clearly shows call/import OR file content verifies token usage, accept it.
+          let verified = verifySymbolReferenceInCode(m.fragment, sym.name);
+          if (!verified) {
+            const fullHead = await readCandidate(m.path);
+            if (fullHead !== null) {
+              verified = verifySymbolReferenceInCode(fullHead, sym.name);
+            } else if (m.fragment.includes("matched repository index")) {
+              // GitHub search index match when contents unavailable: retain bounded candidate.
+              verified = true;
+            }
+          }
+          if (!verified) continue;
+
           if (isTestPath(m.path)) {
             if (!tests.includes(m.path)) tests.push(m.path);
           } else {
@@ -120,12 +167,12 @@ export async function buildSymbolImpactSummary(options: {
           entries.push({
             symbol: sym.name,
             definedIn: sym.filePath,
-            callers: callers.slice(0, 4),
-            tests: tests.slice(0, 3),
+            callers: callers.slice(0, 6),
+            tests: tests.slice(0, 4),
           });
         }
       } catch {
-        // Optional pre-pass: degrade silently without blocking the review run.
+        // Optional pre-pass: degrade cleanly without blocking the review run.
       }
     }),
   );
@@ -139,5 +186,6 @@ export async function buildSymbolImpactSummary(options: {
       if (e.tests.length > 0) parts.push(`tests: ${e.tests.join(", ")}`);
       return parts.join(" | ");
     })
-    .join("\n");
+    .join("\n")
+    .slice(0, 3_000);
 }

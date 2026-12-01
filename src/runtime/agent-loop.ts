@@ -221,7 +221,12 @@ export async function runBoundedAgentLoop(options: {
   modelId: string;
   repoTools?: RepoToolGateway;
   signal: AbortSignal;
-}): Promise<{ text: string; resolvedModel: string; usage: ModelUsage | null }> {
+}): Promise<{
+  text: string;
+  resolvedModel: string;
+  usage: ModelUsage | null;
+  toolEvidence: string[];
+}> {
   const {
     model,
     complete,
@@ -239,6 +244,7 @@ export async function runBoundedAgentLoop(options: {
   let messages: Message[] = [{ role: "user", content: userPrompt, timestamp: Date.now() }];
   let usage: ModelUsage | null = null;
   let lastResolvedModel = modelId;
+  const toolEvidence: string[] = [];
   const toolsEnabled = repoTools !== undefined;
   const effectiveMaxTurns = toolsEnabled ? Math.max(1, maxTurns) : 1;
 
@@ -291,6 +297,13 @@ export async function runBoundedAgentLoop(options: {
       messages.push(result);
       for (const call of toolCalls.slice(0, 6)) {
         const resMsg = await executeRepoTool(call, repoTools, signal);
+        if (!resMsg.isError && toolEvidence.length < 16) {
+          const text = resMsg.content
+            .filter((c) => c.type === "text")
+            .map((c) => c.text)
+            .join("\n");
+          if (text) toolEvidence.push(text.slice(0, 2_400));
+        }
         messages.push(resMsg);
       }
       continue;
@@ -307,7 +320,7 @@ export async function runBoundedAgentLoop(options: {
       .filter((c) => c.type === "text")
       .map((c) => c.text)
       .join("\n");
-    return { text, resolvedModel: lastResolvedModel, usage };
+    return { text, resolvedModel: lastResolvedModel, usage, toolEvidence };
   }
 
   throw new AppError("invalid_model_output", "model did not produce a complete response");
