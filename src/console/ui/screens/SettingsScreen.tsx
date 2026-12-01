@@ -10,6 +10,7 @@ import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
+import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
@@ -374,30 +375,39 @@ export function SettingsScreen({
             isOpen={dialogOpen}
             onOpenChange={setDialogOpen}
             width={620}
+            maxHeight="85dvh"
             purpose="form"
             padding={5}
           >
-            <VStack gap={3}>
-              <DialogHeader title="Configure model connection" onOpenChange={setDialogOpen} />
-              {dialogOpen ? (
-                <ProviderConnectionForm
-                  setup={setup}
-                  connectionId={editingConnectionId}
-                  initialProvider={newProviderId}
-                  isSettings
-                  onSaved={async () => {
-                    await reloadSetup();
-                    setDialogOpen(false);
-                    setEditingConnectionId(null);
-                    setNewProviderId(null);
-                    setConnectionMsg({
-                      kind: "success",
-                      text: "Model connection tested, saved, and activated.",
-                    });
-                  }}
-                />
-              ) : null}
-            </VStack>
+            <Layout
+              height="fill"
+              padding={0}
+              header={<DialogHeader title="Configure model connection" onOpenChange={setDialogOpen} />}
+              content={
+                <LayoutContent padding={0}>
+                  <VStack paddingBlock={3}>
+                    {dialogOpen ? (
+                      <ProviderConnectionForm
+                        setup={setup}
+                        connectionId={editingConnectionId}
+                        initialProvider={newProviderId}
+                        isSettings
+                        onSaved={async () => {
+                          await reloadSetup();
+                          setDialogOpen(false);
+                          setEditingConnectionId(null);
+                          setNewProviderId(null);
+                          setConnectionMsg({
+                            kind: "success",
+                            text: "Model connection tested, saved, and activated.",
+                          });
+                        }}
+                      />
+                    ) : null}
+                  </VStack>
+                </LayoutContent>
+              }
+            />
           </Dialog>
 
           <AlertDialog

@@ -217,24 +217,35 @@ export function OnboardingScreen({
             isOpen={domainDialogOpen}
             onOpenChange={setDomainDialogOpen}
             width={620}
+            maxHeight="85dvh"
             purpose="form"
             padding={5}
           >
-            <VStack gap={3}>
-              <DialogHeader
-                title="Public domain & HTTPS (optional)"
-                subtitle="Configure a custom domain for GitHub webhooks and automatic TLS."
-                onOpenChange={setDomainDialogOpen}
-              />
-              {domainDialogOpen ? (
-                <NetworkSettingsForm
-                  network={setup.network}
-                  onSaved={(nextNet: NetworkSettings) =>
-                    onSetupUpdated({ ...setup, network: nextNet })
-                  }
+            <Layout
+              height="fill"
+              padding={0}
+              header={
+                <DialogHeader
+                  title="Public domain & HTTPS (optional)"
+                  subtitle="Configure a custom domain for GitHub webhooks and automatic TLS."
+                  onOpenChange={setDomainDialogOpen}
                 />
-              ) : null}
-            </VStack>
+              }
+              content={
+                <LayoutContent padding={0}>
+                  <VStack paddingBlock={3}>
+                    {domainDialogOpen ? (
+                      <NetworkSettingsForm
+                        network={setup.network}
+                        onSaved={(nextNet: NetworkSettings) =>
+                          onSetupUpdated({ ...setup, network: nextNet })
+                        }
+                      />
+                    ) : null}
+                  </VStack>
+                </LayoutContent>
+              }
+            />
           </Dialog>
         </LayoutContent>
       }
