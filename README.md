@@ -118,6 +118,10 @@ Open the single-use `#setup=...` URL printed by the installer to complete onboar
 3. Save one of 17 AI provider keys (or a custom HTTPS endpoint) and enable target repositories.
 4. Configure your domain for automatic Caddy HTTPS (see [docs/install.md](docs/install.md) and [docs/readiness.md](docs/readiness.md)).
 
+### Coolify, Railway, Render, Fly.io, or Shared Reverse Proxy
+
+If another proxy already owns ports `80`/`443` or you prefer environment-variable configuration over host secret files, deploy with [`docker-compose.paas.yml`](docker-compose.paas.yml) (`ROLE=all`, `AUTO_MIGRATE=true`, no bundled Caddy). See [docs/paas.md](docs/paas.md) for Coolify and PaaS setup instructions.
+
 ---
 
 ## Evaluation & Development

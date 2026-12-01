@@ -4,7 +4,7 @@ import { type Pool } from "pg";
 import { AppError } from "../errors/app-error.ts";
 import { loadConfig, type Config } from "../config/config.ts";
 import { connectDatabase, openDatabasePool } from "../db/database.ts";
-import { assertSchemaReady } from "../db/migrations.ts";
+import { assertSchemaReady, runMigrations } from "../db/migrations.ts";
 import { acceptWebhookDelivery } from "../db/webhook-inbox.ts";
 import { recordWebhookDelivery } from "../github/webhook/webhook-delivery.ts";
 import { dispatchWebhook } from "../github/webhook/dispatch-webhook.ts";
@@ -269,18 +269,92 @@ function isProcessEntryPoint(): boolean {
   return import.meta.url === pathToFileURL(entryScript).href;
 }
 
+export type WebProcessHandle = {
+  stop: () => Promise<void>;
+};
+
+export function resolvePublicBaseUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = (env.PUBLIC_BASE_URL || env.STRIVON_PUBLIC_URL || "").trim();
+  if (raw.length === 0) {
+    return undefined;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new AppError("invalid_config", "invalid PUBLIC_BASE_URL");
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+    throw new AppError("invalid_config", "invalid PUBLIC_BASE_URL");
+  }
+  return parsed.origin;
+}
+
+async function runStartupMigrations(databaseUrl: string): Promise<void> {
+  const pool = openDatabasePool(databaseUrl);
+  try {
+    await connectDatabase(pool);
+    await runMigrations(pool);
+    logInfo("database_migrations_applied");
+  } finally {
+    await pool.end();
+  }
+}
+
 async function startSelectedRole(config: Config): Promise<void> {
+  if (config.autoMigrate) {
+    await runStartupMigrations(config.databaseUrl);
+  }
   if (config.role === "web") {
     await startWebProcess(config);
     return;
   }
-  await startWorkerProcess(config);
+  if (config.role === "worker") {
+    await startWorkerProcess(config);
+    return;
+  }
+  await startAllProcess(config);
+}
+
+async function startAllProcess(config: Config): Promise<void> {
+  const controller = new AbortController();
+  const web = await startWebProcess(config, undefined, { manageSignals: false });
+  let worker: Awaited<ReturnType<typeof startWorkerProcess>> | undefined;
+  let stopping: Promise<void> | undefined;
+  const stopAll = () => {
+    if (stopping) return stopping;
+    controller.abort();
+    stopping = Promise.allSettled([web.stop(), worker ? worker.stop() : Promise.resolve()]).then(
+      (results) => {
+        const rejected = results.some((result) => result.status === "rejected");
+        process.exit(rejected ? 1 : 0);
+      },
+    );
+    return stopping;
+  };
+  const onSignal = () => {
+    void stopAll();
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  try {
+    worker = await startWorkerProcess(config, process.env, {
+      manageSignals: false,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    await web.stop().catch(() => {});
+    throw error;
+  }
 }
 
 export async function startWebProcess(
   config: Config,
   pool: Pool = openDatabasePool(config.databaseUrl),
-): Promise<void> {
+  options: { manageSignals?: boolean } = {},
+): Promise<WebProcessHandle> {
   let console: ConsoleServer;
   try {
     await connectDatabase(pool);
@@ -290,7 +364,7 @@ export async function startWebProcess(
       encryptionKey: resolveHostSecret(process.env, "ENCRYPTION_KEY", true)!,
       bootstrapToken: resolveHostSecret(process.env, "BOOTSTRAP_TOKEN", true)!,
       webhookSecret: config.webhookSecret ?? "",
-      publicBaseUrl: process.env.PUBLIC_BASE_URL || undefined,
+      publicBaseUrl: resolvePublicBaseUrl(process.env),
       managedHttps: process.env.STRIVON_MANAGED_HTTPS === "true",
     });
   } catch (error) {
@@ -309,26 +383,36 @@ export async function startWebProcess(
       console,
     },
   );
-  exitWebOn("SIGINT", pool, server);
-  exitWebOn("SIGTERM", pool, server);
+  const stop = () => stopHttpServer(pool, server);
+  if (options.manageSignals !== false) {
+    exitWebOn("SIGINT", stop);
+    exitWebOn("SIGTERM", stop);
+  }
+  return { stop };
 }
 
-function exitWebOn(signal: NodeJS.Signals, pool: Pool, server: Server): void {
-  process.once(signal, () => {
+function stopHttpServer(pool: Pool, server: Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const forceTimer = setTimeout(() => {
+      server.closeAllConnections();
+      reject(new Error("web shutdown timed out"));
+    }, 15_000);
+    forceTimer.unref();
     server.close(() => {
-      void closePoolThenExit(pool);
+      clearTimeout(forceTimer);
+      void pool.end().then(resolve, reject);
     });
     server.closeIdleConnections();
-    setTimeout(() => {
-      server.closeAllConnections();
-      process.exit(1);
-    }, 15_000).unref();
   });
 }
 
-async function closePoolThenExit(pool: Pool): Promise<void> {
-  await pool.end();
-  process.exit(0);
+function exitWebOn(signal: NodeJS.Signals, stop: () => Promise<void>): void {
+  process.once(signal, () => {
+    void stop().then(
+      () => process.exit(0),
+      () => process.exit(1),
+    );
+  });
 }
 
 if (isProcessEntryPoint()) {

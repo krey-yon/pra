@@ -1,0 +1,53 @@
+# Environment-variable Compose stack for Coolify, Dokploy, Portainer, or existing reverse proxies.
+# No bundled Caddy proxy and no host port bindings — terminate HTTPS at Traefik/Caddy/Nginx and route to strivon:7224.
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pra}
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES:-${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}}
+      POSTGRES_DB: ${POSTGRES_DB:-pra}
+    volumes:
+      - pra-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pra} -d ${POSTGRES_DB:-pra}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  strivon:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "7224"
+    environment:
+      ROLE: ${ROLE:-all}
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      CONFIG_MODE: ${CONFIG_MODE:-database}
+      PORT: "7224"
+      PUBLIC_BASE_URL: ${SERVICE_URL_STRIVON:-${PUBLIC_BASE_URL:-}}
+      STRIVON_MANAGED_HTTPS: "false"
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-pra}:${SERVICE_PASSWORD_POSTGRES:-${POSTGRES_PASSWORD}}@postgres:5432/${POSTGRES_DB:-pra}}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?Set a random webhook secret}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set a 64-char hex key (openssl rand -hex 32)}
+      BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN:?Set a 64-char hex token (openssl rand -hex 32)}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:7224/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pra-postgres:

@@ -4,7 +4,7 @@ import { type Pool } from "pg";
 import { expect, test, vi } from "vitest";
 import { AppError } from "../errors/app-error.ts";
 import { loadConfig } from "../config/config.ts";
-import { handleHttpRequest, startWebProcess } from "./index.ts";
+import { handleHttpRequest, resolvePublicBaseUrl, startWebProcess } from "./index.ts";
 
 test("GET /health returns ok", async () => {
   const response = captureResponse();
@@ -287,4 +287,18 @@ test("incompatible schema fails startup and closes the pool before binding HTTP"
   });
   await expect(startWebProcess(config, pool)).rejects.toMatchObject({ code: "schema_not_ready" });
   expect(end).toHaveBeenCalledOnce();
+});
+
+test("resolvePublicBaseUrl normalizes PUBLIC_BASE_URL and STRIVON_PUBLIC_URL", () => {
+  expect(resolvePublicBaseUrl({})).toBeUndefined();
+  expect(resolvePublicBaseUrl({ PUBLIC_BASE_URL: "   " })).toBeUndefined();
+  expect(resolvePublicBaseUrl({ PUBLIC_BASE_URL: "https://strivon.example.com/" })).toBe(
+    "https://strivon.example.com",
+  );
+  expect(resolvePublicBaseUrl({ STRIVON_PUBLIC_URL: "https://coolify.example.com/path" })).toBe(
+    "https://coolify.example.com",
+  );
+  expect(() => resolvePublicBaseUrl({ PUBLIC_BASE_URL: "not-a-url" })).toThrow(
+    "invalid PUBLIC_BASE_URL",
+  );
 });

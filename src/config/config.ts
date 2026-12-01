@@ -13,7 +13,8 @@ type FeatureVerification = "off" | "manual" | "auto";
 
 export type Config = {
   port: number;
-  role: "web" | "worker";
+  role: "web" | "worker" | "all";
+  autoMigrate: boolean;
   databaseUrl: string;
   webhookSecret: string | undefined;
   featureReview: FeatureReview;
@@ -33,8 +34,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     port: readListenPort(env.PORT),
     role,
+    autoMigrate: readAutoMigrate(env.AUTO_MIGRATE),
     databaseUrl: readDatabaseUrl(resolveHostSecret(env, "DATABASE_URL", true)),
-    webhookSecret: resolveHostSecret(env, "WEBHOOK_SECRET", role === "web"),
+    webhookSecret: resolveHostSecret(env, "WEBHOOK_SECRET", role !== "worker"),
     featureReview,
     featureReviewCadence,
     featureDescribe: readFeatureDescribe(env.FEATURE_DESCRIBE),
@@ -172,14 +174,24 @@ function parseListenPort(portText: string): number {
   throw new AppError("invalid_config", "invalid PORT");
 }
 
-function readRole(role: string | undefined): "web" | "worker" {
+function readRole(role: string | undefined): "web" | "worker" | "all" {
   if (role === undefined || role === "web") {
     return "web";
   }
-  if (role === "worker") {
-    return "worker";
+  if (role === "worker" || role === "all") {
+    return role;
   }
   throw new AppError("invalid_config", "invalid ROLE");
+}
+
+function readAutoMigrate(value: string | undefined): boolean {
+  if (value === undefined || value === "false") {
+    return false;
+  }
+  if (value === "true") {
+    return true;
+  }
+  throw new AppError("invalid_config", "invalid AUTO_MIGRATE");
 }
 
 function readDatabaseUrl(databaseUrl: string | undefined): string {

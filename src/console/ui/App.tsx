@@ -165,7 +165,14 @@ export function App() {
           </VStack>
         </VStack>
       ) : !session?.authenticated ? (
-        <AuthScreen session={session!} onAuthenticated={handleAuthenticated} />
+        <AuthScreen
+          session={session!}
+          onAuthenticated={handleAuthenticated}
+          onBootstrapClaimed={async () => {
+            const nextSession = await apiFetch<SessionState>("/api/session");
+            setSession(nextSession);
+          }}
+        />
       ) : !setup ? (
         <VStack hAlign="start" vAlign="center" padding={8} maxWidth={720} className="strivon-boot">
           <VStack gap={4}>

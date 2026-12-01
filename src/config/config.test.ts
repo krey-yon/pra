@@ -90,11 +90,22 @@ test("both PostgreSQL URL protocols are accepted", () => {
   }
 });
 
-test("web requires webhook secret; worker does not", () => {
+test("web requires webhook secret; worker does not; all requires webhook secret", () => {
   expect(() => loadConfig(environment({ WEBHOOK_SECRET: undefined }))).toThrow("WEBHOOK_SECRET");
   expect(
     loadConfig(environment({ ROLE: "worker", WEBHOOK_SECRET: undefined })).webhookSecret,
   ).toBeUndefined();
+  expect(() => loadConfig(environment({ ROLE: "all", WEBHOOK_SECRET: undefined }))).toThrow(
+    "WEBHOOK_SECRET",
+  );
+  expect(loadConfig(environment({ ROLE: "all" })).role).toBe("all");
+});
+
+test("AUTO_MIGRATE accepts true/false and rejects invalid values", () => {
+  expect(loadConfig(environment()).autoMigrate).toBe(false);
+  expect(loadConfig(environment({ AUTO_MIGRATE: "false" })).autoMigrate).toBe(false);
+  expect(loadConfig(environment({ AUTO_MIGRATE: "true" })).autoMigrate).toBe(true);
+  expect(() => loadConfig(environment({ AUTO_MIGRATE: "yes" }))).toThrow("invalid AUTO_MIGRATE");
 });
 
 test("configuration errors never expose a malformed URL or secret value", () => {

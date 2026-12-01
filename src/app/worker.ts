@@ -11,10 +11,15 @@ import { createDatabaseRuntime } from "../console/worker-runtime.ts";
 import { ConsoleStore } from "../console/store.ts";
 import { AppError } from "../errors/app-error.ts";
 
+export type WorkerProcessHandle = {
+  stop: () => Promise<void>;
+};
+
 export async function startWorkerProcess(
   config: Config = loadConfig(),
   env: NodeJS.ProcessEnv = process.env,
-): Promise<void> {
+  options: { manageSignals?: boolean; signal?: AbortSignal } = {},
+): Promise<WorkerProcessHandle> {
   const mode = env.CONFIG_MODE ?? "host";
   if (mode !== "host" && mode !== "database")
     throw new AppError("invalid_config", "invalid worker configuration mode");
@@ -24,6 +29,10 @@ export async function startWorkerProcess(
   const boss = openWorkQueue(config.databaseUrl);
   boss.on("error", () => logError("work_queue_error"));
   const controller = new AbortController();
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
   let worker: Awaited<ReturnType<typeof startExecutionWorker>> | undefined;
   let stopping: Promise<void> | undefined;
   let initial: Promise<void> | undefined;
@@ -53,8 +62,11 @@ export async function startWorkerProcess(
       process.exitCode = 1;
     });
   };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  const manageSignals = options.manageSignals !== false;
+  if (manageSignals) {
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+  }
   initial = (async () => {
     await connectDatabase(pool);
     await assertSchemaReady(pool);
@@ -86,9 +98,12 @@ export async function startWorkerProcess(
   })();
   try {
     await initial;
+    return { stop: shutdown };
   } catch (error) {
-    process.removeListener("SIGINT", onSignal);
-    process.removeListener("SIGTERM", onSignal);
+    if (manageSignals) {
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+    }
     try {
       await boss.stop();
     } catch {

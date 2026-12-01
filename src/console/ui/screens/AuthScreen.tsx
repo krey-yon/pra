@@ -16,16 +16,43 @@ import type { SessionState } from "../types.ts";
 export function AuthScreen({
   session,
   onAuthenticated,
+  onBootstrapClaimed,
 }: {
   readonly session: SessionState;
   readonly onAuthenticated: (nextSession: SessionState) => Promise<void> | void;
+  readonly onBootstrapClaimed: () => Promise<void> | void;
 }) {
   const isFirstRun = !session.hasOwner;
   const claimed = session.bootstrapClaimed;
+  const [bootstrapToken, setBootstrapToken] = useState("");
+  const [claiming, setClaiming] = useState(false);
+  const [claimError, setClaimError] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  async function handleClaimBootstrap(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const domToken =
+      (document.getElementById("bootstrap-token") as HTMLInputElement | null)?.value ??
+      bootstrapToken;
+    setClaiming(true);
+    setClaimError("");
+    try {
+      await apiFetch("/api/bootstrap/claim", {
+        method: "POST",
+        body: { token: domToken.trim() },
+      });
+      await onBootstrapClaimed();
+    } catch (err) {
+      setClaimError(
+        err instanceof Error ? err.message : "Could not verify bootstrap token. Please try again.",
+      );
+    } finally {
+      setClaiming(false);
+    }
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -96,11 +123,40 @@ export function AuthScreen({
             </VStack>
 
             {isFirstRun && !claimed ? (
-              <Banner
-                status="warning"
-                title="Setup link required"
-                description="Open the private #setup=... URL printed by your install command to unlock account creation."
-              />
+              <VStack gap={3}>
+                <Banner
+                  status="warning"
+                  title="Setup token required"
+                  description="Open the private #setup=... URL from your installer, or paste BOOTSTRAP_TOKEN from your deployment environment to unlock account creation."
+                />
+                <form
+                  id="claim-bootstrap-form"
+                  method="post"
+                  onSubmit={(e) => void handleClaimBootstrap(e)}
+                >
+                  <VStack gap={3}>
+                    <TextInput
+                      id="bootstrap-token"
+                      htmlName="bootstrapToken"
+                      type="password"
+                      label="Bootstrap token"
+                      value={bootstrapToken}
+                      onChange={setBootstrapToken}
+                      placeholder="Paste 64-character BOOTSTRAP_TOKEN"
+                      isRequired
+                    />
+                    <FormMessage id="claim-error" message={claimError} kind="error" />
+                    <Button
+                      id="bootstrap-claim-submit"
+                      type="submit"
+                      variant="secondary"
+                      width="100%"
+                      isLoading={claiming}
+                      label={claiming ? "Verifying token…" : "Unlock setup"}
+                    />
+                  </VStack>
+                </form>
+              </VStack>
             ) : null}
 
             <form
