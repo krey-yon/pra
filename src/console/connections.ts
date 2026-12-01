@@ -599,9 +599,13 @@ export function createManagedGeneration(input: ModelConfig) {
       api: protocols[selected.api as keyof typeof protocols](),
     }),
   );
+  const usePinnedFetch = selected.api !== "google-generative-ai";
   return createGeneration(input, async (m, context, options) => {
     const endpoint = await publicModelEndpoint(selected.baseUrl);
-    return models.completeSimple(m, context, { ...options, fetch: pinnedFetch(endpoint) });
+    return models.completeSimple(m, context, {
+      ...options,
+      ...(usePinnedFetch ? { fetch: pinnedFetch(endpoint) } : {}),
+    });
   });
 }
 

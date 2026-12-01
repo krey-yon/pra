@@ -11,6 +11,7 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { AppError } from "../errors/app-error.ts";
+import { logError } from "../log/log.ts";
 import type { ModelUsage, RepoToolGateway } from "../execution/contracts.ts";
 
 export type CompleteFn = (
@@ -209,6 +210,32 @@ function toolResult(call: ToolCall, text: string, isError: boolean): ToolResultM
   };
 }
 
+function classifyModelError(raw: unknown): string {
+  const msg = raw instanceof Error ? raw.message : typeof raw === "string" ? raw : "";
+  const statusMatch = msg.match(/\b(400|401|403|404|408|409|413|422|429|500|502|503|504)\b/);
+  const status = statusMatch ? `status=${statusMatch[1]}` : "";
+  const tags: string[] = [];
+  if (status) tags.push(status);
+  if (/Custom fetch is not supported/i.test(msg)) tags.push("custom_fetch");
+  if (/timeout|timed out|ETIMEDOUT/i.test(msg)) tags.push("timeout");
+  if (/abort/i.test(msg)) tags.push("aborted");
+  if (/INVALID_ARGUMENT|invalid.*schema|function.*declaration|parametersJsonSchema/i.test(msg)) {
+    tags.push("invalid_argument");
+  }
+  if (/rate[_ ]?limit|quota|RESOURCE_EXHAUSTED|too many requests/i.test(msg)) {
+    tags.push("rate_limit");
+  }
+  if (/MALFORMED_FUNCTION_CALL|UNEXPECTED_TOOL_CALL/i.test(msg)) tags.push("tool_call_error");
+  if (/SAFETY|PROHIBITED|BLOCKLIST/i.test(msg)) tags.push("safety");
+  if (/ECONNREFUSED|ENOTFOUND|ECONNRESET|socket hang up/i.test(msg)) tags.push("network");
+  return tags.length > 0 ? tags.join(",") : "unknown";
+}
+
+function summarizeStopError(result: AssistantMessage): string {
+  const base = classifyModelError(result.errorMessage ?? "");
+  return base === "unknown" ? `stopReason=${result.stopReason}` : base;
+}
+
 export async function runBoundedAgentLoop(options: {
   model: Model<Api>;
   complete: CompleteFn;
@@ -277,12 +304,18 @@ export async function runBoundedAgentLoop(options: {
           ...(toolsEnabled && isFinalTurn && turn > 0 ? { toolChoice: "none" } : {}),
         },
       );
-    } catch {
+    } catch (err) {
+      logError(
+        `model_call_error:${provider}:${modelId}:turn=${turn}:tools=${toolsEnabled}:${classifyModelError(err)}`,
+      );
       throw new AppError("model_request_failed", "model request failed");
     }
 
     if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
     if (result.stopReason === "error") {
+      logError(
+        `model_stop_error:${provider}:${modelId}:turn=${turn}:tools=${toolsEnabled}:${summarizeStopError(result)}`,
+      );
       throw new AppError("model_request_failed", "model request failed");
     }
 
