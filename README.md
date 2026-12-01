@@ -1,15 +1,83 @@
-# Strivon
+<div align="center">
+  <img src="site/public/logo-owl.webp" alt="Strivon logo" width="68" height="68" />
+  <h1>Strivon</h1>
+  <p><strong>Self-hosted GitHub pull request review agent with durable PostgreSQL execution, ReAct code inspection, and cross-run repository memory.</strong></p>
 
-Self-hosted GitHub pull request review agent with a web admin console, multi-provider AI model routing, PostgreSQL job queue, and bundled Caddy HTTPS.
+  <p>
+    <a href="https://github.com/krey-yon/pra/actions/workflows/ci.yml">
+      <img src="https://github.com/krey-yon/pra/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" />
+    </a>
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-ISC-bc4724" alt="ISC License" />
+    </a>
+    <img src="https://img.shields.io/badge/node-%3E%3D24.22-26231e" alt="Node.js >= 24.22" />
+    <img src="https://img.shields.io/badge/postgres-16-554e43" alt="PostgreSQL 16" />
+    <a href="https://strivon.dev">
+      <img src="https://img.shields.io/badge/docs-strivon.dev-d5683e" alt="strivon.dev" />
+    </a>
+  </p>
+</div>
 
-## Highlights
+---
 
-- **Agentic ReAct PR review**: Inspects diffs with explicit line-numbered hunks, filters lockfiles/generated noise deterministically, groups large PRs into cohesive bundles, and explores full files, callers, and directory trees via read-only GitHub API tools before commenting.
-- **Verification & line-anchoring gate**: Filters duplicates against prior PR comments and memory, validates findings against diff hunks, and runs an adversarial reflection pass to cut false positives.
-- **Cross-run PR & repo memory**: Persists open/resolved/dismissed findings across commits (`migrations/0005_agent_memory.sql`), reads base-branch `.strivon.yml` / `.strivon/rules.md` / `AGENTS.md` / `CLAUDE.md` conventions, learns from `/remember`, `/forget`, and review-thread dismissals, and answers in-thread follow-ups.
-- **Self-hosted GitHub App worker**: Verifies webhook signatures, queues runs durably in PostgreSQL via `pg-boss`, and supports `/review`, `/improve`, `/describe`, `/ask`, `/remember`, and `/forget`.
-- **UI-guided onboarding & multi-provider routing**: One-command installer generates a single-use `#setup=...` claim link for admin auth, encrypted GitHub App + AI provider credentials (17 providers + custom endpoints), repository selection, and bundled Caddy HTTPS (`config/Caddyfile`).
-- **Docs & marketing site**: Next.js documentation and landing site under `site/`, including an end-to-end GitHub App setup guide at `/docs`.
+Strivon runs on infrastructure you control, keeps your GitHub App private key and AI provider credentials encrypted in your own PostgreSQL instance, and charges **$0 per developer seat**.
+
+## Key Capabilities
+
+- **Durable & Fenced Execution Lifecycle**: Signed GitHub webhooks persist atomically in PostgreSQL (`outbox_message` + `pg-boss`). Runs are fenced by monotonic tokens and TTL leases, eagerly supersede outdated commits on new pushes, support in-flight `/cancel`, and reconcile ambiguous remote writes via hidden markers.
+- **Adaptive ReAct Code Review**: Deterministically strips lockfiles and generated assets, groups large diffs into cohesive batches, classifies PR risk (`security_auth`, `concurrency_state`, `api_contract`, `resource_lifecycle`, `test_gaps`), and runs a bounded ReAct loop with read-only GitHub API tools (`read_file`, `search_code`, `list_directory`).
+- **Proactive Symbol Impact Pre-Pass**: Extracts modified functions, classes, and types before Turn 1, verifies real cross-file callers and associated tests, and injects `<change_impact_summary>` directly into context.
+- **Evidence-Gated Verification**: Filters duplicates against prior PR comments and memory, validates line anchors against diff hunks, checks citation & suggestion fence integrity deterministically, and runs an adversarial reflection pass requiring concrete trigger conditions.
+- **Cross-Run Repository Memory**: Loads base-branch `.strivon.yml`, `.strivon/rules.md`, `AGENTS.md`, and `CLAUDE.md`, persists finding lifecycle & team conventions in PostgreSQL (`migrations/0005_agent_memory.sql`), learns from `/remember`, `/forget`, and dismissed threads, and replies conversationally inside inline review threads.
+- **GitHub Check Runs & Incremental Diffs**: Emits `Strivon Review` Check Runs (`in_progress` -> `completed`) with configurable blocking (`fail_on` in `.strivon.yml`), and uses `/compare/{prev}...{head}` on follow-up pushes to review only new commits (override with `/review full`).
+- **17+ BYOK AI Providers & Web Admin Console**: Built-in routing for 17 providers (OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, Groq, xAI, Cerebras, Together AI, Fireworks AI, NVIDIA, Hugging Face, Moonshot AI, MiniMax, Z.AI, Baseten, OpenCode) plus custom OpenAI/Anthropic/Google-compatible HTTPS endpoints, bundled Caddy auto-HTTPS, and a single-use `#setup=...` onboarding flow.
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+  GH["GitHub Webhooks"] --> Intake["HMAC Verify & Outbox (Postgres)"]
+  Intake --> Boss["pg-boss + Fenced ExecutionStore"]
+  Boss --> Context["Incremental Diff + Risk Profile + Symbol Impact"]
+  Context --> Loop["Bounded ReAct Loop (read_file / search_code / list_directory)"]
+  Loop --> Gate["Line Anchor + Citation Verifier + Adversarial Reflection"]
+  Gate --> Pub["Idempotent PR Review + Check Run + Memory Record"]
+```
+
+Deep dives: [`docs/architecture/strivon-agentic-architecture.excalidraw`](docs/architecture/strivon-agentic-architecture.excalidraw) · [`docs/architecture/production/`](docs/architecture/production/) · [ADRs `0001`–`0004`](docs/architecture/production/adrs/)
+
+---
+
+## Pull Request Commands
+
+| Command | Behavior |
+| :--- | :--- |
+| `/review` | Run an agentic ReAct review (incremental on subsequent pushes) |
+| `/review full` | Force a complete PR diff review instead of commit delta |
+| `/improve` | Focus specifically on reliability improvements and targeted fixes |
+| `/describe` | Generate or refresh the PR summary and change walkthrough |
+| `/ask <question>` | Ask a question in the PR conversation or inline inside any review thread |
+| `/remember <rule>` | Save a team convention into PostgreSQL repository memory |
+| `/forget <rule>` | Remove a saved convention or suppression rule from memory |
+| `/cancel` | Cancel active queued or running Strivon jobs on the PR |
+
+## Optional `.strivon.yml` Policy
+
+Place `.strivon.yml` (or `.strivon.yaml`) on your default branch to customize repository behavior:
+
+```yaml
+min_severity: medium        # low | medium | high
+fail_on: high               # none | low | medium | high (controls GitHub Check conclusion)
+max_findings: 12            # 1..30
+verify_findings: true
+enable_suggestions: true
+ignore:
+  - "**/generated/**"
+extra_instructions: |
+  Always enforce org_id tenant isolation on database queries.
+```
+
+---
 
 ## Quick Start
 
@@ -34,19 +102,25 @@ See [docs/try-strivon.md](docs/try-strivon.md) for details.
 
 ### Self-Hosted Production Install
 
-Requires Docker and Docker Compose on your host:
+Requires Docker and Docker Compose v2.24.4+ on your host:
 
 ```bash
 bash scripts/install.sh
 ```
 
-Then open the printed `#setup=...` URL in your browser to complete onboarding:
-1. Create your admin account.
-2. Connect a GitHub App with `Contents: Read-only`, `Pull requests: Read & write`, `Issues: Read & write`, and webhook events `pull_request` and `issue_comment`.
-3. Add an AI provider API key and enable target repositories.
-4. Configure your domain for automatic HTTPS (see [docs/install.md](docs/install.md) and [docs/readiness.md](docs/readiness.md)).
+Open the single-use `#setup=...` URL printed by the installer to complete onboarding:
 
-## Development
+1. Create your owner account in the Strivon Console.
+2. Create & connect a GitHub App:
+   - **Webhook URL**: `https://your-domain/webhooks`
+   - **Repository permissions**: `Contents` (`Read-only`), `Pull requests` (`Read & write`), `Issues` (`Read & write`), `Checks` (`Read & write`, optional for Check Runs)
+   - **Subscribe to events**: `Pull request`, `Issue comment`, `Pull request review comment`
+3. Save one of 17 AI provider keys (or a custom HTTPS endpoint) and enable target repositories.
+4. Configure your domain for automatic Caddy HTTPS (see [docs/install.md](docs/install.md) and [docs/readiness.md](docs/readiness.md)).
+
+---
+
+## Evaluation & Development
 
 Install dependencies (Node.js `>= 24.22.2`, npm `>= 11.19.1 < 12`):
 
@@ -57,15 +131,23 @@ npm install
 Common commands from [package.json](package.json):
 
 ```bash
-npm run typecheck      # Typecheck backend and console UI
-npm run lint           # Run oxlint with --deny-warnings
-npm run build:console  # Bundle React/Astryx console UI into src/console/assets/
-npm run build          # Typecheck + build console assets
-npm test               # Run Vitest unit & integration suite (set TEST_DATABASE_URL for DB tests)
-npm run check:runtime  # Verify ESM runtime module entrypoint
+npm run typecheck         # Typecheck server and console UI
+npm run check:runtime     # Verify ESM runtime module entrypoint
+npm run lint              # Run oxlint with --deny-warnings
+npm run build:console     # Bundle React/Astryx console UI into src/console/assets/
+npm run build             # Typecheck + build console assets
+npm run eval              # Run curated 20-scenario PR review benchmark (offline baseline)
+npm test                  # Run Vitest suite (set TEST_DATABASE_URL for Postgres integration tests)
+npm run test:integration  # Run Postgres/pg-boss/console integration suite
 ```
 
-For the Next.js docs/marketing site in `site/`:
+Run live model evaluation against curated fixtures:
+
+```bash
+MODEL_API_KEY=... npm run eval -- --provider openai --model gpt-5-mini
+```
+
+For the Next.js docs & marketing site in `site/`:
 
 ```bash
 npm --prefix site install
@@ -73,20 +155,24 @@ npm --prefix site run lint
 npm --prefix site run build
 ```
 
+---
+
 ## Repository Layout
 
-- `src/app/` — HTTP server, GitHub webhook intake, and process entrypoint
-- `src/console/` — Admin console API, auth/crypto, network settings, and `src/console/ui/` React + Astryx frontend
-- `src/execution/` — Durable worker orchestration and job processing
-- `src/agent/` — Review agent runtime and git workspace helpers
-- `migrations/` — PostgreSQL schema migrations
-- `config/` — Bundled `Caddyfile` and runtime config
-- `scripts/` — Self-hosting installer (`install.sh`), local trial (`try-strivon.sh`), and smoke/secret helpers
-- `site/` — Landing page and documentation web app
-- `docs/` — Installation, trial, readiness, and architecture documentation
+- `src/app/` — HTTP server, GitHub webhook intake, and worker process entrypoint
+- `src/console/` — Admin console API, encrypted credentials, network settings, and React + Astryx UI (`src/console/ui/`)
+- `src/execution/` — Admission planner, PostgreSQL `ExecutionStore`, `pg-boss` worker, and fenced `orchestrator`
+- `src/runtime/` — Risk profiler, symbol impact pre-pass, bounded ReAct loop, citation/reflection gate, memory, and GitHub gateway
+- `src/db/` — Database pool, transactions, webhook inbox, and checksum-verified migration runner
+- `src/github/` — Webhook signature checks, App JWT minting, throttling/retry, and payload parsers
+- `eval/` — 20-case PR benchmark fixtures, precision/recall scorer, and CLI runner (`npm run eval`)
+- `migrations/` — Versioned PostgreSQL migrations (`0001`–`0005`)
+- `config/` & `scripts/` — Bundled `Caddyfile`, installer (`install.sh`), local trial (`try-strivon.sh`), and smoke tests
+- `site/` — Marketing site and end-to-end documentation (`strivon.dev`)
+- `docs/` — Installation, readiness, architecture diagrams, and ADRs
 
-## Security & License
+## Security, Contributing & License
 
 - Security reporting policy: [SECURITY.md](SECURITY.md)
-- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Contributing & extension guide: [CONTRIBUTING.md](CONTRIBUTING.md)
 - License: [ISC](LICENSE)
