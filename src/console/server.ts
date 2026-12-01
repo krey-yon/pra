@@ -378,7 +378,7 @@ export class ConsoleServer {
         contextWindow: optionalInteger(data.contextWindow),
         maxTokens: optionalInteger(data.maxTokens),
       };
-      await this.services.testModel(input, AbortSignal.timeout(15_000));
+      await this.services.testModel(input, AbortSignal.timeout(20_000));
       await this.store.saveModel(org, input, true);
       this.json(res, 200, { tested: true, setup: setup(await this.store.configuration(org)) });
       return;

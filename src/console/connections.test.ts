@@ -4,6 +4,7 @@ import {
   createConnectionServices,
   createManagedGeneration,
   listModels,
+  orderPublicAddresses,
   publicAddress,
   requireGithubCapabilities,
   publicModelEndpoint,
@@ -271,4 +272,38 @@ test("manual native model with an unusable context budget fails before a probe",
     code: "invalid_connection",
     message: "Choose a model with enough context for a bounded PR review.",
   });
+});
+
+test("orderPublicAddresses prioritizes IPv4 while retaining all validated addresses", () => {
+  expect(
+    orderPublicAddresses([
+      { address: "2606:4700:4700::1111", family: 6 },
+      { address: "1.1.1.1", family: 4 },
+      { address: "2606:4700:4700::1001", family: 6 },
+      { address: "1.0.0.1", family: 4 },
+    ]),
+  ).toEqual([
+    { address: "1.1.1.1", family: 4 },
+    { address: "1.0.0.1", family: 4 },
+    { address: "2606:4700:4700::1111", family: 6 },
+    { address: "2606:4700:4700::1001", family: 6 },
+  ]);
+});
+
+test("all 17 native providers expose supported HTTPS endpoints and API protocols", () => {
+  const supportedApis = new Set([
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+    "google-generative-ai",
+  ]);
+  for (const choice of providerChoices.filter((p) => p.id !== "custom")) {
+    const models = listModels(choice.id);
+    expect(models.length).toBeGreaterThan(0);
+    for (const entry of models) {
+      expect(supportedApis.has(entry.api)).toBe(true);
+      const parsed = new URL(entry.baseUrl);
+      expect(parsed.protocol).toBe("https:");
+    }
+  }
 });

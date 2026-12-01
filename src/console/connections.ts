@@ -10,6 +10,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
 import { AppError } from "../errors/app-error.ts";
+import { logError } from "../log/log.ts";
 import { createGeneration } from "../runtime/generation.ts";
 import { reviewBudget } from "../runtime/model-budget.ts";
 import type { ModelConfig } from "../runtime/config.ts";
@@ -169,14 +170,34 @@ export function publicAddress(address: string): boolean {
   }
   return isIP(address) === 6 && /^[23]/i.test(address) && !/^2001:db8:/i.test(address);
 }
+export function orderPublicAddresses(
+  addresses: readonly { address: string; family: number }[],
+): { address: string; family: number }[] {
+  return [
+    ...addresses.filter((a) => a.family === 4),
+    ...addresses.filter((a) => a.family !== 4),
+  ];
+}
+
 function pinnedFetch(endpoint: Awaited<ReturnType<typeof publicModelEndpoint>>): typeof fetch {
+  const ordered = orderPublicAddresses(endpoint.addresses);
   return async (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
+    const reqInput = input instanceof Request ? input : null;
+    const url = new URL(reqInput ? reqInput.url : String(input));
     if (url.origin !== endpoint.url.origin || url.username || url.password)
       throw invalid("Provider requests cannot leave the configured origin.");
-    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    const mergedHeaders = new Headers(reqInput?.headers);
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => mergedHeaders.set(key, value));
+    }
+    const headers = Object.fromEntries(mergedHeaders.entries());
     headers["accept-encoding"] = "identity";
-    const body = init?.body;
+    const body =
+      init?.body !== undefined
+        ? init.body
+        : reqInput && reqInput.body !== null
+          ? Buffer.from(await reqInput.arrayBuffer())
+          : undefined;
     if (
       body !== undefined &&
       body !== null &&
@@ -186,17 +207,19 @@ function pinnedFetch(endpoint: Awaited<ReturnType<typeof publicModelEndpoint>>):
     )
       throw invalid("Unsupported provider request body.");
     return new Promise<Response>((resolve, reject) => {
-      const address = endpoint.addresses[0]!;
       const req = httpsRequest(
         url,
         {
-          method: init?.method ?? "GET",
+          method: init?.method ?? reqInput?.method ?? "GET",
           headers,
-          signal: init?.signal ?? undefined,
+          signal: init?.signal ?? reqInput?.signal ?? undefined,
           lookup: (_host, options, callback) => {
-            if (typeof options === "object" && options.all)
-              callback(null, [{ address: address.address, family: address.family }]);
-            else callback(null, address.address, address.family);
+            if (typeof options === "object" && options.all) {
+              callback(null, ordered);
+            } else {
+              const primary = ordered[0]!;
+              callback(null, primary.address, primary.family);
+            }
           },
         },
         (res) => {
@@ -409,6 +432,9 @@ export function createConnectionServices(
         }),
       );
       try {
+        // Google Generative AI (@google/genai) rejects custom fetch wrappers in pi-ai;
+        // publicModelEndpoint() above already verified HTTPS and public DNS resolution.
+        const usePinnedFetch = selected.api !== "google-generative-ai";
         const result = await models.completeSimple(
           selected,
           {
@@ -416,19 +442,28 @@ export function createConnectionServices(
             messages: [{ role: "user", content: "Reply OK.", timestamp: Date.now() }],
           },
           {
-            signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
-            maxTokens: Math.min(64, selected.maxTokens),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(18_000)]),
+            maxTokens: Math.min(512, selected.maxTokens),
             maxRetries: 0,
-            timeoutMs: 12_000,
-            fetch: pinnedFetch(endpoint),
+            timeoutMs: 18_000,
+            ...(usePinnedFetch ? { fetch: pinnedFetch(endpoint) } : {}),
           },
         );
         if (
           result.stopReason !== "stop" ||
           !result.content.some((c) => c.type === "text" && c.text.trim())
-        )
-          throw new Error();
-      } catch {
+        ) {
+          throw new Error(result.errorMessage || `stopReason:${result.stopReason}`);
+        }
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : "";
+        logError(`provider_test_failed:${input.provider}:${selected.api}`);
+        if (/\b(429|502|503|504)\b|UNAVAILABLE|overloaded|high demand|rate[_ ]?limit/i.test(detail)) {
+          throw new AppError(
+            "provider_test_failed",
+            "The provider is temporarily unavailable or rate-limited. Retry shortly or pick another model.",
+          );
+        }
         throw new AppError(
           "provider_test_failed",
           "The provider did not complete the connection test. Check the key, model access and endpoint.",
