@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@astryxdesign/core/AppShell";
-import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -223,10 +222,15 @@ export function App() {
                 />
               }
               footer={
-                <VStack gap={2}>
-                  <Text size="sm" color="secondary" maxLines={1}>
-                    {session.user?.email}
-                  </Text>
+                <VStack gap={2} paddingBlock={1}>
+                  <VStack gap={0.5}>
+                    <Text size="sm" color="secondary">
+                      Signed in
+                    </Text>
+                    <Text size="sm" weight="medium" maxLines={1}>
+                      {session.user?.email}
+                    </Text>
+                  </VStack>
                   <Button
                     id="logout"
                     variant="secondary"
@@ -263,7 +267,9 @@ export function App() {
                   <Text size="sm" color="secondary" weight="medium">
                     Instance / {activeNav.label}
                   </Text>
-                  <Badge variant="success" label="Live instance data" />
+                  <Text size="sm" color="secondary">
+                    Connected
+                  </Text>
                 </HStack>
               </LayoutHeader>
             }

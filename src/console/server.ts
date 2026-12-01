@@ -177,6 +177,7 @@ export class ConsoleServer {
         bootstrap_required: "Open the setup link printed by your installer.",
         invalid_bootstrap: "The setup link is invalid or expired.",
         bootstrap_invalid: "The setup link is invalid or expired.",
+        invalid_reset: "Check your email address and bootstrap token and try again.",
         owner_exists: "An owner account already exists. Sign in instead.",
         already_registered: "An owner account already exists. Sign in instead.",
         rate_limited: "Too many attempts. Wait before trying again.",
@@ -233,6 +234,17 @@ export class ConsoleServer {
       this.json(res, 200, await this.sessionState(result));
       return;
     }
+    if (method === "POST" && path === "/api/password/reset") {
+      const data = await body(req),
+        email = field(data, "email", 254),
+        bootstrapToken = field(data, "bootstrapToken", 256),
+        newPassword = field(data, "newPassword", 1024);
+      const ip = req.socket?.remoteAddress ?? "unknown";
+      await this.auth.resetPassword({ email, bootstrapToken, newPassword, ip });
+      this.cookie(res, sessionCookie, "", 0, origin);
+      this.json(res, 200, { reset: true });
+      return;
+    }
     const session = await this.auth.authenticate(cookie[sessionCookie] ?? "");
     if (!session) throw new AppError("unauthorized", "sign in required");
     if (method === "POST") this.assertCsrf(req, session);
@@ -241,6 +253,20 @@ export class ConsoleServer {
       await this.auth.logout(cookie[sessionCookie]!);
       this.cookie(res, sessionCookie, "", 0, origin);
       this.json(res, 200, { ok: true });
+      return;
+    }
+    if (method === "POST" && path === "/api/account/password") {
+      const data = await body(req),
+        currentPassword = field(data, "currentPassword", 1024),
+        newPassword = field(data, "newPassword", 1024);
+      const ip = req.socket?.remoteAddress ?? "unknown";
+      await this.auth.changePassword({
+        userId: session.user.id,
+        currentPassword,
+        newPassword,
+        ip,
+      });
+      this.json(res, 200, { updated: true });
       return;
     }
     if (method === "GET" && path === "/api/setup") {

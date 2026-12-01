@@ -211,4 +211,59 @@ export class AuthService {
         tokenHash(token),
       ]);
   }
+  async changePassword(input: {
+    userId: string;
+    currentPassword: string;
+    newPassword: string;
+    ip?: string;
+  }): Promise<void> {
+    await this.rate("password", input.ip ?? "unknown");
+    if (!validPassword(input.newPassword)) throw invalidAccount();
+    const current =
+      typeof input.currentPassword === "string" && Buffer.byteLength(input.currentPassword) <= 1024
+        ? input.currentPassword
+        : "";
+    const result = await this.pool.query<{ password_hash: string }>(
+      "SELECT password_hash FROM strivon.console_user WHERE id=$1",
+      [input.userId],
+    );
+    const row = result.rows[0];
+    const matches = await passwordMatches(current, row?.password_hash ?? dummyHash);
+    if (!row || !matches)
+      throw new AppError("invalid_credentials", "current password is incorrect");
+    const hash = await passwordHash(input.newPassword);
+    await this.pool.query("UPDATE strivon.console_user SET password_hash=$1 WHERE id=$2", [
+      hash,
+      input.userId,
+    ]);
+  }
+  async resetPassword(input: {
+    email: string;
+    bootstrapToken: string;
+    newPassword: string;
+    ip?: string;
+  }): Promise<void> {
+    await this.rate("reset", input.ip ?? "unknown");
+    if (
+      typeof input.bootstrapToken !== "string" ||
+      !equalTokens(input.bootstrapToken, this.bootstrapToken)
+    ) {
+      throw new AppError("invalid_bootstrap", "enter a valid bootstrap token");
+    }
+    const email = emailValue(input.email);
+    if (!validPassword(input.newPassword)) throw invalidAccount();
+    const hash = await passwordHash(input.newPassword);
+    await inTransaction(this.pool, async (client) => {
+      const updated = await client.query<{ id: string }>(
+        "UPDATE strivon.console_user SET password_hash=$1 WHERE email=$2 RETURNING id",
+        [hash, email],
+      );
+      if (updated.rowCount !== 1) {
+        throw new AppError("invalid_reset", "no owner account matches that email");
+      }
+      await client.query("DELETE FROM strivon.console_session WHERE user_id=$1", [
+        updated.rows[0]!.id,
+      ]);
+    });
+  }
 }

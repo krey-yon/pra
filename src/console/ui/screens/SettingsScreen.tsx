@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AlertDialog } from "@astryxdesign/core/AlertDialog";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
@@ -53,6 +53,41 @@ export function SettingsScreen({
   const [reposLoading, setReposLoading] = useState(false);
   const [installations, setInstallations] = useState<InstallationOption[]>([]);
   const [installUrl, setInstallUrl] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordMsg, setPasswordMsg] = useState<{
+    kind: "idle" | "error" | "success";
+    text: string;
+  }>({ kind: "idle", text: "" });
+
+  async function handleChangePassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (newPassword !== confirmPassword) {
+      setPasswordMsg({ kind: "error", text: "New passwords do not match." });
+      return;
+    }
+    setPasswordBusy(true);
+    setPasswordMsg({ kind: "idle", text: "" });
+    try {
+      await apiFetch("/api/account/password", {
+        method: "POST",
+        body: { currentPassword, newPassword },
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordMsg({ kind: "success", text: "Password updated." });
+    } catch (err) {
+      setPasswordMsg({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not update password.",
+      });
+    } finally {
+      setPasswordBusy(false);
+    }
+  }
 
   const reloadSetup = useCallback(async () => {
     const next = await apiFetch<SetupPayload>("/api/setup");
@@ -425,12 +460,14 @@ export function SettingsScreen({
       ) : null}
 
       {tab === "account" ? (
-        <VStack maxWidth={720}>
+        <VStack gap={4} maxWidth={720}>
           <Card padding={5}>
             <VStack gap={3}>
               <HStack hAlign="between" vAlign="center">
                 <Heading level={2}>Instance owner</Heading>
-                <Badge variant="success" label="Protected" />
+                <Text size="sm" color="secondary">
+                  Owner session active
+                </Text>
               </HStack>
               <Text type="code" weight="semibold">
                 {session.user?.email}
@@ -440,6 +477,67 @@ export function SettingsScreen({
                 self-hosted instance. Public registration closes automatically after owner creation.
               </Text>
             </VStack>
+          </Card>
+
+          <Card padding={5}>
+            <form
+              id="change-password-form"
+              method="post"
+              onSubmit={(e) => void handleChangePassword(e)}
+            >
+              <VStack gap={4}>
+                <VStack gap={0.5}>
+                  <Heading level={2}>Change password</Heading>
+                  <Text size="sm" color="secondary">
+                    Use at least 12 characters.
+                  </Text>
+                </VStack>
+                <TextInput
+                  id="current-password"
+                  htmlName="currentPassword"
+                  type="password"
+                  label="Current password"
+                  value={currentPassword}
+                  onChange={setCurrentPassword}
+                  autoComplete="current-password"
+                  isRequired
+                />
+                <TextInput
+                  id="new-password"
+                  htmlName="newPassword"
+                  type="password"
+                  label="New password"
+                  value={newPassword}
+                  onChange={setNewPassword}
+                  autoComplete="new-password"
+                  isRequired
+                />
+                <TextInput
+                  id="confirm-password"
+                  htmlName="confirmPassword"
+                  type="password"
+                  label="Confirm new password"
+                  value={confirmPassword}
+                  onChange={setConfirmPassword}
+                  autoComplete="new-password"
+                  isRequired
+                />
+                <InlineStatusMessage
+                  id="password-status"
+                  message={passwordMsg.text}
+                  kind={passwordMsg.kind}
+                />
+                <HStack hAlign="end">
+                  <Button
+                    id="change-password-submit"
+                    type="submit"
+                    variant="primary"
+                    isLoading={passwordBusy}
+                    label={passwordBusy ? "Updating…" : "Update password"}
+                  />
+                </HStack>
+              </VStack>
+            </form>
           </Card>
         </VStack>
       ) : null}

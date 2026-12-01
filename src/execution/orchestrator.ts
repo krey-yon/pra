@@ -1,4 +1,5 @@
 import { AppError } from "../errors/app-error.ts";
+import { logError, logInfo } from "../log/log.ts";
 import { severityAtLeast } from "../runtime/repo-policy.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import type {
@@ -21,6 +22,15 @@ const permanentErrors = new Set([
   "model_context_limit",
 ]);
 
+function runTag(run: RunLease["run"]): string {
+  return `${run.owner}/${run.repository}#${run.prNumber}:${run.command}:${run.id.slice(0, 8)}`;
+}
+
+function safeDetail(error: unknown): string {
+  if (!(error instanceof Error) || !error.message) return "";
+  return error.message.replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
 /** One claim, persisted output, and at most one new remote publication per invocation. */
 export async function executeRun(
   store: ExecutionStore,
@@ -30,6 +40,7 @@ export async function executeRun(
 ): Promise<void> {
   const lease = await store.claimRun(runId);
   if (!lease) return;
+  logInfo(`run_claimed:${runTag(lease.run)}:attempt=${lease.run.attempts}`);
   const controller = new AbortController();
   const signal = AbortSignal.any([
     controller.signal,
@@ -59,6 +70,10 @@ export async function executeRun(
         : signal.aborted
           ? "execution_aborted"
           : "execution_failed";
+    const detail = safeDetail(error);
+    logError(
+      `run_error:${runTag(lease.run)}:${code}${detail ? `:${detail}` : ""}`,
+    );
     // A lost owner cannot mutate state; a successor will recover the durable intent.
     if (code !== "lease_lost") {
       try {
@@ -188,6 +203,7 @@ async function performRun(
   if (signal.aborted) throw new PublicationNotSent("execution_aborted");
   const externalId = await deps.scm.publish(run, run.output!, publication.marker, signal);
   await store.acknowledge(lease, externalId);
+  logInfo(`run_completed:${runTag(run)}:findings=${run.output?.findings.length ?? 0}`);
   if (run.command === "review" && run.output) {
     await deps.scm.publishCheckRun?.(
       run,

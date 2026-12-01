@@ -27,10 +27,45 @@ export function AuthScreen({
   const [bootstrapToken, setBootstrapToken] = useState("");
   const [claiming, setClaiming] = useState(false);
   const [claimError, setClaimError] = useState("");
+  const [resetMode, setResetMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetting, setResetting] = useState(false);
+  const [resetMessage, setResetMessage] = useState("");
+  const [resetKind, setResetKind] = useState<"error" | "success">("error");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  async function handleResetPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setResetting(true);
+    setResetMessage("");
+    try {
+      await apiFetch("/api/password/reset", {
+        method: "POST",
+        body: {
+          email: resetEmail.trim(),
+          bootstrapToken: resetToken.trim(),
+          newPassword: resetPassword,
+        },
+      });
+      setResetKind("success");
+      setResetMessage("Password updated. Sign in with your new password.");
+      setEmail(resetEmail.trim());
+      setPassword("");
+      setResetToken("");
+      setResetPassword("");
+      setResetMode(false);
+    } catch (err) {
+      setResetKind("error");
+      setResetMessage(err instanceof Error ? err.message : "Could not reset password.");
+    } finally {
+      setResetting(false);
+    }
+  }
 
   async function handleClaimBootstrap(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -159,62 +194,148 @@ export function AuthScreen({
               </VStack>
             ) : null}
 
-            <form
-              id={isFirstRun ? "create-account-form" : "login-form"}
-              method="post"
-              onSubmit={(e) => void handleSubmit(e)}
-            >
-              <VStack gap={4}>
-                <FormLayout>
-                  <TextInput
-                    id="email"
-                    htmlName="email"
-                    type="email"
-                    label="Email address"
-                    value={email}
-                    onChange={setEmail}
-                    placeholder="you@company.com"
-                    autoComplete="username"
-                    isRequired
+            {!isFirstRun && resetMode ? (
+              <form
+                id="reset-password-form"
+                method="post"
+                onSubmit={(e) => void handleResetPassword(e)}
+              >
+                <VStack gap={4}>
+                  <FormLayout>
+                    <TextInput
+                      id="reset-email"
+                      htmlName="resetEmail"
+                      type="email"
+                      label="Owner email address"
+                      value={resetEmail}
+                      onChange={setResetEmail}
+                      placeholder="you@company.com"
+                      autoComplete="username"
+                      isRequired
+                    />
+                    <TextInput
+                      id="reset-bootstrap-token"
+                      htmlName="resetBootstrapToken"
+                      type="password"
+                      label="Bootstrap token"
+                      value={resetToken}
+                      onChange={setResetToken}
+                      placeholder="64-character BOOTSTRAP_TOKEN"
+                      isRequired
+                    />
+                    <TextInput
+                      id="reset-new-password"
+                      htmlName="resetNewPassword"
+                      type="password"
+                      label="New password"
+                      value={resetPassword}
+                      onChange={setResetPassword}
+                      autoComplete="new-password"
+                      description="At least 12 characters. Signs out any active sessions."
+                      isRequired
+                    />
+                  </FormLayout>
+
+                  <FormMessage id="reset-message" message={resetMessage} kind={resetKind} />
+
+                  <Button
+                    id="reset-submit"
+                    type="submit"
+                    variant="primary"
+                    width="100%"
+                    isLoading={resetting}
+                    label={resetting ? "Resetting password…" : "Reset password"}
                   />
-                  <TextInput
-                    id="password"
-                    htmlName="password"
-                    type="password"
-                    label="Password"
-                    value={password}
-                    onChange={setPassword}
-                    autoComplete={isFirstRun ? "new-password" : "current-password"}
-                    description={
-                      isFirstRun
-                        ? "At least 12 characters. This account owns your instance."
-                        : undefined
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    width="100%"
+                    label="Back to sign in"
+                    onClick={() => {
+                      setResetMode(false);
+                      setResetMessage("");
+                    }}
+                  />
+                </VStack>
+              </form>
+            ) : (
+              <form
+                id={isFirstRun ? "create-account-form" : "login-form"}
+                method="post"
+                onSubmit={(e) => void handleSubmit(e)}
+              >
+                <VStack gap={4}>
+                  {!isFirstRun && resetMessage && resetKind === "success" ? (
+                    <Banner status="success" title={resetMessage} />
+                  ) : null}
+
+                  <FormLayout>
+                    <TextInput
+                      id="email"
+                      htmlName="email"
+                      type="email"
+                      label="Email address"
+                      value={email}
+                      onChange={setEmail}
+                      placeholder="you@company.com"
+                      autoComplete="username"
+                      isRequired
+                    />
+                    <TextInput
+                      id="password"
+                      htmlName="password"
+                      type="password"
+                      label="Password"
+                      value={password}
+                      onChange={setPassword}
+                      autoComplete={isFirstRun ? "new-password" : "current-password"}
+                      description={
+                        isFirstRun
+                          ? "At least 12 characters. This account owns your instance."
+                          : undefined
+                      }
+                      isRequired
+                    />
+                  </FormLayout>
+
+                  <FormMessage id="form-error" message={error} kind="error" />
+
+                  <Button
+                    id="account-submit"
+                    type="submit"
+                    variant="primary"
+                    width="100%"
+                    isLoading={busy}
+                    isDisabled={isFirstRun && !claimed}
+                    label={
+                      busy
+                        ? isFirstRun
+                          ? "Creating account…"
+                          : "Signing in…"
+                        : isFirstRun
+                          ? "Create account →"
+                          : "Sign in →"
                     }
-                    isRequired
                   />
-                </FormLayout>
-
-                <FormMessage id="form-error" message={error} kind="error" />
-
-                <Button
-                  id="account-submit"
-                  type="submit"
-                  variant="primary"
-                  width="100%"
-                  isLoading={busy}
-                  isDisabled={isFirstRun && !claimed}
-                  label={
-                    busy
-                      ? isFirstRun
-                        ? "Creating account…"
-                        : "Signing in…"
-                      : isFirstRun
-                        ? "Create account →"
-                        : "Sign in →"
-                  }
-                />
-              </VStack>
-            </form>
+                  {!isFirstRun ? (
+                    <Button
+                      id="forgot-password-toggle"
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      width="100%"
+                      label="Forgot password? Reset with bootstrap token"
+                      onClick={() => {
+                        setResetMode(true);
+                        setError("");
+                        setResetMessage("");
+                      }}
+                    />
+                  ) : null}
+                </VStack>
+              </form>
+            )}
 
             <HStack hAlign="start">
               <Text size="sm" color="secondary">

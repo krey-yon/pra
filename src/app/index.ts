@@ -145,6 +145,7 @@ async function acceptWebhook(
   keepRawBody(request, body);
   const result = dispatchWebhook(webhookInput(request, body, secret));
   if (result.kind === "unmatched") {
+    logError(`webhook_unauthorized:${firstHeader(request.headers["x-github-event"]) ?? "unknown"}`);
     writePlain(response, 401, "unauthorized");
     return;
   }
@@ -153,6 +154,7 @@ async function acceptWebhook(
     throw new AppError("invalid_delivery", "invalid delivery");
   }
   if (result.kind === "ignored") {
+    logInfo(`webhook_ignored:${event}`);
     writePlain(response, 200, "ignored");
     return;
   }
@@ -162,6 +164,7 @@ async function acceptWebhook(
   }
   const delivery = recordWebhookDelivery({ deliveryId, event, rawBody: body });
   const outcome = await persistWebhook(pool, { ...delivery, payload: result });
+  logInfo(`webhook_accepted:${event}:${deliveryId}:${outcome}`);
   writePlain(response, 202, outcome === "duplicate" ? "already accepted" : "accepted");
 }
 
