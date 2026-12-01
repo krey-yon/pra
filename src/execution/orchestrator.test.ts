@@ -7,6 +7,8 @@ import type {
   RuntimeDependencies,
   Snapshot,
 } from "./contracts.ts";
+import { AppError } from "../errors/app-error.ts";
+import { PublicationNotSent } from "./publication-error.ts";
 import { buildCheckRunOutcome, executeRun } from "./orchestrator.ts";
 import type { ExecutionStore } from "./store.ts";
 
@@ -14,10 +16,17 @@ function makeStore(initialRun: Run) {
   const run: Run = { ...initialRun };
   const lease: RunLease = { run, token: "lease-1", fence: 1 };
   const statuses: string[] = [];
+  let publicationState: {
+    id: string;
+    runId: string;
+    marker: string;
+    status: "inflight" | "uncertain" | "acknowledged";
+    externalId: string | null;
+  } | null = null;
   const store = {
     claimRun: vi.fn(async () => lease),
     renew: vi.fn(async () => true),
-    getPublication: vi.fn(async () => null),
+    getPublication: vi.fn(async () => publicationState),
     lastCompletedReviewHead: vi.fn(async () => null),
     cancelActiveRuns: vi.fn(async () => 2),
     setHead: vi.fn(async (_l: RunLease, head: string) => {
@@ -30,20 +39,28 @@ function makeStore(initialRun: Run) {
       run.status = status;
       statuses.push(`${status}:${code}`);
     }),
-    preparePublication: vi.fn(async () => ({
-      id: "pub-1",
-      runId: run.id,
-      marker: "<!-- strivon:run:11111111-1111-4111-8111-111111111111 -->",
-      status: "inflight" as const,
-      externalId: null,
-    })),
+    preparePublication: vi.fn(async () => {
+      publicationState = {
+        id: "pub-1",
+        runId: run.id,
+        marker: "<!-- strivon:run:11111111-1111-4111-8111-111111111111 -->",
+        status: "inflight" as const,
+        externalId: null,
+      };
+      return publicationState;
+    }),
     acknowledge: vi.fn(async () => {
+      if (publicationState) publicationState.status = "acknowledged";
       run.status = "completed";
       statuses.push("completed");
     }),
     releaseRun: vi.fn(async () => {}),
-    rejectPublication: vi.fn(async () => {}),
-    unknown: vi.fn(async () => {}),
+    rejectPublication: vi.fn(async () => {
+      publicationState = null;
+    }),
+    unknown: vi.fn(async () => {
+      if (publicationState) publicationState.status = "uncertain";
+    }),
   } as unknown as ExecutionStore;
   return { store, run, statuses };
 }
@@ -341,4 +358,203 @@ test("orchestrator handles /cancel after permission check and publishes configur
       },
     ).conclusion,
   ).toBe("success");
+});
+
+test("fault injection: lease loss before publication blocks write and preserves fence isolation", async () => {
+  const { store, statuses } = makeStore({
+    id: "run-lease-lost",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 7,
+    command: "review",
+    requestedHead: "h1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:h1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+  (store.renew as ReturnType<typeof vi.fn>).mockResolvedValueOnce(false);
+  const publish = vi.fn(async () => "never");
+
+  await expect(
+    executeRun(store, "run-lease-lost", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish,
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: {
+        generate: vi.fn(async () => ({ body: "Summary", findings: [], partial: false, usage: null })),
+      },
+    }),
+  ).rejects.toMatchObject({ code: "lease_lost" });
+
+  expect(publish).not.toHaveBeenCalled();
+  expect(statuses).not.toContain("completed");
+});
+
+test("fault injection: ambiguous publish transitions to unknown then reconciles without double-posting", async () => {
+  const { store, run } = makeStore({
+    id: "run-ambig",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 8,
+    command: "review",
+    requestedHead: "h1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:h1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+
+  const generate = vi.fn(async () => ({ body: "Review", findings: [], partial: false, usage: null }));
+  const publish = vi.fn(async () => {
+    throw new Error("socket hang up after HTTP request sent");
+  });
+  const reconcile = vi.fn(async () => ({ kind: "found" as const, externalId: "remote-77" }));
+
+  await expect(
+    executeRun(store, "run-ambig", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish,
+        reconcile,
+      },
+      generation: { generate },
+    }),
+  ).rejects.toBeDefined();
+
+  expect(store.unknown).toHaveBeenCalledTimes(1);
+
+  (store.getPublication as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+    id: "pub-1",
+    runId: run.id,
+    marker: "<!-- strivon:run:11111111-1111-4111-8111-111111111111 -->",
+    status: "uncertain",
+    externalId: null,
+  });
+
+  await executeRun(store, "run-ambig", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish,
+      reconcile,
+    },
+    generation: { generate },
+  });
+
+  expect(generate).toHaveBeenCalledTimes(1);
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(store.acknowledge).toHaveBeenCalledWith(expect.anything(), "remote-77");
+});
+
+test("fault injection: preflight PublicationNotSent, stale head move, permanent vs transient errors", async () => {
+  const freshTemplate: Run = {
+    id: "run-unsent",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 9,
+    command: "review",
+    requestedHead: "h1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:h1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  };
+  const unsent = makeStore(freshTemplate);
+
+  await expect(
+    executeRun(unsent.store, "run-unsent", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish: vi.fn(async () => {
+          throw new PublicationNotSent("scm_rate_limit");
+        }),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: {
+        generate: vi.fn(async () => ({ body: "Summary", findings: [], partial: false, usage: null })),
+      },
+    }),
+  ).rejects.toMatchObject({ code: "publication_not_sent" });
+  expect(unsent.store.rejectPublication).toHaveBeenCalledWith(expect.anything(), "scm_rate_limit");
+
+  const stalePub = makeStore({
+    ...unsent.run,
+    id: "run-stale-pub",
+  });
+  await executeRun(stalePub.store, "run-stale-pub", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h2-moved", open: true, isFork: false })),
+      publish: vi.fn(async () => "never"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: {
+      generate: vi.fn(async () => ({ body: "Summary", findings: [], partial: false, usage: null })),
+    },
+  });
+  expect(stalePub.statuses).toContain("superseded:publication_head_changed");
+
+  const perm = makeStore({ ...freshTemplate, id: "run-perm" });
+  await expect(
+    executeRun(perm.store, "run-perm", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish: vi.fn(async () => "never"),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: {
+        generate: vi.fn(async () => {
+          throw new AppError("model_auth", "bad key");
+        }),
+      },
+    }),
+  ).rejects.toMatchObject({ code: "model_auth" });
+  expect(perm.statuses).toContain("failed:model_auth");
+
+  const transient = makeStore({ ...freshTemplate, id: "run-trans" });
+  await expect(
+    executeRun(transient.store, "run-trans", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish: vi.fn(async () => "never"),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: {
+        generate: vi.fn(async () => {
+          throw new AppError("model_request_failed", "429 upstream");
+        }),
+      },
+    }),
+  ).rejects.toMatchObject({ code: "model_request_failed" });
+  expect(transient.store.releaseRun).toHaveBeenCalledWith(expect.anything(), "model_request_failed");
 });

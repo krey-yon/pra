@@ -16,6 +16,58 @@ const severityWeight: Record<Finding["severity"], number> = {
   low: 1,
 };
 
+function hasBalancedCodeFences(body: string): boolean {
+  const fences = body.match(/```/g);
+  return !fences || fences.length % 2 === 0;
+}
+
+function extractCitedFilePaths(body: string): string[] {
+  const out: string[] = [];
+  const matches = body.match(/`([^`\n]{3,120})`/g) ?? [];
+  for (const raw of matches) {
+    const inner = raw.slice(1, -1).trim();
+    if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}$/.test(inner)) {
+      if (!out.includes(inner)) out.push(inner);
+    }
+  }
+  return out;
+}
+
+/**
+ * Programmatic evidence verifier: rejects broken Markdown/suggestion fences and drops
+ * findings citing file paths absent from the snapshot diff, impact graph, and inspected tool evidence.
+ */
+export function verifyCitationsDeterministically(
+  findings: readonly Finding[],
+  snapshot: Snapshot,
+  toolEvidence: readonly string[] = [],
+): { findings: Finding[]; droppedCount: number } {
+  const knownFiles = new Set(snapshot.files.map((f) => f.path));
+  const sharedToolCorpus = `${toolEvidence.join("\n")}\n${snapshot.impactSummary ?? ""}`;
+
+  const kept: Finding[] = [];
+  let droppedCount = 0;
+
+  for (const finding of findings) {
+    if (!hasBalancedCodeFences(finding.body)) {
+      droppedCount++;
+      continue;
+    }
+
+    const citedPaths = extractCitedFilePaths(finding.body);
+    if (
+      citedPaths.some((p) => !knownFiles.has(p) && !sharedToolCorpus.includes(p))
+    ) {
+      droppedCount++;
+      continue;
+    }
+
+    kept.push(finding);
+  }
+
+  return { findings: kept, droppedCount };
+}
+
 function tokenOverlap(a: string, b: string): number {
   const words = (text: string) =>
     new Set(
@@ -105,11 +157,12 @@ export type CompleteFn = (
 export async function reflectOnFindings(options: {
   findings: Finding[];
   snapshot: Snapshot;
+  toolEvidence?: readonly string[];
   model: Model<Api>;
   complete: CompleteFn;
   signal: AbortSignal;
 }): Promise<{ findings: Finding[]; droppedCount: number; usageDelta?: ModelUsage | null }> {
-  const { findings, snapshot, model, complete, signal } = options;
+  const { findings, snapshot, toolEvidence = [], model, complete, signal } = options;
   if (findings.length === 0 || signal.aborted) {
     return { findings, droppedCount: 0, usageDelta: null };
   }
@@ -132,9 +185,14 @@ export async function reflectOnFindings(options: {
     ? `\n<learned_repo_memory>\n${snapshot.memory.repoRules.map((r) => `- [${r.kind}] ${r.ruleText}`).join("\n")}\n</learned_repo_memory>`
     : "";
 
+  const evidenceSection = toolEvidence.length
+    ? `<verified_tool_evidence>\n${toolEvidence.slice(0, 6).join("\n---\n").slice(0, 6_000)}\n</verified_tool_evidence>`
+    : "";
+
   const userPrompt = [
     `<candidates>\n${JSON.stringify(numberedCandidates, null, 2)}\n</candidates>`,
     rulesSection,
+    evidenceSection,
     `<relevant_diffs>\n${patchSnippets}\n</relevant_diffs>`,
   ]
     .filter(Boolean)

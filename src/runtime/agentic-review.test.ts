@@ -627,3 +627,61 @@ test("evidence verification drops refuted and unverified findings lacking trigge
     { path: "src/a.ts", line: 1, body: "Confirmed bug", severity: "high" },
   ]);
 });
+
+test("semantic reference check excludes comments/strings and verifies real code usage", async () => {
+  const { verifySymbolReferenceInCode } = await import("./symbol-impact.ts");
+  expect(verifySymbolReferenceInCode(`// chargeCustomer is deprecated\nconst s = "chargeCustomer()";`, "chargeCustomer")).toBe(false);
+  expect(verifySymbolReferenceInCode(`import { chargeCustomer } from "./charge";`, "chargeCustomer")).toBe(true);
+  expect(verifySymbolReferenceInCode(`await billing.chargeCustomer(req.id);`, "chargeCustomer")).toBe(true);
+});
+
+test("deterministic citation verifier drops phantom symbols and broken suggestion fences", async () => {
+  const { verifyCitationsDeterministically } = await import("./verifier.ts");
+  const snap: Snapshot = {
+    headSha: "h1",
+    baseSha: "b1",
+    title: "PR",
+    body: "",
+    state: "open",
+    isFork: false,
+    draft: false,
+    files: [
+      {
+        path: "src/a.ts",
+        patch: "@@ -1 +1 @@\n+const valid = settingsMap.get(id);",
+        changedLines: [1],
+      },
+    ],
+    partial: false,
+    trustedInstructions: "",
+  };
+
+  const res = verifyCitationsDeterministically(
+    [
+      {
+        path: "src/a.ts",
+        line: 1,
+        severity: "medium",
+        body: "Missing guard around `settingsMap` before `get()` lookup.",
+      },
+      {
+        path: "src/a.ts",
+        line: 1,
+        severity: "high",
+        body: "Hallucinated breach referencing non-existent file `src/imaginary/ghost.ts`.",
+      },
+      {
+        path: "src/a.ts",
+        line: 1,
+        severity: "low",
+        body: "Try fix:\n```suggestion\nconst x = 1;",
+      },
+    ],
+    snap,
+    [],
+  );
+
+  expect(res.droppedCount).toBe(2);
+  expect(res.findings).toHaveLength(1);
+  expect(res.findings[0]?.body).toContain("settingsMap");
+});

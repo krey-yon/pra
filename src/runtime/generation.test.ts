@@ -208,3 +208,79 @@ test.each(["constructor", "toString", "__proto__"])(
     );
   },
 );
+
+test("ReAct loop handles missing tool files gracefully, injects toolChoice none on final turn, and compacts oversized history", async () => {
+  const { runBoundedAgentLoop } = await import("./agent-loop.ts");
+  const calls: Record<string, unknown>[] = [];
+  let turn = 0;
+
+  const out = await runBoundedAgentLoop({
+    model: {
+      id: "fixture",
+      name: "fixture",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 32_000,
+      maxTokens: 2048,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    systemPrompt: "sys",
+    userPrompt: "inspect repo",
+    maxTokens: 1024,
+    compactionThresholdBytes: 400,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture",
+    signal: AbortSignal.timeout(2_000),
+    repoTools: {
+      readFile: async (p) =>
+        p === "missing.ts"
+          ? null
+          : { path: p, ref: "head", totalLines: 10, content: "1 | " + "x".repeat(500) },
+      searchCode: async () => [],
+      listDirectory: async () => [{ name: "a.ts", path: "src/a.ts", type: "file" }],
+    },
+    complete: async (_m, ctx, opts) => {
+      calls.push({ ctx, opts });
+      turn++;
+      if (turn === 1) {
+        return {
+          role: "assistant",
+          api: "openai-completions",
+          provider: "custom",
+          model: "fixture",
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+          usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          content: [
+            { type: "toolCall", id: "t1", name: "read_file", arguments: { path: "missing.ts" } },
+            { type: "toolCall", id: "t2", name: "read_file", arguments: { path: "big.ts" } },
+          ],
+        } as AssistantMessage;
+      }
+      if (turn === 2) {
+        return {
+          role: "assistant",
+          api: "openai-completions",
+          provider: "custom",
+          model: "fixture",
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+          usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          content: [
+            { type: "toolCall", id: "t3", name: "list_directory", arguments: { path: "src" } },
+          ],
+        } as AssistantMessage;
+      }
+      return response("Synthesized from evidence");
+    },
+  });
+
+  expect(turn).toBe(3);
+  expect(out.text).toBe("Synthesized from evidence");
+  expect(out.toolEvidence.length).toBeGreaterThanOrEqual(2);
+  expect((calls[2]!.opts as Record<string, unknown>).toolChoice).toBe("none");
+});

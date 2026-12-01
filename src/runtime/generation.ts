@@ -35,7 +35,7 @@ import { factories } from "./provider-catalog.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
-import { filterFindings, reflectOnFindings } from "./verifier.ts";
+import { filterFindings, reflectOnFindings, verifyCitationsDeterministically } from "./verifier.ts";
 
 export type Completion = (
   model: Model<Api>,
@@ -265,6 +265,7 @@ async function generateReview(options: {
 
   const bundleSummaries: string[] = [];
   const rawFindings: Finding[] = [];
+  const collectedEvidence: string[] = [];
   let partial = snapshot.partial || omittedBundles;
   let totalUsage: ModelUsage | null = null;
 
@@ -288,6 +289,7 @@ async function generateReview(options: {
     const parsed = parseAndAnchorReview(res.text, [], policy.maxFindings);
     totalUsage = res.usage;
     partial = partial || packed.partial;
+    collectedEvidence.push(...res.toolEvidence);
     bundleSummaries.push(parsed.body);
     rawFindings.push(...parsed.findings);
   } else {
@@ -326,6 +328,7 @@ async function generateReview(options: {
       if (!res.text.trim() || res.text.length > 30_000) throw outputError();
       const parsed = parseAndAnchorReview(res.text, packed.includedFiles, policy.maxFindings);
       totalUsage = addUsage(totalUsage, res.usage);
+      collectedEvidence.push(...res.toolEvidence);
       bundleSummaries.push(
         bundles.length > 1 ? `**Batch ${i + 1}**: ${parsed.body}` : parsed.body,
       );
@@ -334,11 +337,15 @@ async function generateReview(options: {
   }
 
   let { findings } = filterFindings(rawFindings, snapshot, policy);
+  if (policy.verifyFindings && findings.length > 0) {
+    findings = verifyCitationsDeterministically(findings, snapshot, collectedEvidence).findings;
+  }
 
   if (hasTools && policy.verifyFindings && findings.length > 0 && !signal.aborted) {
     const reflected = await reflectOnFindings({
       findings,
       snapshot,
+      toolEvidence: collectedEvidence,
       model,
       complete,
       signal,
