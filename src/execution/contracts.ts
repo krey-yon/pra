@@ -221,9 +221,7 @@ export interface MemoryGateway {
     findings: Finding[],
     changedFiles: Pick<SnapshotFile, "path" | "changedLines" | "hunkRightLines">[],
   ): Promise<{ resolvedCount: number }>;
-  applyFeedback(
-    run: Run,
-  ): Promise<{ handled: boolean; responseBody?: string }>;
+  applyFeedback(run: Run): Promise<{ handled: boolean; responseBody?: string }>;
 }
 export type RuntimeDependencies = {
   scm: ScmGateway;

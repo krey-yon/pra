@@ -48,7 +48,10 @@ function makeGithub(publicBaseUrl: string | null, triggerSecret: string | null) 
     if (path === "/app") return new Response(JSON.stringify({ id: 123, slug: "strivon" }));
     if (path.endsWith("/access_tokens")) {
       return new Response(
-        JSON.stringify({ token: "tok", expires_at: new Date(Date.now() + 3_600_000).toISOString() }),
+        JSON.stringify({
+          token: "tok",
+          expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
       );
     }
     if (init.method === "POST") {
@@ -178,16 +181,36 @@ test("end-to-end local self-host falls back cleanly to mdxcn ASCII without broke
     partial: false,
     trustedInstructions: "",
     files: [
-      { path: "src/worker/a.ts", additions: 80, deletions: 10, changedLines: [2], patch: "@@ -1 +1 @@\n+x" },
-      { path: "src/worker/b.ts", additions: 50, deletions: 5, changedLines: [2], patch: "@@ -1 +1 @@\n+y" },
-      { path: "src/worker/c.ts", additions: 40, deletions: 2, changedLines: [2], patch: "@@ -1 +1 @@\n+z" },
+      {
+        path: "src/worker/a.ts",
+        additions: 80,
+        deletions: 10,
+        changedLines: [2],
+        patch: "@@ -1 +1 @@\n+x",
+      },
+      {
+        path: "src/worker/b.ts",
+        additions: 50,
+        deletions: 5,
+        changedLines: [2],
+        patch: "@@ -1 +1 @@\n+y",
+      },
+      {
+        path: "src/worker/c.ts",
+        additions: 40,
+        deletions: 2,
+        changedLines: [2],
+        patch: "@@ -1 +1 @@\n+z",
+      },
     ],
   };
 
   const gen = createGeneration(modelCfg, async () =>
     assistantJson({
       summary: "Worker loop refactored.",
-      findings: [{ path: "src/worker/a.ts", line: 2, severity: "medium", body: "Missing retry jitter." }],
+      findings: [
+        { path: "src/worker/a.ts", line: 2, severity: "medium", body: "Missing retry jitter." },
+      ],
     }),
   );
   const output = await gen.generate(run, snapshot, AbortSignal.timeout(2_000));
@@ -232,7 +255,13 @@ test("end-to-end /diagram command generates Mermaid click links, mdxcn tree, and
     partial: false,
     trustedInstructions: "",
     files: [
-      { path: "src/router.ts", additions: 15, deletions: 2, changedLines: [1], patch: "@@ -1 +1 @@\n+export {}" },
+      {
+        path: "src/router.ts",
+        additions: 15,
+        deletions: 2,
+        changedLines: [1],
+        patch: "@@ -1 +1 @@\n+export {}",
+      },
     ],
   };
 
@@ -262,7 +291,9 @@ test("end-to-end /diagram command generates Mermaid click links, mdxcn tree, and
 
   const body = String(getPublished()!.body);
   expect(body).toContain("```mermaid");
-  expect(body).toContain('click router "https://github.com/acme/api/blob/deadbeef1234/src/router.ts"');
+  expect(body).toContain(
+    'click router "https://github.com/acme/api/blob/deadbeef1234/src/router.ts"',
+  );
   expect(body).toContain("[ MODULE TREE ]");
   expect(body).toContain("Source Links");
   expect(body.endsWith(marker)).toBe(true);

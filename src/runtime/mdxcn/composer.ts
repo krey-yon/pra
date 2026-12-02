@@ -138,7 +138,8 @@ export function enforceGitHubCommentBudget(
   for (let i = matches.length - 1; i >= 0 && current.length > available; i--) {
     const m = matches[i]!;
     if (m.index !== undefined) {
-      current = `${current.slice(0, m.index).trimEnd()}\n\n${current.slice(m.index + m[0].length).trimStart()}`.trim();
+      current =
+        `${current.slice(0, m.index).trimEnd()}\n\n${current.slice(m.index + m[0].length).trimStart()}`.trim();
     }
   }
 

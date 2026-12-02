@@ -71,9 +71,7 @@ export async function executeRun(
           ? "execution_aborted"
           : "execution_failed";
     const detail = safeDetail(error);
-    logError(
-      `run_error:${runTag(lease.run)}:${code}${detail ? `:${detail}` : ""}`,
-    );
+    logError(`run_error:${runTag(lease.run)}:${code}${detail ? `:${detail}` : ""}`);
     // A lost owner cannot mutate state; a successor will recover the durable intent.
     if (code !== "lease_lost") {
       try {
@@ -133,9 +131,7 @@ async function performRun(
     return;
   }
   if (run.replyToCommentId && run.dedupeKey.endsWith(":reply")) {
-    const parentComment = snapshot.priorReviewComments?.find(
-      (c) => c.id === run.replyToCommentId,
-    );
+    const parentComment = snapshot.priorReviewComments?.find((c) => c.id === run.replyToCommentId);
     const mentionsBot = Boolean(run.question && /\b@?strivon\b/i.test(run.question));
     if (!parentComment?.isBot && !mentionsBot) {
       await store.finish(lease, "held", "reply_not_addressed_to_agent");
@@ -244,7 +240,9 @@ export function buildCheckRunOutcome(
     .slice(0, 12)
     .map((f) => `- **${f.severity}** \`${f.path}:${f.line}\` — ${f.body}`);
   const summaryParts = [
-    output.partial ? "Partial review completed under diff budget limits." : "Strivon review completed.",
+    output.partial
+      ? "Partial review completed under diff budget limits."
+      : "Strivon review completed.",
     ...(lines.length ? ["", ...lines] : []),
   ];
   return {

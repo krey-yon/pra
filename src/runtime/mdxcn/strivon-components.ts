@@ -54,10 +54,7 @@ export function asciiFileGrades(input: {
   const rows = input.files.slice(0, 8);
   const gradeW = Math.max(5, colWidth(rows.map((r) => r.grade)));
   const pathW = Math.min(26, Math.max(8, colWidth(rows.map((r) => basenameOrShortPath(r.path)))));
-  const deltaW = Math.max(
-    5,
-    colWidth(rows.map((r) => formatDelta(r.additions, r.deletions))),
-  );
+  const deltaW = Math.max(5, colWidth(rows.map((r) => formatDelta(r.additions, r.deletions))));
   const noteW = Math.max(12, 60 - gradeW - pathW - deltaW - 6);
 
   const lines = rows.map((row) => {

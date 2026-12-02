@@ -13,7 +13,10 @@ const MAX_URL_LENGTH = 1_480;
 const MAX_TOGGLE_PROMPT_CHARS = 1_800;
 
 function stripLargeCodeBlocks(text: string): string {
-  return text.replace(/```suggestion[\s\S]*?```/g, "").replace(/```[\s\S]*?```/g, "").trim();
+  return text
+    .replace(/```suggestion[\s\S]*?```/g, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .trim();
 }
 
 /** Builds a concise, secret-redacted prompt suitable for the collapsible AI Fix toggle. */
@@ -33,7 +36,9 @@ export function buildAiFixPrompt(ctx: FixLinkContext): string {
 }
 
 function buildCompactUrlPrompt(ctx: FixLinkContext, prefix?: string): string {
-  const summaryOnly = redactSecrets(stripLargeCodeBlocks(ctx.finding.body)).replace(/\s+/g, " ").trim();
+  const summaryOnly = redactSecrets(stripLargeCodeBlocks(ctx.finding.body))
+    .replace(/\s+/g, " ")
+    .trim();
   const baseLines = [
     ...(prefix ? [prefix] : []),
     `Fix review finding in ${ctx.owner}/${ctx.repository} PR #${ctx.prNumber} at ${ctx.finding.path}:${ctx.finding.line} (${ctx.finding.severity}):`,
@@ -44,7 +49,12 @@ function buildCompactUrlPrompt(ctx: FixLinkContext, prefix?: string): string {
   return `${baseLines} ${trimmedSummary}`;
 }
 
-function fitUrlWithPrompt(baseUrl: string, params: URLSearchParams, promptKey: string, prompt: string): string {
+function fitUrlWithPrompt(
+  baseUrl: string,
+  params: URLSearchParams,
+  promptKey: string,
+  prompt: string,
+): string {
   params.set(promptKey, prompt);
   let url = `${baseUrl}?${params.toString()}`;
   if (url.length <= MAX_URL_LENGTH) return url;

@@ -1,8 +1,4 @@
-import type {
-  Run,
-  Snapshot,
-  SnapshotFile,
-} from "../execution/contracts.ts";
+import type { Run, Snapshot, SnapshotFile } from "../execution/contracts.ts";
 import { formatNumberedPatch } from "./diff-context.ts";
 
 const UNTRUSTED_DATA_BOUNDARY = [
@@ -25,7 +21,11 @@ export function buildReviewSystemPrompt(options: {
       : "Review the pull request for consequential software defects, security flaws, concurrency/race issues, resource leaks, broken API contracts, error-handling gaps, and missing critical tests.";
 
   const adaptiveSection = options.riskGuidance?.length
-    ? ["", "ADAPTIVE RISK FOCUS (triggered by changed paths/APIs):", ...options.riskGuidance.map((g) => `- ${g}`)]
+    ? [
+        "",
+        "ADAPTIVE RISK FOCUS (triggered by changed paths/APIs):",
+        ...options.riskGuidance.map((g) => `- ${g}`),
+      ]
     : [];
 
   const toolGuidance = options.hasTools
@@ -100,7 +100,7 @@ export function buildVerifySystemPrompt(): string {
     "You are Strivon's strict Evidence Verification Gate.",
     "Evaluate each candidate review finding against the diff hunks, <change_impact_summary>, repository rules, and prior PR memory.",
     "For each finding, establish a concrete `trigger_condition` (input/state causing failure) and classify `evidence_status` (`confirmed`, `refuted`, or `unverified`).",
-    "Drop a finding (`keep: false` or `evidence_status: \"refuted\"`) if ANY apply:",
+    'Drop a finding (`keep: false` or `evidence_status: "refuted"`) if ANY apply:',
     "- It cannot state a plausible concrete `trigger_condition` in the changed execution path.",
     "- It misreads a guard, validation, or fallback that actually prevents the issue.",
     "- It is a style nit, formatting comment, or generic best-practice lecture.",
@@ -132,12 +132,21 @@ export function formatContextPrompt(options: {
     `repository: ${run.owner}/${run.repository}#${run.prNumber}`,
     `base_sha: ${snapshot.baseSha} | head_sha: ${snapshot.headSha}`,
     ...(snapshot.incrementalFromSha
-      ? [`incremental_from_sha: ${snapshot.incrementalFromSha} (reviewing only commits since prior review)`]
+      ? [
+          `incremental_from_sha: ${snapshot.incrementalFromSha} (reviewing only commits since prior review)`,
+        ]
       : []),
     `title: ${snapshot.title.slice(0, 1_000)}`,
-    snapshot.body.trim() ? `description:\n${snapshot.body.slice(0, 4_000)}` : `description: (empty)`,
+    snapshot.body.trim()
+      ? `description:\n${snapshot.body.slice(0, 4_000)}`
+      : `description: (empty)`,
     ...(snapshot.commitMessages?.length
-      ? [`commits:\n${snapshot.commitMessages.slice(0, 15).map((m) => `- ${m}`).join("\n")}`]
+      ? [
+          `commits:\n${snapshot.commitMessages
+            .slice(0, 15)
+            .map((m) => `- ${m}`)
+            .join("\n")}`,
+        ]
       : []),
     ...(bundleLabel ? [`review_bundle: ${bundleLabel}`] : []),
     `</pr_metadata>`,
@@ -157,16 +166,16 @@ export function formatContextPrompt(options: {
   }
 
   if (snapshot.memory?.repoRules.length) {
-    const ruleLines = snapshot.memory.repoRules.slice(0, 15).map(
-      (r) => `- [${r.kind}] ${r.ruleText}`,
-    );
+    const ruleLines = snapshot.memory.repoRules
+      .slice(0, 15)
+      .map((r) => `- [${r.kind}] ${r.ruleText}`);
     sections.push(`<learned_repo_memory>\n${ruleLines.join("\n")}\n</learned_repo_memory>`);
   }
 
   if (snapshot.memory?.prFindings.length) {
-    const priorLines = snapshot.memory.prFindings.slice(0, 25).map(
-      (f) => `- [${f.status}/${f.severity}] ${f.path}:${f.line} — ${f.body.slice(0, 220)}`,
-    );
+    const priorLines = snapshot.memory.prFindings
+      .slice(0, 25)
+      .map((f) => `- [${f.status}/${f.severity}] ${f.path}:${f.line} — ${f.body.slice(0, 220)}`);
     sections.push(`<prior_pr_findings>\n${priorLines.join("\n")}\n</prior_pr_findings>`);
   }
 
@@ -179,9 +188,9 @@ export function formatContextPrompt(options: {
   }
 
   if (snapshot.checkRuns?.length) {
-    const checks = snapshot.checkRuns.slice(0, 15).map(
-      (c) => `- ${c.name}: ${c.conclusion ?? c.status}${c.title ? ` (${c.title})` : ""}`,
-    );
+    const checks = snapshot.checkRuns
+      .slice(0, 15)
+      .map((c) => `- ${c.name}: ${c.conclusion ?? c.status}${c.title ? ` (${c.title})` : ""}`);
     sections.push(`<ci_checks>\n${checks.join("\n")}\n</ci_checks>`);
   }
 
@@ -211,7 +220,8 @@ export function formatContextPrompt(options: {
   const headerBytes = Buffer.byteLength(headerText, "utf8");
   const includedFiles: SnapshotFile[] = [];
   const fileBlocks: string[] = [];
-  let totalBytes = headerBytes + Buffer.byteLength("\n\n<changed_files>\n\n</changed_files>", "utf8");
+  let totalBytes =
+    headerBytes + Buffer.byteLength("\n\n<changed_files>\n\n</changed_files>", "utf8");
 
   for (const file of files) {
     const numbered = formatNumberedPatch(file.patch);

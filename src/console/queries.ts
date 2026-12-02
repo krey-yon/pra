@@ -150,7 +150,8 @@ function run(r: Record<string, unknown>) {
     publishedAt: iso(r.published_at),
     findings: Number(r.findings),
     mergeGrade: typeof r.merge_grade === "string" ? r.merge_grade : null,
-    mergeScore: r.merge_score === null || r.merge_score === undefined ? null : Number(r.merge_score),
+    mergeScore:
+      r.merge_score === null || r.merge_score === undefined ? null : Number(r.merge_score),
     githubUrl: githubUrl(r),
   };
 }

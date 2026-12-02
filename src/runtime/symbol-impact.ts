@@ -75,15 +75,33 @@ export function extractChangedSymbols(files: readonly SnapshotFile[]): ChangedSy
   const seen = new Set<string>();
 
   const patterns: { re: RegExp; kind: ChangedSymbol["kind"] }[] = [
-    { re: /^[+-]\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\b/, kind: "function" },
+    {
+      re: /^[+-]\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\b/,
+      kind: "function",
+    },
     { re: /^[+-]\s*(?:export\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\b/, kind: "class" },
-    { re: /^[+-]\s*(?:export\s+)?(?:type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\b/, kind: "type" },
-    { re: /^[+-]\s*export\s+(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*=/, kind: "function" },
-    { re: /^[+-]\s*(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*\([^)]*\)\s*(?::\s*[^{]+)?\{/, kind: "function" },
-    { re: /^[+-]\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]{2,60})\b/, kind: "function" },
+    {
+      re: /^[+-]\s*(?:export\s+)?(?:type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\b/,
+      kind: "type",
+    },
+    {
+      re: /^[+-]\s*export\s+(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*=/,
+      kind: "function",
+    },
+    {
+      re: /^[+-]\s*(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*\([^)]*\)\s*(?::\s*[^{]+)?\{/,
+      kind: "function",
+    },
+    {
+      re: /^[+-]\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]{2,60})\b/,
+      kind: "function",
+    },
     { re: /^[+-]\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]{2,60})\b/, kind: "function" },
     { re: /^[+-]\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]{2,60})\b/, kind: "function" },
-    { re: /^@@[^@]*@@\s*(?:export\s+)?(?:async\s+)?(?:function|def|fn|func|class)?\s*([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*[({]/, kind: "function" },
+    {
+      re: /^@@[^@]*@@\s*(?:export\s+)?(?:async\s+)?(?:function|def|fn|func|class)?\s*([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*[({]/,
+      kind: "function",
+    },
   ];
 
   for (const file of files) {

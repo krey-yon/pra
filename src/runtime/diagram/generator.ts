@@ -23,7 +23,7 @@ export function buildDiagramSystemPrompt(hasTools: boolean, focus?: string | nul
     "- Group related components into 1-5 cohesive subsystem `groups` (e.g. intake, runtime, storage, ui).",
     "- Keep node labels concise (2-4 words) and edge labels to 1-3 action verbs.",
     "- Shapes: `database` for stores/tables/caches, `queue` for job queues/brokers, `circle` for external actors/APIs, `hexagon` for routers/gates, `box` for modules/services.",
-    "- Set `evidencePath` on each edge to the caller/wiring file that proves the relationship, or use `style: \"dashed\"` if inferred.",
+    '- Set `evidencePath` on each edge to the caller/wiring file that proves the relationship, or use `style: "dashed"` if inferred.',
     "- Exclude test files unless the PR primarily modifies test harnesses; focus on runtime/product architecture (5-14 nodes).",
     hasTools
       ? "- Use `read_file` or `search_code` sparingly only if caller relationships are unclear from the diff."
@@ -90,7 +90,10 @@ export function buildFallbackDiagramGraph(snapshot: Snapshot): DiagramGraph {
   return { groups, nodes, edges: [] };
 }
 
-function addUsage(base: ModelUsage | null, extra: ModelUsage | null | undefined): ModelUsage | null {
+function addUsage(
+  base: ModelUsage | null,
+  extra: ModelUsage | null | undefined,
+): ModelUsage | null {
   if (!extra) return base;
   if (!base) return extra;
   const sum = (a: number | null, b: number | null) =>
@@ -144,7 +147,10 @@ export async function generatePrDiagram(options: {
     run,
     snapshot,
     files: snapshot.files,
-    budgetBytes: Math.max(4_000, budget - Buffer.byteLength(sourceIndex.formattedBlock, "utf8") - 512),
+    budgetBytes: Math.max(
+      4_000,
+      budget - Buffer.byteLength(sourceIndex.formattedBlock, "utf8") - 512,
+    ),
   });
   const basePrompt = `${packed.text}\n\n<pr_source_index>\n${sourceIndex.formattedBlock}\n</pr_source_index>`;
 
@@ -187,7 +193,10 @@ export async function generatePrDiagram(options: {
     chosenExplanation = cleanHtmlComments(parsed.payload.explanation).trim();
     chosenGraph = validated.sanitized;
     if (validated.valid) break;
-    feedback = validated.issues.map((i) => i.message).slice(0, 6).join(" ");
+    feedback = validated.issues
+      .map((i) => i.message)
+      .slice(0, 6)
+      .join(" ");
   }
 
   if (!chosenGraph || chosenGraph.nodes.length === 0) {

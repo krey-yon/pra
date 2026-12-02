@@ -166,7 +166,10 @@ test("supports /improve, /remember, /forget, and pull_request_review_comment rep
   expect(
     planRuns(
       "github.com",
-      { kind: "issue_comment", payload: { ...baseIssueComment, commentId: 24, commentBody: "/cancel" } },
+      {
+        kind: "issue_comment",
+        payload: { ...baseIssueComment, commentId: 24, commentBody: "/cancel" },
+      },
       policy,
     )[0],
   ).toMatchObject({
@@ -179,7 +182,10 @@ test("supports /improve, /remember, /forget, and pull_request_review_comment rep
   expect(
     planRuns(
       "github.com",
-      { kind: "issue_comment", payload: { ...baseIssueComment, commentId: 25, commentBody: "/review full" } },
+      {
+        kind: "issue_comment",
+        payload: { ...baseIssueComment, commentId: 25, commentBody: "/review full" },
+      },
       policy,
     )[0],
   ).toMatchObject({
@@ -191,7 +197,10 @@ test("supports /improve, /remember, /forget, and pull_request_review_comment rep
   expect(
     planRuns(
       "github.com",
-      { kind: "issue_comment", payload: { ...baseIssueComment, commentId: 26, commentBody: "/diagram auth flow" } },
+      {
+        kind: "issue_comment",
+        payload: { ...baseIssueComment, commentId: 26, commentBody: "/diagram auth flow" },
+      },
       policy,
     )[0],
   ).toMatchObject({

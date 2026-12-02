@@ -1,10 +1,11 @@
-import type { AssistantMessage, Context, Model, SimpleStreamOptions, Api } from "@earendil-works/pi-ai";
 import type {
-  Finding,
-  ModelUsage,
-  RepoPolicy,
-  Snapshot,
-} from "../execution/contracts.ts";
+  AssistantMessage,
+  Context,
+  Model,
+  SimpleStreamOptions,
+  Api,
+} from "@earendil-works/pi-ai";
+import type { Finding, ModelUsage, RepoPolicy, Snapshot } from "../execution/contracts.ts";
 import { extractJsonObject } from "./line-anchor.ts";
 import { fingerprintFinding } from "./memory.ts";
 import { buildVerifySystemPrompt } from "./prompts.ts";
@@ -55,9 +56,7 @@ export function verifyCitationsDeterministically(
     }
 
     const citedPaths = extractCitedFilePaths(finding.body);
-    if (
-      citedPaths.some((p) => !knownFiles.has(p) && !sharedToolCorpus.includes(p))
-    ) {
+    if (citedPaths.some((p) => !knownFiles.has(p) && !sharedToolCorpus.includes(p))) {
       droppedCount++;
       continue;
     }
@@ -222,10 +221,7 @@ export async function reflectOnFindings(options: {
       return { findings, droppedCount: 0, usageDelta: null };
     }
 
-    const decisionByIndex = new Map<
-      number,
-      { keep: boolean; severity?: Finding["severity"] }
-    >();
+    const decisionByIndex = new Map<number, { keep: boolean; severity?: Finding["severity"] }>();
     for (const d of parsed.decisions) {
       if (!d || typeof d !== "object") continue;
       const item = d as Record<string, unknown>;
@@ -255,9 +251,7 @@ export async function reflectOnFindings(options: {
         droppedCount++;
         continue;
       }
-      verified.push(
-        decision?.severity ? { ...f, severity: decision.severity } : f,
-      );
+      verified.push(decision?.severity ? { ...f, severity: decision.severity } : f);
     }
     const u = result.usage;
     const usageDelta =

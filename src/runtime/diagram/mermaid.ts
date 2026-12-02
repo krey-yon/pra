@@ -17,7 +17,11 @@ export type CompiledSourceLink = {
 };
 
 function escapeMermaidText(text: string): string {
-  return text.replace(/["`<>]/g, "").replace(/[[\]{}()]/g, "").replace(/\s+/g, " ").trim();
+  return text
+    .replace(/["`<>]/g, "")
+    .replace(/[[\]{}()]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function encodeGithubPath(path: string): string {
@@ -25,14 +29,17 @@ function encodeGithubPath(path: string): string {
 }
 
 export function buildGithubBlobUrl(target: RepoBlobTarget, repoPath: string): string {
-  const host = target.sourceHost === "github.com" || !target.sourceHost ? "github.com" : target.sourceHost;
+  const host =
+    target.sourceHost === "github.com" || !target.sourceHost ? "github.com" : target.sourceHost;
   const clean = repoPath.replace(/^\/+/, "");
   return `https://${host}/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repository)}/blob/${encodeURIComponent(target.headSha)}/${encodeGithubPath(clean)}`;
 }
 
 function formatNodeShape(node: DiagramNode): string {
   const label = escapeMermaidText(node.label);
-  const subtitle = node.path ? `<br/>${escapeMermaidText(node.path.split("/").slice(-2).join("/"))}` : "";
+  const subtitle = node.path
+    ? `<br/>${escapeMermaidText(node.path.split("/").slice(-2).join("/"))}`
+    : "";
   const full = `"${label}${subtitle}"`;
   switch (node.shape) {
     case "database":
@@ -49,10 +56,7 @@ function formatNodeShape(node: DiagramNode): string {
 }
 
 /** Compiles a validated DiagramGraph into GitHub-safe Mermaid with clickable source links. */
-export function compileDiagramToMermaid(
-  graph: DiagramGraph,
-  target: RepoBlobTarget,
-): string {
+export function compileDiagramToMermaid(graph: DiagramGraph, target: RepoBlobTarget): string {
   const direction = graph.nodes.length > 10 ? "TD" : "LR";
   const lines: string[] = [`flowchart ${direction}`];
 
@@ -105,7 +109,9 @@ export function compileDiagramToMermaid(
 
   lines.push("  classDef modified fill:#fff7ed,stroke:#d5683e,stroke-width:2px,color:#18181b;");
   lines.push("  classDef existing fill:#f4f4f5,stroke:#52525b,stroke-width:1px,color:#18181b;");
-  lines.push("  classDef external fill:#eef2ff,stroke:#6366f1,stroke-width:1px,stroke-dasharray:4 2,color:#18181b;");
+  lines.push(
+    "  classDef external fill:#eef2ff,stroke:#6366f1,stroke-width:1px,stroke-dasharray:4 2,color:#18181b;",
+  );
 
   if (changedIds.length > 0) lines.push(`  class ${changedIds.join(",")} modified;`);
   if (existingIds.length > 0) lines.push(`  class ${existingIds.join(",")} existing;`);

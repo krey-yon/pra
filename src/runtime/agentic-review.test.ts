@@ -105,7 +105,8 @@ test("diff context filters lockfiles/assets, numbers hunks, prioritizes, and gro
   expect(classifyIgnoredPath("assets/logo.png")).toBe("binary/media asset");
   expect(classifyIgnoredPath("src/app.ts")).toBeNull();
 
-  const patch = "@@ -10,3 +10,4 @@ function check()\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;\n return a;";
+  const patch =
+    "@@ -10,3 +10,4 @@ function check()\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;\n return a;";
   const hunks = parsePatchHunks(patch);
   expect(hunks.changedLines).toEqual([11, 12]);
   expect(hunks.hunkRightLines).toEqual([10, 11, 12, 13]);
@@ -148,7 +149,12 @@ test("parseAndAnchorReview parses fenced JSON and allows hunk context lines whil
     JSON.stringify({
       summary: "Found issue<!-- strip-me -->",
       findings: [
-        { path: "./src/auth.ts", line: 10, body: "Missing auth guard before call", severity: "high" },
+        {
+          path: "./src/auth.ts",
+          line: 10,
+          body: "Missing auth guard before call",
+          severity: "high",
+        },
       ],
     }),
     "```",
@@ -179,7 +185,9 @@ test("agent loop executes repo tools across multiple turns, compacts stale outpu
       content: "  1 | export function checkTenant(id: string) {\n  2 | " + "x".repeat(500),
     })),
     searchCode: vi.fn(async () => [{ path: "src/caller.ts", fragment: "checkTenant(input.id)" }]),
-    listDirectory: vi.fn(async () => [{ name: "auth.ts", path: "src/auth.ts", type: "file" as const }]),
+    listDirectory: vi.fn(async () => [
+      { name: "auth.ts", path: "src/auth.ts", type: "file" as const },
+    ]),
   };
 
   let callCount = 0;
@@ -189,7 +197,12 @@ test("agent loop executes repo tools across multiple turns, compacts stale outpu
       return msg(
         [
           { type: "toolCall", id: "tc-1", name: "read_file", arguments: { path: "src/auth.ts" } },
-          { type: "toolCall", id: "tc-2", name: "search_code", arguments: { query: "checkTenant" } },
+          {
+            type: "toolCall",
+            id: "tc-2",
+            name: "search_code",
+            arguments: { query: "checkTenant" },
+          },
         ],
         "toolUse",
         { input: 100, output: 30 },
@@ -282,7 +295,9 @@ test("agent loop executes repo tools across multiple turns, compacts stale outpu
   ];
   const compacted = compactMessages(longHistory, 200);
   const oldTool = compacted[2] as Extract<(typeof compacted)[number], { role: "toolResult" }>;
-  expect((oldTool.content[0] as { text: string }).text).toContain("Compacted earlier read_file output");
+  expect((oldTool.content[0] as { text: string }).text).toContain(
+    "Compacted earlier read_file output",
+  );
 });
 
 test("filterFindings deduplicates prior memory/bot comments and reflectOnFindings drops false positives", async () => {
@@ -328,10 +343,30 @@ test("filterFindings deduplicates prior memory/bot comments and reflectOnFinding
   };
 
   const candidates = [
-    { path: "src/db.ts", line: 16, body: "SQL query concatenates userId on line 16", severity: "high" as const },
-    { path: "src/auth.ts", line: 1, body: "Token signature check skips expiry verification", severity: "medium" as const },
-    { path: "src/auth.ts", line: 5, body: "Unchecked redirect allows SSRF to internal metadata", severity: "high" as const },
-    { path: "src/auth.ts", line: 8, body: "Minor variable naming inconsistency", severity: "low" as const },
+    {
+      path: "src/db.ts",
+      line: 16,
+      body: "SQL query concatenates userId on line 16",
+      severity: "high" as const,
+    },
+    {
+      path: "src/auth.ts",
+      line: 1,
+      body: "Token signature check skips expiry verification",
+      severity: "medium" as const,
+    },
+    {
+      path: "src/auth.ts",
+      line: 5,
+      body: "Unchecked redirect allows SSRF to internal metadata",
+      severity: "high" as const,
+    },
+    {
+      path: "src/auth.ts",
+      line: 8,
+      body: "Minor variable naming inconsistency",
+      severity: "low" as const,
+    },
   ];
 
   const { findings, suppressedCount } = filterFindings(candidates, snapshot, {
@@ -414,9 +449,10 @@ test("createGeneration runs ReAct + reflection cleanly when repoTools are suppli
   const complete = vi.fn(async () => {
     turn++;
     if (turn === 1) {
-      return msg([
-        { type: "toolCall", id: "t1", name: "read_file", arguments: { path: "src/a.ts" } },
-      ], "toolUse");
+      return msg(
+        [{ type: "toolCall", id: "t1", name: "read_file", arguments: { path: "src/a.ts" } }],
+        "toolUse",
+      );
     }
     if (turn === 2) {
       return msg([
@@ -493,7 +529,8 @@ test("risk profiler activates domain passes matching changed paths and APIs", as
   const risk = buildRiskProfile([
     {
       path: "src/auth/session.ts",
-      patch: "@@ -1 +1 @@\n+export async function verifySession(token: string) { await Promise.all([]); }",
+      patch:
+        "@@ -1 +1 @@\n+export async function verifySession(token: string) { await Promise.all([]); }",
       changedLines: [1],
     },
     {
@@ -515,7 +552,8 @@ test("symbol impact pre-pass resolves callers and test files into <change_impact
   const files = [
     {
       path: "src/billing/charge.ts",
-      patch: "@@ -10,2 +10,3 @@\n+export async function chargeCustomer(id: string) {\n+  return id;\n+}",
+      patch:
+        "@@ -10,2 +10,3 @@\n+export async function chargeCustomer(id: string) {\n+  return id;\n+}",
       changedLines: [10, 11, 12],
     },
   ];
@@ -596,34 +634,35 @@ test("evidence verification drops refuted and unverified findings lacking trigge
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     },
     signal: AbortSignal.timeout(1000),
-    complete: async () => msg([
-      {
-        type: "text",
-        text: JSON.stringify({
-          decisions: [
-            {
-              index: 0,
-              keep: true,
-              evidence_status: "confirmed",
-              trigger_condition: "Empty payload throws TypeError",
-              severity: "high",
-            },
-            {
-              index: 1,
-              keep: true,
-              evidence_status: "unverified",
-              trigger_condition: "",
-            },
-            {
-              index: 2,
-              keep: true,
-              evidence_status: "refuted",
-              trigger_condition: "Guarded above",
-            },
-          ],
-        }),
-      },
-    ]),
+    complete: async () =>
+      msg([
+        {
+          type: "text",
+          text: JSON.stringify({
+            decisions: [
+              {
+                index: 0,
+                keep: true,
+                evidence_status: "confirmed",
+                trigger_condition: "Empty payload throws TypeError",
+                severity: "high",
+              },
+              {
+                index: 1,
+                keep: true,
+                evidence_status: "unverified",
+                trigger_condition: "",
+              },
+              {
+                index: 2,
+                keep: true,
+                evidence_status: "refuted",
+                trigger_condition: "Guarded above",
+              },
+            ],
+          }),
+        },
+      ]),
   });
 
   expect(res.droppedCount).toBe(2);
@@ -634,9 +673,18 @@ test("evidence verification drops refuted and unverified findings lacking trigge
 
 test("semantic reference check excludes comments/strings and verifies real code usage", async () => {
   const { verifySymbolReferenceInCode } = await import("./symbol-impact.ts");
-  expect(verifySymbolReferenceInCode(`// chargeCustomer is deprecated\nconst s = "chargeCustomer()";`, "chargeCustomer")).toBe(false);
-  expect(verifySymbolReferenceInCode(`import { chargeCustomer } from "./charge";`, "chargeCustomer")).toBe(true);
-  expect(verifySymbolReferenceInCode(`await billing.chargeCustomer(req.id);`, "chargeCustomer")).toBe(true);
+  expect(
+    verifySymbolReferenceInCode(
+      `// chargeCustomer is deprecated\nconst s = "chargeCustomer()";`,
+      "chargeCustomer",
+    ),
+  ).toBe(false);
+  expect(
+    verifySymbolReferenceInCode(`import { chargeCustomer } from "./charge";`, "chargeCustomer"),
+  ).toBe(true);
+  expect(
+    verifySymbolReferenceInCode(`await billing.chargeCustomer(req.id);`, "chargeCustomer"),
+  ).toBe(true);
 });
 
 test("deterministic citation verifier drops phantom symbols and broken suggestion fences", async () => {

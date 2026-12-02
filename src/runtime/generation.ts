@@ -92,7 +92,10 @@ function getModel(config: ModelConfig): Model<Api> {
   });
 }
 
-function addUsage(base: ModelUsage | null, extra: ModelUsage | null | undefined): ModelUsage | null {
+function addUsage(
+  base: ModelUsage | null,
+  extra: ModelUsage | null | undefined,
+): ModelUsage | null {
   if (!extra) return base;
   if (!base) return extra;
   return {
@@ -330,8 +333,7 @@ async function generateReview(options: {
   } else {
     for (let i = 0; i < bundles.length; i++) {
       const bundleFiles = bundles[i]!;
-      const bundleLabel =
-        bundles.length > 1 ? `Batch ${i + 1} of ${bundles.length}` : undefined;
+      const bundleLabel = bundles.length > 1 ? `Batch ${i + 1} of ${bundles.length}` : undefined;
       const packed = formatContextPrompt({
         run,
         snapshot,

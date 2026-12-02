@@ -155,11 +155,7 @@ async function executeRepoTool(
       }
       const res = await repoTools.readFile(filePath, ref, startLine, endLine, signal);
       if (!res) {
-        return toolResult(
-          call,
-          `File unavailable or unreadable at ${ref}: ${filePath}`,
-          true,
-        );
+        return toolResult(call, `File unavailable or unreadable at ${ref}: ${filePath}`, true);
       }
       return toolResult(
         call,
@@ -189,7 +185,9 @@ async function executeRepoTool(
       if (entries.length === 0) {
         return toolResult(call, `Directory empty or unavailable: ${dirPath || "/"}`, false);
       }
-      const formatted = entries.map((e) => `${e.type === "dir" ? "[dir]" : "[file]"} ${e.path}`).join("\n");
+      const formatted = entries
+        .map((e) => `${e.type === "dir" ? "[dir]" : "[file]"} ${e.path}`)
+        .join("\n");
       return toolResult(call, formatted, false);
     }
 

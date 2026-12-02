@@ -95,7 +95,9 @@ export function asciiTimeline(
   input.events.forEach((event, index) => {
     const mark = event.state === "next" ? "○" : event.state === "now" ? "◐" : "●";
     const last = index === input.events.length - 1;
-    lines.push(`${mark}  ${col(sanitizeAsciiText(event.date), dates)}  ${sanitizeAsciiText(event.label)}`);
+    lines.push(
+      `${mark}  ${col(sanitizeAsciiText(event.date), dates)}  ${sanitizeAsciiText(event.label)}`,
+    );
     if (event.note) {
       wrapText(event.note, noteWidth).forEach((line) =>
         lines.push(`${last ? " " : "│"}${indent.slice(1)}${line}`),
@@ -107,7 +109,12 @@ export function asciiTimeline(
   return frameAscii(input.title, lines, { frame: input.frame });
 }
 
-export type CheckLine = { label: string; done?: boolean; note?: string; items?: readonly CheckLine[] };
+export type CheckLine = {
+  label: string;
+  done?: boolean;
+  note?: string;
+  items?: readonly CheckLine[];
+};
 
 export function asciiCheck(
   input: { title: string; items: readonly CheckLine[] } & GraphRenderOptions,
@@ -146,16 +153,17 @@ export function asciiTree(
       const last = index === nodes.length - 1;
       const branch = last ? "└── " : "├── ";
       const nextPrefix = prefix + (last ? "    " : "│   ");
-      rawEntries.push({ prefix: prefix + branch, label: sanitizeAsciiText(node.label), note: node.note });
+      rawEntries.push({
+        prefix: prefix + branch,
+        label: sanitizeAsciiText(node.label),
+        note: node.note,
+      });
       if (node.children?.length) walk(node.children, nextPrefix);
     });
   };
   walk(input.nodes, "");
 
-  const labelCol = Math.min(
-    36,
-    colWidth(rawEntries.map((entry) => entry.prefix + entry.label)),
-  );
+  const labelCol = Math.min(36, colWidth(rawEntries.map((entry) => entry.prefix + entry.label)));
   for (const entry of rawEntries) {
     const left = entry.prefix + entry.label;
     if (entry.note) {

@@ -11,7 +11,12 @@ import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 import { fmtDateTime, fmtNumber, safeGithubUrl } from "../api.ts";
 import type { ReviewRun } from "../types.ts";
-import { KeyValueRow, ResponsiveTable, StatusToken, useIsNarrowViewport } from "./ConsoleLayout.tsx";
+import {
+  KeyValueRow,
+  ResponsiveTable,
+  StatusToken,
+  useIsNarrowViewport,
+} from "./ConsoleLayout.tsx";
 
 interface ReviewRunRow extends Record<string, unknown> {
   id: string;
@@ -42,12 +47,7 @@ export function ReviewRunsTable({
             paddingBlock={3}
           >
             <VStack gap={0.5} hAlign="start" className="strivon-flex-min0">
-              <Link
-                color="primary"
-                weight="semibold"
-                isStandalone
-                onClick={() => onSelectRun(run)}
-              >
+              <Link color="primary" weight="semibold" isStandalone onClick={() => onSelectRun(run)}>
                 {run.owner}/{run.repository} #{run.prNumber}
               </Link>
               <Text size="sm" color="secondary" hasTabularNumbers>
@@ -69,12 +69,7 @@ export function ReviewRunsTable({
       width: proportional(2.4),
       renderCell: ({ run }) => (
         <VStack gap={0.5} hAlign="start">
-          <Link
-            color="primary"
-            weight="semibold"
-            isStandalone
-            onClick={() => onSelectRun(run)}
-          >
+          <Link color="primary" weight="semibold" isStandalone onClick={() => onSelectRun(run)}>
             {run.owner}/{run.repository} #{run.prNumber}
           </Link>
           <Text type="code" size="sm" color="secondary" hasTabularNumbers>
@@ -193,7 +188,11 @@ export function ReviewRunDrawer({
           {onViewFindings ? (
             <>
               <Divider />
-              <Button variant="secondary" label="View published findings" onClick={onViewFindings} />
+              <Button
+                variant="secondary"
+                label="View published findings"
+                onClick={onViewFindings}
+              />
             </>
           ) : null}
         </VStack>

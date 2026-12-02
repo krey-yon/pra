@@ -32,9 +32,7 @@ const htmlHeaders = {
 
 export function createPoolTriggerEnqueue(pool: Pool): TriggerEnqueue {
   return async (payload) => {
-    const bodySha256 = createHash("sha256")
-      .update(JSON.stringify(payload))
-      .digest("hex");
+    const bodySha256 = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
     return acceptWebhookDelivery(pool, {
       deliveryId: `trigger:${payload.nonce}:${payload.action}`,
       event: "signed_trigger",
@@ -93,7 +91,11 @@ export async function handlePublicActionRoute(options: {
   if (path !== "/actions/trigger") return false;
 
   if (!triggerSecret) {
-    writeHtml(res, 503, renderTriggerPage("Unavailable", "Signed PR triggers are not configured on this instance."));
+    writeHtml(
+      res,
+      503,
+      renderTriggerPage("Unavailable", "Signed PR triggers are not configured on this instance."),
+    );
     return true;
   }
 
@@ -101,7 +103,14 @@ export async function handlePublicActionRoute(options: {
     const token = parsedUrl.searchParams.get("token") ?? "";
     const payload = verifyTriggerToken(token, triggerSecret);
     if (!payload) {
-      writeHtml(res, 400, renderTriggerPage("Invalid or Expired Link", "This Strivon trigger link is invalid or has expired. Comment the slash command directly on the PR."));
+      writeHtml(
+        res,
+        400,
+        renderTriggerPage(
+          "Invalid or Expired Link",
+          "This Strivon trigger link is invalid or has expired. Comment the slash command directly on the PR.",
+        ),
+      );
       return true;
     }
     const proof = signConfirmProof(token, triggerSecret);
@@ -126,7 +135,11 @@ export async function handlePublicActionRoute(options: {
   if (req.method === "POST") {
     const raw = await readRawBody(req, 16_384).catch(() => null);
     if (!raw) {
-      writeHtml(res, 400, renderTriggerPage("Invalid Request", "Could not read confirmation payload."));
+      writeHtml(
+        res,
+        400,
+        renderTriggerPage("Invalid Request", "Could not read confirmation payload."),
+      );
       return true;
     }
     const form = new URLSearchParams(raw.toString("utf8"));
@@ -134,7 +147,14 @@ export async function handlePublicActionRoute(options: {
     const proof = form.get("proof") ?? "";
     const payload = verifyTriggerToken(token, triggerSecret);
     if (!payload || !verifyConfirmProof(token, proof, triggerSecret)) {
-      writeHtml(res, 403, renderTriggerPage("Verification Failed", "Trigger confirmation expired or failed signature checks."));
+      writeHtml(
+        res,
+        403,
+        renderTriggerPage(
+          "Verification Failed",
+          "Trigger confirmation expired or failed signature checks.",
+        ),
+      );
       return true;
     }
 
@@ -149,7 +169,11 @@ export async function handlePublicActionRoute(options: {
     return true;
   }
 
-  writeHtml(res, 405, renderTriggerPage("Method Not Allowed", "Use GET or POST on this trigger route."));
+  writeHtml(
+    res,
+    405,
+    renderTriggerPage("Method Not Allowed", "Use GET or POST on this trigger route."),
+  );
   return true;
 }
 

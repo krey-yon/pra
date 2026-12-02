@@ -391,7 +391,12 @@ test("fault injection: lease loss before publication blocks write and preserves 
         reconcile: vi.fn(async () => ({ kind: "absent" as const })),
       },
       generation: {
-        generate: vi.fn(async () => ({ body: "Summary", findings: [], partial: false, usage: null })),
+        generate: vi.fn(async () => ({
+          body: "Summary",
+          findings: [],
+          partial: false,
+          usage: null,
+        })),
       },
     }),
   ).rejects.toMatchObject({ code: "lease_lost" });
@@ -419,7 +424,12 @@ test("fault injection: ambiguous publish transitions to unknown then reconciles 
     attempts: 0,
   });
 
-  const generate = vi.fn(async () => ({ body: "Review", findings: [], partial: false, usage: null }));
+  const generate = vi.fn(async () => ({
+    body: "Review",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
   const publish = vi.fn(async () => {
     throw new Error("socket hang up after HTTP request sent");
   });
@@ -496,7 +506,12 @@ test("fault injection: preflight PublicationNotSent, stale head move, permanent 
         reconcile: vi.fn(async () => ({ kind: "absent" as const })),
       },
       generation: {
-        generate: vi.fn(async () => ({ body: "Summary", findings: [], partial: false, usage: null })),
+        generate: vi.fn(async () => ({
+          body: "Summary",
+          findings: [],
+          partial: false,
+          usage: null,
+        })),
       },
     }),
   ).rejects.toMatchObject({ code: "publication_not_sent" });
@@ -556,5 +571,8 @@ test("fault injection: preflight PublicationNotSent, stale head move, permanent 
       },
     }),
   ).rejects.toMatchObject({ code: "model_request_failed" });
-  expect(transient.store.releaseRun).toHaveBeenCalledWith(expect.anything(), "model_request_failed");
+  expect(transient.store.releaseRun).toHaveBeenCalledWith(
+    expect.anything(),
+    "model_request_failed",
+  );
 });

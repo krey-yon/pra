@@ -254,7 +254,14 @@ test("ReAct loop handles missing tool files gracefully, injects toolChoice none 
           model: "fixture",
           stopReason: "toolUse",
           timestamp: Date.now(),
-          usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          usage: {
+            input: 10,
+            output: 10,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 20,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
           content: [
             { type: "toolCall", id: "t1", name: "read_file", arguments: { path: "missing.ts" } },
             { type: "toolCall", id: "t2", name: "read_file", arguments: { path: "big.ts" } },
@@ -269,7 +276,14 @@ test("ReAct loop handles missing tool files gracefully, injects toolChoice none 
           model: "fixture",
           stopReason: "toolUse",
           timestamp: Date.now(),
-          usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          usage: {
+            input: 10,
+            output: 10,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 20,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
           content: [
             { type: "toolCall", id: "t3", name: "list_directory", arguments: { path: "src" } },
           ],

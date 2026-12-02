@@ -207,7 +207,7 @@ export function groupFilesForReview(
   const buckets = new Map<string, SnapshotFile[]>();
   for (const file of files) {
     const parts = file.path.split("/");
-    const key = parts.length >= 2 ? `${parts[0]}/${parts[1]}` : parts[0] ?? "root";
+    const key = parts.length >= 2 ? `${parts[0]}/${parts[1]}` : (parts[0] ?? "root");
     const list = buckets.get(key) ?? [];
     list.push(file);
     buckets.set(key, list);

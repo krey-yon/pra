@@ -4,7 +4,15 @@ import { enforceGitHubCommentBudget, selectCommentPlan } from "./composer.ts";
 test("selectCommentPlan keeps trivial PRs minimal and prevents dual verdict banners", () => {
   const trivial = selectCommentPlan({
     command: "review",
-    files: [{ path: "README.md", patch: "@@ -1 +1 @@\n-a\n+b", changedLines: [1], additions: 1, deletions: 1 }],
+    files: [
+      {
+        path: "README.md",
+        patch: "@@ -1 +1 @@\n-a\n+b",
+        changedLines: [1],
+        additions: 1,
+        deletions: 1,
+      },
+    ],
     findings: [],
     riskCategories: [],
     hasPublicAssetHost: true,

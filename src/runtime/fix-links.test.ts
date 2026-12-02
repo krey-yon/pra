@@ -47,10 +47,12 @@ test("formatPromptToggleBlock wraps redacted prompt cleanly in details", () => {
   expect(block).toContain("<details>");
   expect(block).toContain("<summary>Prompt To Fix With AI</summary>");
   expect(block).not.toContain("supersecret");
-  expect(buildAiFixPrompt({
-    owner: "acme",
-    repository: "widget",
-    prNumber: 7,
-    finding: { path: "src/db.ts", line: 9, severity: "medium", body: "Check null." },
-  })).toContain("Path: src/db.ts");
+  expect(
+    buildAiFixPrompt({
+      owner: "acme",
+      repository: "widget",
+      prNumber: 7,
+      finding: { path: "src/db.ts", line: 9, severity: "medium", body: "Check null." },
+    }),
+  ).toContain("Path: src/db.ts");
 });

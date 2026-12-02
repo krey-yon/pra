@@ -16,7 +16,9 @@ test("computeMergeSignal awards A+ for clean tested PR and F for high security f
   expect(clean.fileGrades[0]?.path).toBe("src/app.ts");
 
   const risky = computeMergeSignal({
-    files: [{ path: "src/auth/session.ts", patch: "", changedLines: [10], additions: 40, deletions: 2 }],
+    files: [
+      { path: "src/auth/session.ts", patch: "", changedLines: [10], additions: 40, deletions: 2 },
+    ],
     findings: [{ path: "src/auth/session.ts", line: 10, body: "Bypass", severity: "high" }],
     riskCategories: ["security_auth"],
     partial: false,

@@ -47,9 +47,7 @@ export function decideCommentVisuals(options: {
     : "text_pill";
 
   const canSignTriggers =
-    hasPublicAssetHost &&
-    Boolean(options.hasTriggerSecret) &&
-    options.enableTriggers !== false;
+    hasPublicAssetHost && Boolean(options.hasTriggerSecret) && options.enableTriggers !== false;
 
   return {
     plan,

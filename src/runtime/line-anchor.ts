@@ -133,7 +133,10 @@ export function parseAndAnchorReview(
         : "";
     const category =
       typeof rawFinding.category === "string"
-        ? cleanHtmlComments(rawFinding.category).replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase().slice(0, 32)
+        ? cleanHtmlComments(rawFinding.category)
+            .replace(/[^a-zA-Z0-9_-]/g, "")
+            .toLowerCase()
+            .slice(0, 32)
         : "";
     const key = `${targetFile.path}:${anchoredLine}:${cleanedBody}`;
     if (!seen.has(key)) {

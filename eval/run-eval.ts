@@ -70,7 +70,10 @@ async function main() {
   }
 
   const summary = summarizeEval(scores);
-  console.log("\nBenchmark Summary:", JSON.stringify({ mode: live ? "live" : "offline", ...summary }, null, 2));
+  console.log(
+    "\nBenchmark Summary:",
+    JSON.stringify({ mode: live ? "live" : "offline", ...summary }, null, 2),
+  );
   if (summary.casesPassed !== summary.casesTotal) {
     process.exitCode = 1;
   }

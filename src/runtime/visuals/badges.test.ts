@@ -27,7 +27,11 @@ test("isPublicCamoReachableUrl rejects localhost, http, and raw IPs", () => {
 });
 
 test("renderBadgePictureHtml produces dark and light picture sources", () => {
-  const html = renderBadgePictureHtml("https://strivon.example.com/", "fix-claude", "Fix in Claude");
+  const html = renderBadgePictureHtml(
+    "https://strivon.example.com/",
+    "fix-claude",
+    "Fix in Claude",
+  );
   expect(html).toContain("prefers-color-scheme: dark");
   expect(html).toContain("https://strivon.example.com/assets/badges/fix-claude.svg?theme=dark");
 });

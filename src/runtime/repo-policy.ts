@@ -94,7 +94,8 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     } else if (key === "fail_on" || key === "fail_on_severity") {
       const lower = unquote(val).toLowerCase();
       if (lower === "none" || lower === "off") policy.failOnSeverity = "none";
-      else if (lower === "low" || lower === "medium" || lower === "high") policy.failOnSeverity = lower;
+      else if (lower === "low" || lower === "medium" || lower === "high")
+        policy.failOnSeverity = lower;
     } else if (key === "verify_findings") {
       if (val === "false") policy.verifyFindings = false;
       else if (val === "true") policy.verifyFindings = true;
@@ -132,12 +133,7 @@ export function matchGlob(pattern: string, filePath: string): boolean {
   return matchSegments(patSegments, 0, pathSegments, 0);
 }
 
-function matchSegments(
-  pat: string[],
-  pi: number,
-  path: string[],
-  si: number,
-): boolean {
+function matchSegments(pat: string[], pi: number, path: string[], si: number): boolean {
   while (pi < pat.length) {
     const token = pat[pi]!;
     if (token === "**") {

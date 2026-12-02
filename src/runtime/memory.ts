@@ -290,12 +290,7 @@ export class PostgresAgentMemory implements MemoryGateway {
          WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
            AND file_path=$6 AND status='open'
          ORDER BY ABS(line - $7) ASC, updated_at DESC LIMIT 1`,
-        [
-          ...repoScope,
-          run.prNumber,
-          run.commentPath,
-          run.commentLine ?? 0,
-        ],
+        [...repoScope, run.prNumber, run.commentPath, run.commentLine ?? 0],
       );
       const target = openRows.rows[0];
       if (target) {

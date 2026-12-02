@@ -143,7 +143,9 @@ test("generatePrDiagram retries on invalid output and compiles verified GitHub M
 
   expect(calls).toBe(2);
   expect(out.diagram.mermaid).toContain("click svc");
-  expect(out.diagram.mermaid).toContain("https://github.com/krey-yon/Aira_Cloud/blob/2d2d0e5/src/agent/agent.service.ts");
+  expect(out.diagram.mermaid).toContain(
+    "https://github.com/krey-yon/Aira_Cloud/blob/2d2d0e5/src/agent/agent.service.ts",
+  );
   expect(out.diagram.tree).toContain("[ MODULE TREE ]");
   expect(out.diagram.sourceLinks).toHaveLength(2);
 });

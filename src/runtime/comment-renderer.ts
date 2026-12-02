@@ -1,22 +1,9 @@
-import type {
-  Finding,
-  GeneratedOutput,
-  Run,
-  SnapshotFile,
-} from "../execution/contracts.ts";
-import {
-  buildClaudeFixUrl,
-  buildCodexFixUrl,
-  formatPromptToggleBlock,
-} from "./fix-links.ts";
+import type { Finding, GeneratedOutput, Run, SnapshotFile } from "../execution/contracts.ts";
+import { buildClaudeFixUrl, buildCodexFixUrl, formatPromptToggleBlock } from "./fix-links.ts";
 import { enforceGitHubCommentBudget } from "./mdxcn/composer.ts";
 import { fence } from "./mdxcn/frame.ts";
 import { asciiCheck, type CheckLine } from "./mdxcn/graphs.ts";
-import {
-  asciiMergeSignal,
-  asciiModuleTree,
-  type GradeLetter,
-} from "./mdxcn/strivon-components.ts";
+import { asciiMergeSignal, asciiModuleTree, type GradeLetter } from "./mdxcn/strivon-components.ts";
 import { computeMergeSignal } from "./merge-signal.ts";
 import type { RiskCategory } from "./risk-profile.ts";
 import { buildTriggerActionUrl, type TriggerAction } from "./triggers/token.ts";
@@ -167,7 +154,13 @@ export function renderInlineFindingComment(options: {
 
 function renderFilesTable(
   ctx: RenderCommentContext,
-  fileGrades: { path: string; grade: string; reason: string; additions: number; deletions: number }[],
+  fileGrades: {
+    path: string;
+    grade: string;
+    reason: string;
+    additions: number;
+    deletions: number;
+  }[],
   maxVisible: number,
 ): string {
   if (fileGrades.length === 0) return "";
@@ -186,10 +179,7 @@ function renderFilesTable(
 
   const visible = fileGrades.slice(0, maxVisible);
   const hidden = fileGrades.slice(maxVisible);
-  const tableHeader = [
-    "| Grade | File | Assessment | Diff |",
-    "| :---: | :--- | :--- | ---: |",
-  ];
+  const tableHeader = ["| Grade | File | Assessment | Diff |", "| :---: | :--- | :--- | ---: |"];
   const lines = ["### Important Files Changed", "", ...tableHeader, ...visible.map(formatRow)];
 
   if (hidden.length > 0) {
@@ -296,7 +286,11 @@ export function renderPrComment(ctx: RenderCommentContext): string {
   if (decision.plan.includeVerificationCheck && files.length > 0) {
     const checkItems: CheckLine[] = [
       { label: "diff lines anchored", done: true },
-      { label: "partial coverage", done: !output.partial, note: output.partial ? "diff limits hit" : "full scope" },
+      {
+        label: "partial coverage",
+        done: !output.partial,
+        note: output.partial ? "diff limits hit" : "full scope",
+      },
       {
         label: "blocking issues",
         done: output.findings.every((f) => f.severity !== "high"),
@@ -332,12 +326,12 @@ export function renderPrComment(ctx: RenderCommentContext): string {
   return enforceGitHubCommentBudget(sections.join("\n\n"), marker);
 }
 
-function renderDescribeComment(ctx: RenderCommentContext, decision: VisualDirectorDecision): string {
+function renderDescribeComment(
+  ctx: RenderCommentContext,
+  decision: VisualDirectorDecision,
+): string {
   const files = ctx.files ?? [];
-  const sections: string[] = [
-    `## Proposed PR description`,
-    ctx.output.body.trim(),
-  ];
+  const sections: string[] = [`## Proposed PR description`, ctx.output.body.trim()];
 
   if (decision.plan.includeModuleTree && files.length > 0) {
     sections.push(

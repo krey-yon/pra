@@ -110,7 +110,11 @@ export function verifyTriggerToken(
 }
 
 /** Creates a short-lived HMAC confirmation proof binding a GET preview to its POST submit. */
-export function signConfirmProof(token: string, secret: string, nowMs: number = Date.now()): string {
+export function signConfirmProof(
+  token: string,
+  secret: string,
+  nowMs: number = Date.now(),
+): string {
   const issuedAt = Math.floor(nowMs / 1000);
   const msg = `${issuedAt}.${token}`;
   const mac = signBytes(secret, `confirm:${msg}`).toString("base64url");

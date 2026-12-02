@@ -183,11 +183,16 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     }
     if (file.size > maxBytes) return { content: "", oversized: true };
     const decoded = Buffer.from(file.content, "base64");
-    if (decoded.byteLength > maxBytes || decoded.includes(0)) return { content: "", oversized: true };
+    if (decoded.byteLength > maxBytes || decoded.includes(0))
+      return { content: "", oversized: true };
     return { content: decoded.toString("utf8"), oversized: false };
   }
 
-  async function safeOptionalArray(run: Run, path: string, signal: AbortSignal): Promise<unknown[]> {
+  async function safeOptionalArray(
+    run: Run,
+    path: string,
+    signal: AbortSignal,
+  ): Promise<unknown[]> {
     try {
       const raw = await api(run, path, signal, "GET", undefined, true);
       return Array.isArray(raw) ? raw : [];
@@ -302,9 +307,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           const needle = trimmed.toLowerCase();
           for (const file of cachedFiles) {
             if (cleanPrefix && !file.path.startsWith(cleanPrefix)) continue;
-            const matchLine = file.patch
-              .split("\n")
-              .find((l) => l.toLowerCase().includes(needle));
+            const matchLine = file.patch.split("\n").find((l) => l.toLowerCase().includes(needle));
             if (matchLine) {
               results.push({ path: file.path, fragment: matchLine.slice(0, 160) });
               if (results.length >= 10) break;
@@ -532,8 +535,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
                 ? item.original_line
                 : undefined,
           body: item.body.slice(0, 800),
-          inReplyToId:
-            typeof item.in_reply_to_id === "number" ? item.in_reply_to_id : undefined,
+          inReplyToId: typeof item.in_reply_to_id === "number" ? item.in_reply_to_id : undefined,
         });
       }
 
@@ -544,9 +546,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         const r = cr as Record<string, unknown>;
         if (typeof r.name !== "string" || typeof r.status !== "string") continue;
         const output =
-          r.output && typeof r.output === "object"
-            ? (r.output as Record<string, unknown>)
-            : null;
+          r.output && typeof r.output === "object" ? (r.output as Record<string, unknown>) : null;
         checkRuns.push({
           name: r.name,
           status: r.status,
@@ -716,7 +716,12 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       return { kind: "unknown" };
     },
 
-    async publishCheckRun(run, status, outcome, signal = AbortSignal.timeout(10_000)): Promise<void> {
+    async publishCheckRun(
+      run,
+      status,
+      outcome,
+      signal = AbortSignal.timeout(10_000),
+    ): Promise<void> {
       if (!run.headSha) return;
       try {
         await api(
