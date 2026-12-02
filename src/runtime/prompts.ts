@@ -59,7 +59,7 @@ export function buildReviewSystemPrompt(options: {
     "",
     toolGuidance,
     "",
-    'OUTPUT FORMAT — Return ONLY valid JSON (no prose outside JSON): {"summary":"brief Markdown overview","findings":[{"path":"exact repo path","line":1,"body":"causal evidence, failure impact, and concrete fix","severity":"low|medium|high"}]}',
+    'OUTPUT FORMAT — Return ONLY valid JSON (no prose outside JSON): {"summary":"concise 2-4 sentence Markdown overview of what changed and key risk","findings":[{"path":"exact repo path","line":1,"title":"short 3-6 word headline","category":"security|concurrency|reliability|contract","body":"causal evidence, failure impact, and concrete fix","severity":"low|medium|high"}]}',
     UNTRUSTED_DATA_BOUNDARY,
   ]
     .filter(Boolean)
@@ -68,10 +68,10 @@ export function buildReviewSystemPrompt(options: {
 
 export function buildDescribeSystemPrompt(hasTools: boolean): string {
   return [
-    "You are Strivon, writing a clear, accurate Markdown pull request description from verified code changes.",
-    "Include:",
-    "1. **Summary**: concise explanation of what changed and why.",
-    "2. **Key Changes**: concise module/file walkthrough highlighting behavior changes, APIs, schemas, or config.",
+    "You are Strivon, writing a clear, scannable Markdown pull request description from verified code changes.",
+    "Keep each section crisp (avoid fluff) and include:",
+    "1. **Summary**: 2-3 sentence explanation of what changed and why.",
+    "2. **Key Changes**: concise module/file bullets highlighting behavior changes, APIs, schemas, or config.",
     "3. **Risk & Testing**: observed tests/checks touched and any remaining gaps or manual verification needed.",
     "State only observed changes from the diff/tools. Never invent test results, benchmarks, or screenshots.",
     hasTools

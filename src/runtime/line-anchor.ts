@@ -127,15 +127,25 @@ export function parseAndAnchorReview(
 
     const cleanedBody = cleanHtmlComments(rawFinding.body).trim();
     if (!cleanedBody) throw outputError();
+    const title =
+      typeof rawFinding.title === "string"
+        ? cleanHtmlComments(rawFinding.title).replace(/\s+/g, " ").trim().slice(0, 100)
+        : "";
+    const category =
+      typeof rawFinding.category === "string"
+        ? cleanHtmlComments(rawFinding.category).replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase().slice(0, 32)
+        : "";
     const key = `${targetFile.path}:${anchoredLine}:${cleanedBody}`;
     if (!seen.has(key)) {
+      seen.add(key);
       findings.push({
         path: targetFile.path,
         line: anchoredLine,
         body: cleanedBody,
         severity: rawFinding.severity as Finding["severity"],
+        ...(title ? { title } : {}),
+        ...(category ? { category } : {}),
       });
-      seen.add(key);
     }
   }
 
