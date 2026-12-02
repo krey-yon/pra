@@ -22,8 +22,10 @@ import type {
 } from "../execution/contracts.ts";
 import { runBoundedAgentLoop } from "./agent-loop.ts";
 import { endpoint, invalid, type ModelConfig } from "./config.ts";
+import { generatePrDiagram } from "./diagram/generator.ts";
 import { groupFilesForReview } from "./diff-context.ts";
 import { cleanHtmlComments, parseAndAnchorReview } from "./line-anchor.ts";
+import { computeMergeSignal } from "./merge-signal.ts";
 import { reviewBudget } from "./model-budget.ts";
 import {
   buildAskSystemPrompt,
@@ -159,6 +161,36 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
           hasTools,
           signal,
         });
+      }
+
+      if (run.command === "diagram") {
+        if (hasTools && !snapshot.impactSummary && snapshot.files.length > 0 && !signal.aborted) {
+          const impact = await buildSymbolImpactSummary({
+            files: snapshot.files,
+            repoTools: snapshot.repoTools,
+            signal,
+          });
+          if (impact) snapshot.impactSummary = impact;
+        }
+        const diagResult = await generatePrDiagram({
+          run,
+          snapshot,
+          model,
+          complete,
+          provider: config.provider,
+          modelId: config.modelId,
+          budget,
+          maxTokens,
+          compactionThresholdBytes,
+          signal,
+        });
+        return {
+          body: diagResult.diagram.explanation,
+          findings: [],
+          partial: diagResult.partial,
+          usage: diagResult.usage,
+          diagram: diagResult.diagram,
+        };
       }
 
       const packed = formatContextPrompt({
@@ -332,9 +364,7 @@ async function generateReview(options: {
       const parsed = parseAndAnchorReview(res.text, packed.includedFiles, policy.maxFindings);
       totalUsage = addUsage(totalUsage, res.usage);
       collectedEvidence.push(...res.toolEvidence);
-      bundleSummaries.push(
-        bundles.length > 1 ? `**Batch ${i + 1}**: ${parsed.body}` : parsed.body,
-      );
+      bundleSummaries.push(parsed.body);
       rawFindings.push(...parsed.findings);
     }
   }
@@ -357,7 +387,8 @@ async function generateReview(options: {
     totalUsage = addUsage(totalUsage, reflected.usageDelta);
   }
 
-  let body = cleanHtmlComments(bundleSummaries.join("\n\n")).trim();
+  const uniqueSummaries = [...new Set(bundleSummaries.map((s) => s.trim()).filter(Boolean))];
+  let body = cleanHtmlComments(uniqueSummaries.join("\n\n")).trim();
   if (!body) throw outputError();
 
   if (partial) {
@@ -365,11 +396,21 @@ async function generateReview(options: {
       "\n\nCoverage is partial: some files or context were omitted by the configured review limits.";
   }
 
+  const mergeSignal = computeMergeSignal({
+    files: snapshot.files,
+    findings,
+    riskCategories: riskProfile.categories,
+    riskTags: riskProfile.summary ? riskProfile.summary.split(", ").filter(Boolean) : [],
+    partial,
+  });
+
   return {
     body,
     findings,
     partial,
     usage: totalUsage,
+    mergeSignal,
+    riskCategories: riskProfile.categories,
   };
 }
 

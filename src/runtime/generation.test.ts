@@ -284,3 +284,35 @@ test("ReAct loop handles missing tool files gracefully, injects toolChoice none 
   expect(out.toolEvidence.length).toBeGreaterThanOrEqual(2);
   expect((calls[2]!.opts as Record<string, unknown>).toolChoice).toBe("none");
 });
+
+test("generate attaches deterministic mergeSignal on review and compiles /diagram output", async () => {
+  const reviewOut = await createGeneration(config, async () =>
+    response(JSON.stringify({ summary: "Clean refactor", findings: [] })),
+  ).generate(run, snapshot, AbortSignal.timeout(1000));
+  expect(reviewOut.mergeSignal?.grade).toBe("A+");
+  expect(reviewOut.mergeSignal?.score).toBe(100);
+
+  const diagOut = await createGeneration(config, async () =>
+    response(
+      JSON.stringify({
+        explanation: "Maps src/a.ts.",
+        graph: {
+          groups: [],
+          nodes: [
+            {
+              id: "mod_a",
+              label: "Module A",
+              type: "module",
+              description: "Changed file",
+              groupId: null,
+              path: "src/a.ts",
+              shape: "box",
+            },
+          ],
+          edges: [],
+        },
+      }),
+    ),
+  ).generate({ ...run, command: "diagram" }, snapshot, AbortSignal.timeout(1000));
+  expect(diagOut.diagram?.mermaid).toContain("click mod_a");
+});
