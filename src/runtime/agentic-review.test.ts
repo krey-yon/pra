@@ -79,6 +79,8 @@ fail_on: high
 max_findings: 8
 verify_findings: true
 enable_suggestions: false
+fix_links: false
+trigger_buttons: false
 extra_instructions: |
   Always enforce org_id tenant checks on queries.
   Flag any unvalidated external URL fetches.
@@ -88,6 +90,8 @@ extra_instructions: |
   expect(policy.maxFindings).toBe(8);
   expect(policy.verifyFindings).toBe(true);
   expect(policy.enableSuggestions).toBe(false);
+  expect(policy.enableFixLinks).toBe(false);
+  expect(policy.enableTriggerButtons).toBe(false);
   expect(policy.ignorePatterns).toEqual(["**/generated/**", "docs/*.md"]);
   expect(policy.extraInstructions).toContain("org_id tenant checks");
   expect(matchGlob("**/generated/**", "src/generated/client.ts")).toBe(true);

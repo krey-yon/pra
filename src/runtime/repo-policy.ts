@@ -101,6 +101,12 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     } else if (key === "enable_suggestions") {
       if (val === "false") policy.enableSuggestions = false;
       else if (val === "true") policy.enableSuggestions = true;
+    } else if (key === "fix_links" || key === "enable_fix_links") {
+      if (val === "false") policy.enableFixLinks = false;
+      else if (val === "true") policy.enableFixLinks = true;
+    } else if (key === "trigger_buttons" || key === "enable_trigger_buttons") {
+      if (val === "false") policy.enableTriggerButtons = false;
+      else if (val === "true") policy.enableTriggerButtons = true;
     }
   }
 

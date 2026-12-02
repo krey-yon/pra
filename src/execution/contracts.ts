@@ -70,6 +70,7 @@ export type GeneratedOutput = {
   mergeSignal?: MergeSignalSummary;
   diagram?: DiagramOutput;
   riskCategories?: string[];
+  renderOptions?: { enableFixLinks?: boolean; enableTriggerButtons?: boolean };
 };
 export type Run = RunInput & {
   id: string;
@@ -113,6 +114,8 @@ export type RepoPolicy = {
   failOnSeverity?: "none" | Finding["severity"];
   verifyFindings: boolean;
   enableSuggestions: boolean;
+  enableFixLinks?: boolean;
+  enableTriggerButtons?: boolean;
 };
 export type RememberedFinding = {
   fingerprint: string;

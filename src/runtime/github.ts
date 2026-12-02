@@ -632,6 +632,8 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           marker,
           publicBaseUrl,
           triggerSecret: config.triggerSecret,
+          enableTriggers: output.renderOptions?.enableTriggerButtons,
+          enableFixLinks: output.renderOptions?.enableFixLinks,
         });
 
         if (run.command === "review") {
@@ -652,6 +654,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
                   headBranch: current.headBranch,
                   publicBaseUrl,
                   useSvgBadges,
+                  enableFixLinks: output.renderOptions?.enableFixLinks,
                 }),
               })),
             },

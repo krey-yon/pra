@@ -411,6 +411,14 @@ async function generateReview(options: {
     usage: totalUsage,
     mergeSignal,
     riskCategories: riskProfile.categories,
+    ...(policy.enableFixLinks === false || policy.enableTriggerButtons === false
+      ? {
+          renderOptions: {
+            ...(policy.enableFixLinks === false ? { enableFixLinks: false } : {}),
+            ...(policy.enableTriggerButtons === false ? { enableTriggerButtons: false } : {}),
+          },
+        }
+      : {}),
   };
 }
 
