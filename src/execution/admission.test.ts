@@ -199,4 +199,27 @@ test("supports /improve, /remember, /forget, and pull_request_review_comment rep
     question: "auth flow",
     dedupeKey: "comment:26:diagram",
   });
+
+  expect(
+    planRuns(
+      "github.com",
+      {
+        kind: "signed_trigger",
+        payload: {
+          ...common,
+          prNumber: 9,
+          headSha: "deadbeef",
+          action: "improve",
+          nonce: "n123",
+        },
+      },
+      policy,
+    )[0],
+  ).toMatchObject({
+    command: "review",
+    reviewMode: "improve",
+    requestedHead: "deadbeef",
+    actor: null,
+    dedupeKey: "trigger:n123:improve",
+  });
 });

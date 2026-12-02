@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { NetworkStore } from "./network.ts";
+import { createPoolTriggerEnqueue, handlePublicActionRoute } from "./action-routes.ts";
 import { timingSafeEqual } from "node:crypto";
 import { AppError } from "../errors/app-error.ts";
 import { readRawBody } from "../github/webhook/raw-body.ts";
@@ -80,7 +81,12 @@ export class ConsoleServer {
   }
   async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const path = (req.url ?? "/").split("?")[0]!;
+    const isPublicAction =
+      path.startsWith("/assets/badges/") ||
+      path === "/visuals/verdict.svg" ||
+      path === "/actions/trigger";
     if (
+      !isPublicAction &&
       !path.startsWith("/api/") &&
       path !== "/internal/tls/allow" &&
       !Object.hasOwn(assetFiles, path) &&
@@ -106,6 +112,17 @@ export class ConsoleServer {
         return true;
       }
       const origin = await this.assertHost(req);
+      if (
+        isPublicAction &&
+        (await handlePublicActionRoute({
+          req,
+          res,
+          triggerSecret: this.options.encryptionKey,
+          enqueueTrigger: createPoolTriggerEnqueue(this.options.pool),
+        }))
+      ) {
+        return true;
+      }
       if (req.method === "GET" && Object.hasOwn(assetFiles, path)) {
         const [file, type] = assetFiles[path as keyof typeof assetFiles];
         let value = this.assets.get(path);

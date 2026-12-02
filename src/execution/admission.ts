@@ -148,6 +148,56 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
     ];
   }
 
+  if (dispatch.kind === "signed_trigger") {
+    const prNumber = p.prNumber;
+    const headSha = text(p.headSha);
+    const action = text(p.action);
+    const nonce = text(p.nonce);
+    if (!positive(prNumber) || !headSha || !action || !nonce) return [];
+    if (action === "diagram") {
+      return [
+        {
+          ...common,
+          prNumber,
+          command: "diagram",
+          requestedHead: headSha,
+          actor: null,
+          question: null,
+          dedupeKey: `trigger:${nonce}:diagram`,
+        },
+      ];
+    }
+    if (action === "describe") {
+      if (policy.featureDescribe === "off") return [];
+      return [
+        {
+          ...common,
+          prNumber,
+          command: "describe",
+          requestedHead: headSha,
+          actor: null,
+          question: null,
+          dedupeKey: `trigger:${nonce}:describe`,
+        },
+      ];
+    }
+    if (action === "improve" || action === "review") {
+      return [
+        {
+          ...common,
+          prNumber,
+          command: "review",
+          requestedHead: headSha,
+          actor: null,
+          question: null,
+          reviewMode: action === "improve" ? "improve" : "full",
+          dedupeKey: `trigger:${nonce}:${action}`,
+        },
+      ];
+    }
+    return [];
+  }
+
   return [];
 }
 
