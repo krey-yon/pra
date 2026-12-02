@@ -31,7 +31,7 @@ import {
   buildReviewSystemPrompt,
   formatContextPrompt,
 } from "./prompts.ts";
-import { factories } from "./provider-catalog.ts";
+import { factories, normalizeModelBaseUrl, withModelCompat } from "./provider-catalog.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
@@ -59,10 +59,13 @@ function getModel(config: ModelConfig): Model<Api> {
     .find((m) => m.id === config.modelId);
   if (known) {
     if (config.api !== undefined && config.api !== known.api) throw invalid();
-    return {
+    return withModelCompat({
       ...known,
-      baseUrl: config.baseUrl === undefined ? known.baseUrl : endpoint(config.baseUrl),
-    };
+      baseUrl:
+        config.baseUrl === undefined
+          ? known.baseUrl
+          : normalizeModelBaseUrl(endpoint(config.baseUrl), known.api),
+    });
   }
   if (
     !config.baseUrl ||
@@ -73,18 +76,18 @@ function getModel(config: ModelConfig): Model<Api> {
     config.maxTokens >= config.contextWindow
   )
     throw invalid();
-  return {
+  return withModelCompat({
     id: config.modelId,
     name: config.modelId,
     provider: config.provider,
-    baseUrl: endpoint(config.baseUrl),
+    baseUrl: normalizeModelBaseUrl(endpoint(config.baseUrl), config.api),
     api: config.api as Api,
     contextWindow: config.contextWindow,
     maxTokens: config.maxTokens,
     reasoning: false,
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  };
+  });
 }
 
 function addUsage(base: ModelUsage | null, extra: ModelUsage | null | undefined): ModelUsage | null {

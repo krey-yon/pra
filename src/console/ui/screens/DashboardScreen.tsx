@@ -175,10 +175,7 @@ export function DashboardScreen({
     {
       label: "Token usage",
       value: `${fmtCompactTokens(k.inputTokens)} in / ${fmtCompactTokens(k.outputTokens)} out`,
-      note:
-        typeof k.estimatedCostUsd === "number"
-          ? `Est. $${k.estimatedCostUsd.toFixed(2)} · Coverage ${fmtPercent(k.usageCoverage)}`
-          : `Coverage ${fmtPercent(k.usageCoverage)} · Pricing unavailable`,
+      note: `Total ${fmtCompactTokens(k.inputTokens + k.outputTokens)} tokens · Coverage ${fmtPercent(k.usageCoverage)}`,
     },
   ] as const;
 

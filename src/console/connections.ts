@@ -16,7 +16,11 @@ import { reviewBudget } from "../runtime/model-budget.ts";
 import type { ModelConfig } from "../runtime/config.ts";
 import type { ConnectionServices, GithubConnection, Repository } from "./types.ts";
 
-import { factories } from "../runtime/provider-catalog.ts";
+import {
+  factories,
+  normalizeModelBaseUrl,
+  withModelCompat,
+} from "../runtime/provider-catalog.ts";
 const protocols = {
   "openai-completions": openAICompletionsApi,
   "openai-responses": openAIResponsesApi,
@@ -70,16 +74,19 @@ function model(input: ModelConfig): Model<Api> {
     ? factories[input.provider as keyof typeof factories]().getModels()
     : [];
   const known = presetModels.find((m) => m.id === input.modelId);
+  const normalizedBaseUrl = input.baseUrl
+    ? normalizeModelBaseUrl(input.baseUrl, input.api ?? known?.api)
+    : undefined;
   if (known) {
     if (
-      (input.baseUrl && input.baseUrl !== known.baseUrl) ||
+      (normalizedBaseUrl && normalizedBaseUrl !== known.baseUrl) ||
       (input.api && input.api !== known.api)
     )
       throw invalid("Use Custom compatible endpoint to configure another model origin.");
-    return known;
+    return withModelCompat(known);
   }
   if (
-    !input.baseUrl ||
+    !normalizedBaseUrl ||
     !input.api ||
     !Object.hasOwn(protocols, input.api) ||
     !Number.isSafeInteger(input.contextWindow) ||
@@ -91,24 +98,24 @@ function model(input: ModelConfig): Model<Api> {
     throw invalid("Choose an available model, or provide a custom endpoint and model limits.");
   if (
     input.provider !== "custom" &&
-    !presetModels.some((m) => m.api === input.api && m.baseUrl === input.baseUrl)
+    !presetModels.some((m) => m.api === input.api && m.baseUrl === normalizedBaseUrl)
   ) {
     throw invalid(
       "Manual models must use this provider's trusted endpoint and a supported native protocol. Use Custom compatible endpoint for another origin.",
     );
   }
-  return {
+  return withModelCompat({
     id: input.modelId,
     name: input.modelId,
     provider: input.provider,
     api: input.api as Api,
-    baseUrl: input.baseUrl,
+    baseUrl: normalizedBaseUrl,
     reasoning: false,
     input: ["text"],
     contextWindow: input.contextWindow!,
     maxTokens: input.maxTokens!,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  };
+  });
 }
 
 /** Pinned public DNS resolution plus strict origin/redirect rules prevent browser-driven SSRF. */
@@ -457,11 +464,31 @@ export function createConnectionServices(
         }
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : "";
-        logError(`provider_test_failed:${input.provider}:${selected.api}`);
+        logError(
+          `provider_test_failed:${input.provider}:${selected.api}${detail ? `:${detail.replace(/\s+/g, " ").trim().slice(0, 180)}` : ""}`,
+        );
+        if (/\b(401|403)\b|invalid[_ ]?api[_ ]?key|authentication|unauthorized|permission[_ ]?denied/i.test(detail)) {
+          throw new AppError(
+            "provider_test_failed",
+            "Authentication failed. Check that your API key is valid and has access to this model.",
+          );
+        }
+        if (/\b404\b|model[_ ]?not[_ ]?found|does not exist/i.test(detail)) {
+          throw new AppError(
+            "provider_test_failed",
+            "Model ID was not found on this provider. Check the exact model ID or pick another model.",
+          );
+        }
         if (/\b(429|502|503|504)\b|UNAVAILABLE|overloaded|high demand|rate[_ ]?limit/i.test(detail)) {
           throw new AppError(
             "provider_test_failed",
             "The provider is temporarily unavailable or rate-limited. Retry shortly or pick another model.",
+          );
+        }
+        if (/\b400\b|invalid[_ ]?request/i.test(detail)) {
+          throw new AppError(
+            "provider_test_failed",
+            "The provider rejected the request parameters or endpoint URL. Check the model ID and API base URL.",
           );
         }
         throw new AppError(

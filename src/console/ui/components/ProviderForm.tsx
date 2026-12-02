@@ -5,8 +5,6 @@ import { Card } from "@astryxdesign/core/Card";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Popover } from "@astryxdesign/core/Popover";
-import { Slider } from "@astryxdesign/core/Slider";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
@@ -235,9 +233,6 @@ export function ProviderConnectionForm({
     }
   }
 
-  const parsedContext = Number(contextWindow) || 128_000;
-  const parsedMaxTokens = Number(maxTokens) || 4096;
-
   return (
     <Card padding={isSettings ? 4 : 5}>
       <form id="provider-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
@@ -274,25 +269,29 @@ export function ProviderConnectionForm({
               </Text>
             ) : (
               <VStack gap={3}>
-                <SelectorField
-                  id="model-choice"
-                  label="Model"
-                  hasSearch
-                  value={modelChoice}
-                  onChange={setModelChoice}
-                  options={[
-                    ...models.map((m) => ({
-                      value: m.id,
-                      label: m.name || m.id,
-                      description: `${m.id} · ${fmtNumber(m.contextWindow)} ctx`,
-                    })),
-                    {
-                      value: "__manual__",
-                      label: "Enter a model ID manually",
-                      description: "Specify custom identifier and token limits",
-                    },
-                  ]}
-                />
+                {!isCustom ? (
+                  <SelectorField
+                    id="model-choice"
+                    label="Model"
+                    hasSearch
+                    value={modelChoice}
+                    onChange={setModelChoice}
+                    options={[
+                      ...models.map((m) => ({
+                        value: m.id,
+                        label: m.name || m.id,
+                        description: `${m.id} · ${fmtNumber(m.contextWindow)} ctx`,
+                      })),
+                      {
+                        value: "__manual__",
+                        label: "Enter a model ID manually",
+                        description: "Use any model ID available on this provider",
+                      },
+                    ]}
+                  />
+                ) : (
+                  <input type="hidden" id="model-choice" name="model-choice" value="__manual__" readOnly />
+                )}
 
                 {selectedModel && !isManual ? (
                   <Text id="model-metadata" size="sm" color="secondary" hasTabularNumbers>
@@ -309,94 +308,68 @@ export function ProviderConnectionForm({
                         label="Exact model ID"
                         value={manualModelId}
                         onChange={handleManualIdChange}
-                        placeholder="e.g. deepseek-reasoner"
+                        placeholder={isCustom ? "e.g. gpt-4o-mini" : "e.g. qwen/qwen3.8-27b"}
                         autoComplete="off"
                         isRequired={isManual}
                       />
-                      <SelectorField
-                        id="model-api"
-                        label="API protocol"
-                        value={apiProtocol}
-                        onChange={handleProtocolChange}
-                        options={(protocols.length ? protocols : ["openai-completions"]).map((id) => ({
-                          value: id,
-                          label: PROTOCOL_LABELS[id] || id,
-                        }))}
+                      {isCustom || protocols.length > 1 ? (
+                        <SelectorField
+                          id="model-api"
+                          label="API protocol"
+                          value={apiProtocol}
+                          onChange={handleProtocolChange}
+                          options={(protocols.length ? protocols : ["openai-completions"]).map((id) => ({
+                            value: id,
+                            label: PROTOCOL_LABELS[id] || id,
+                          }))}
+                          isRequired={isManual}
+                        />
+                      ) : (
+                        <input type="hidden" id="model-api" name="model-api" value={apiProtocol} readOnly />
+                      )}
+                    </Grid>
+
+                    {isCustom ? (
+                      <TextInput
+                        id="model-base-url"
+                        htmlName="model-base-url"
+                        type="url"
+                        label="API base URL"
+                        value={baseUrl}
+                        onChange={setBaseUrl}
+                        placeholder="https://api.example.com/v1"
+                        description="Base URL only (trailing /chat/completions, /responses, or /messages are stripped automatically)."
+                        isRequired={isCustom}
+                      />
+                    ) : (
+                      <VStack gap={0.5}>
+                        <input type="hidden" id="model-base-url" name="model-base-url" value={baseUrl} readOnly />
+                        <Text size="sm" color="secondary">
+                          Endpoint: <Text type="code" size="sm">{baseUrl || "Loading…"}</Text> ({PROTOCOL_LABELS[apiProtocol] || apiProtocol})
+                        </Text>
+                      </VStack>
+                    )}
+
+                    <Grid columns={{ minWidth: 160, max: 2, repeat: "fit" }} gap={3}>
+                      <TextInput
+                        id="model-context-window"
+                        htmlName="model-context-window"
+                        label="Context (tokens)"
+                        value={contextWindow}
+                        onChange={setContextWindow}
+                        inputMode="numeric"
+                        isRequired={isManual}
+                      />
+                      <TextInput
+                        id="model-max-tokens"
+                        htmlName="model-max-tokens"
+                        label="Max output (tokens)"
+                        value={maxTokens}
+                        onChange={setMaxTokens}
+                        inputMode="numeric"
                         isRequired={isManual}
                       />
                     </Grid>
-
-                    <TextInput
-                      id="model-base-url"
-                      htmlName="model-base-url"
-                      type="url"
-                      label="API base URL"
-                      value={baseUrl}
-                      onChange={setBaseUrl}
-                      isReadOnly={!isCustom}
-                      placeholder="https://your-provider.example/v1"
-                      description={
-                        isCustom
-                          ? "Public HTTPS API base URL."
-                          : "Native provider endpoint is locked for security."
-                      }
-                      isRequired={isManual}
-                    />
-
-                    <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                      <Popover
-                        label="Adjust token limits with sliders"
-                        width={360}
-                        padding={4}
-                        content={
-                          <VStack gap={4}>
-                            <Slider
-                              label="Context window (tokens)"
-                              min={8_000}
-                              max={1_000_000}
-                              step={4_000}
-                              value={Math.min(1_000_000, Math.max(8_000, parsedContext))}
-                              formatValue={(v) => `${Math.round(v / 1000)}K`}
-                              onChange={(v: number) => setContextWindow(String(v))}
-                            />
-                            <Slider
-                              label="Max output (tokens)"
-                              min={1_024}
-                              max={32_768}
-                              step={1_024}
-                              value={Math.min(32_768, Math.max(1_024, parsedMaxTokens))}
-                              formatValue={(v) => `${fmtNumber(v)}`}
-                              onChange={(v: number) => setMaxTokens(String(v))}
-                            />
-                          </VStack>
-                        }
-                      >
-                        <Button variant="secondary" size="sm" label="Tune token limits…" />
-                      </Popover>
-
-                      <Grid columns={{ minWidth: 130, max: 2, repeat: "fit" }} gap={2}>
-                        <TextInput
-                          id="model-context-window"
-                          htmlName="model-context-window"
-                          label="Context (tokens)"
-                          value={contextWindow}
-                          onChange={setContextWindow}
-                          inputMode="numeric"
-                          size="sm"
-                          isRequired={isManual}
-                        />
-                        <TextInput
-                          id="model-max-tokens"
-                          htmlName="model-max-tokens"
-                          label="Max output"
-                          value={maxTokens}
-                          onChange={setMaxTokens}
-                          inputMode="numeric"
-                          size="sm"
-                          isRequired={isManual}
-                        />
-                      </Grid>
-                    </HStack>
                   </VStack>
                 ) : null}
               </VStack>
@@ -434,7 +407,11 @@ export function ProviderConnectionForm({
               <Button id="setup-back" variant="ghost" label="← Back" onClick={onBack} />
             ) : (
               <Text size="sm" color="secondary">
-                {setup.setup.providerConfigured ? "Connection tested" : "Live test required"}
+                {statusMsg.kind === "error"
+                  ? "Connection test failed"
+                  : !initialProvider && setup.setup.providerConfigured
+                    ? "Connection tested"
+                    : "Live test required"}
               </Text>
             )}
             <Button
