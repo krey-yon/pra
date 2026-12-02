@@ -13,7 +13,9 @@ import type {
   Snapshot,
 } from "../execution/contracts.ts";
 import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "./diff-context.ts";
+import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
+import { isPublicCamoReachableUrl } from "./visuals/badges.ts";
 
 export type GithubConfig = {
   appId: string;
@@ -611,10 +613,26 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           if (!["admin", "maintain", "write"].includes(String(permission.permission)))
             throw new AppError("scm_permission", "GitHub permission denied");
         }
-        const body =
-          run.command === "describe"
-            ? `## Proposed PR description\n\n${output.body}\n\nReviewed commit: \`${current.headSha}\`\n\n${marker}`
-            : `${output.body}\n\n${marker}`;
+        const publicBaseUrl =
+          (await config.getPublicBaseUrl?.().catch(() => null)) ?? config.publicBaseUrl ?? null;
+        const useSvgBadges = isPublicCamoReachableUrl(publicBaseUrl);
+        const synthesizedFiles = output.mergeSignal?.fileGrades.map((fg) => ({
+          path: fg.path,
+          patch: "",
+          changedLines: [],
+          additions: fg.additions,
+          deletions: fg.deletions,
+        }));
+        const body = renderPrComment({
+          run,
+          output,
+          headSha: current.headSha,
+          headBranch: current.headBranch,
+          files: synthesizedFiles,
+          marker,
+          publicBaseUrl,
+          triggerSecret: config.triggerSecret,
+        });
 
         if (run.command === "review") {
           prepared = {
@@ -628,7 +646,13 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
                 path: f.path,
                 line: f.line,
                 side: "RIGHT",
-                body: `**${f.severity}** — ${f.body}`,
+                body: renderInlineFindingComment({
+                  run,
+                  finding: f,
+                  headBranch: current.headBranch,
+                  publicBaseUrl,
+                  useSvgBadges,
+                }),
               })),
             },
           };

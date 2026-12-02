@@ -130,7 +130,10 @@ test("review publishes a commit-pinned review with inline severity and stable ma
     event: "COMMENT",
     comments: [{ path: "a.ts", line: 2, side: "RIGHT" }],
   });
+  expect(body.body).toContain("Merge Signal");
   expect(body.body).toContain(marker);
+  expect(body.comments[0]?.body).toContain("Prompt To Fix With AI");
+  expect(body.comments[0]?.body).toContain("https://claude.ai/code?");
   expect(call[1]?.redirect).toBe("error");
 });
 test("reconciliation ignores a copied marker from another account", async () => {

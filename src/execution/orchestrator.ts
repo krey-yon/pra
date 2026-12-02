@@ -227,12 +227,15 @@ export function buildCheckRunOutcome(
   const blockingFindings =
     failOn === "none" ? [] : output.findings.filter((f) => severityAtLeast(f.severity, failOn));
   const total = output.findings.length;
+  const signalTag = output.mergeSignal
+    ? ` · Grade ${output.mergeSignal.grade} (${output.mergeSignal.score}/100)`
+    : "";
   const title =
-    blockingFindings.length > 0
+    (blockingFindings.length > 0
       ? `${blockingFindings.length} blocking finding${blockingFindings.length === 1 ? "" : "s"} (${total} total)`
       : total > 0
         ? `${total} advisory finding${total === 1 ? "" : "s"}`
-        : "No findings";
+        : "No findings") + signalTag;
 
   const conclusion: CheckRunOutcome["conclusion"] =
     blockingFindings.length > 0 ? "failure" : output.partial ? "neutral" : "success";
