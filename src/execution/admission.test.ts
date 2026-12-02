@@ -187,4 +187,16 @@ test("supports /improve, /remember, /forget, and pull_request_review_comment rep
     reviewMode: "full",
     dedupeKey: "comment:25:review",
   });
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "issue_comment", payload: { ...baseIssueComment, commentId: 26, commentBody: "/diagram auth flow" } },
+      policy,
+    )[0],
+  ).toMatchObject({
+    command: "diagram",
+    question: "auth flow",
+    dedupeKey: "comment:26:diagram",
+  });
 });

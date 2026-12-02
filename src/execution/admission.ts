@@ -67,7 +67,7 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
     if (!actor || actor.endsWith("[bot]") || actor !== sender || !body) return [];
 
     const match =
-      /^\/(review|improve|describe|ask|remember|forget|cancel)(?:\s+([\s\S]*))?$/.exec(body.trim());
+      /^\/(review|improve|describe|diagram|ask|remember|forget|cancel)(?:\s+([\s\S]*))?$/.exec(body.trim());
     if (!match) return [];
     const rawCommand = match[1]!;
     const arg = match[2]?.trim() ?? "";
@@ -104,7 +104,7 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
     if (!actor || actor.endsWith("[bot]") || actor !== sender || !commentPath || !body) return [];
 
     const trimmed = body.trim();
-    const slash = /^\/(review|improve|ask|remember|forget|cancel)(?:\s+([\s\S]*))?$/.exec(trimmed);
+    const slash = /^\/(review|improve|describe|diagram|ask|remember|forget|cancel)(?:\s+([\s\S]*))?$/.exec(trimmed);
     const inReplyToId = positive(p.inReplyToId) ? p.inReplyToId : null;
     const commentLine = positive(p.commentLine) ? p.commentLine : null;
 
@@ -205,6 +205,13 @@ function mapSlashCommand(
       command: "ask",
       question: arg,
       dedupeSuffix: "ask",
+    };
+  }
+  if (rawCommand === "diagram") {
+    return {
+      command: "diagram",
+      question: arg || null,
+      dedupeSuffix: "diagram",
     };
   }
   return {
