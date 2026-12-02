@@ -113,7 +113,7 @@ export function AuthScreen({
   }
 
   return (
-    <Grid columns={{ minWidth: 320, max: 2, repeat: "fit" }} gap={0} className="strivon-auth-grid">
+    <Grid columns={{ minWidth: 400, max: 2, repeat: "fit" }} gap={0} className="strivon-auth-grid">
       <VStack
         vAlign="between"
         padding={8}
@@ -126,7 +126,7 @@ export function AuthScreen({
           <Text type="code" size="sm" color="accent" weight="semibold">
             YOUR CODE · YOUR INFRASTRUCTURE
           </Text>
-          <Heading level={2} type="display-2">
+          <Heading level={2} type="display-3">
             Good reviews. On your terms.
           </Heading>
           <Text color="secondary">

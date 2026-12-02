@@ -1,29 +1,38 @@
 import { useEffect, useState } from "react";
-import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Code } from "@astryxdesign/core/Code";
+import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Drawer } from "@astryxdesign/core/Drawer";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Link } from "@astryxdesign/core/Link";
-import { Popover } from "@astryxdesign/core/Popover";
-import { Slider } from "@astryxdesign/core/Slider";
-import { Table, pixel, proportional, type TableColumn } from "@astryxdesign/core/Table";
+import { Table, proportional, type TableColumn } from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
+import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 import {
   apiFetch,
-  badgeVariantForStatus,
   copyToClipboard,
   fmtDateTime,
-  fmtNumber,
   safeGithubUrl,
 } from "../api.ts";
+import {
+  AsyncPageState,
+  PageHeader,
+  ResponsiveTable,
+  StatusToken,
+} from "../components/ConsoleLayout.tsx";
 import { SelectorField } from "../components/FormPrimitives.tsx";
+import {
+  DisplayLimitPopover,
+  ReviewRunDrawer,
+  ReviewRunsTable,
+} from "../components/ReviewRunWidgets.tsx";
 import type {
   ActivityEvent,
   ConsoleRoute,
@@ -90,15 +99,17 @@ export function RepositoriesScreen({
     {
       key: "name",
       header: "Repository",
-      width: proportional(2.2),
+      width: proportional(2.5),
       renderCell: ({ repo }) => (
         <VStack gap={0.5} hAlign="start">
-          <Button
-            variant="ghost"
-            size="sm"
-            label={`${repo.owner}/${repo.name}`}
+          <Link
+            color="primary"
+            weight="semibold"
+            isStandalone
             onClick={() => void openTree(repo, "")}
-          />
+          >
+            {repo.owner}/{repo.name}
+          </Link>
           <Text size="sm" color="secondary" maxLines={1}>
             {repo.description || "No description"}
           </Text>
@@ -108,15 +119,15 @@ export function RepositoriesScreen({
     {
       key: "visibility",
       header: "Visibility",
-      width: pixel(110),
+      width: proportional(0.9),
       renderCell: ({ repo }) => (
-        <Badge variant="neutral" label={repo.private ? "Private" : "Public"} />
+        <Token label={repo.private ? "Private" : "Public"} size="sm" />
       ),
     },
     {
       key: "branch",
       header: "Branch",
-      width: pixel(120),
+      width: proportional(1.0),
       renderCell: ({ repo }) => (
         <Text type="code" size="sm">
           {repo.defaultBranch}
@@ -126,18 +137,19 @@ export function RepositoriesScreen({
     {
       key: "status",
       header: "Reviews",
-      width: pixel(110),
+      width: proportional(1.0),
       renderCell: ({ repo }) => (
-        <Badge
-          variant={repo.enabled ? "success" : "neutral"}
+        <StatusToken
+          value={repo.enabled ? "enabled" : "disabled"}
           label={repo.enabled ? "enabled" : "disabled"}
+          size="sm"
         />
       ),
     },
     {
       key: "link",
       header: "GitHub",
-      width: pixel(96),
+      width: proportional(0.8),
       renderCell: ({ repo }) => {
         const href = safeGithubUrl(repo.url);
         return href ? (
@@ -151,45 +163,45 @@ export function RepositoriesScreen({
     },
   ];
 
-  if (loading) {
+  if (loading || error) {
     return (
-      <Text color="secondary" role="status">
-        Loading repositories…
-      </Text>
+      <AsyncPageState
+        loading={loading}
+        error={error}
+        errorTitle="Couldn’t load repositories"
+        loadingLabel="Loading repositories…"
+      />
     );
   }
-  if (error) return <Banner status="error" title={error} />;
 
   return (
     <VStack gap={5}>
-      <HStack hAlign="between" vAlign="end" wrap="wrap" gap={4}>
-        <VStack gap={0.5}>
-          <Heading level={1} type="display-3">
-            Repositories
-          </Heading>
-          <Text color="secondary">
-            Click any repository to inspect its source tree in the side drawer.
-          </Text>
-        </VStack>
-        <Button
-          id="manage-repositories"
-          variant="secondary"
-          size="sm"
-          label="Manage selection"
-          onClick={() => onNavigate("settings")}
-        />
-      </HStack>
-
-      <Card padding={4}>
-        {rows.length ? (
-          <Table
-            data={rows}
-            columns={columns}
-            idKey="id"
-            aria-label="Installed repositories"
-            density="compact"
-            hasHover
+      <PageHeader
+        title="Repositories"
+        description="Click any repository to inspect its source tree in the side drawer."
+        actions={
+          <Button
+            id="manage-repositories"
+            variant="secondary"
+            size="sm"
+            label="Manage selection"
+            onClick={() => onNavigate("settings")}
           />
+        }
+      />
+
+      <Card padding={5}>
+        {rows.length ? (
+          <ResponsiveTable label="Installed repositories">
+            <Table
+              data={rows}
+              columns={columns}
+              idKey="id"
+              aria-label="Installed repositories"
+              density="compact"
+              hasHover
+            />
+          </ResponsiveTable>
         ) : (
           <EmptyState
             title="No repositories connected"
@@ -206,7 +218,7 @@ export function RepositoriesScreen({
         }}
         label={browsingRepo ? `${browsingRepo.owner}/${browsingRepo.name}` : "Repository browser"}
         side="end"
-        width={580}
+        width="min(580px, 100vw)"
         padding={5}
       >
         {browsingRepo ? (
@@ -216,7 +228,7 @@ export function RepositoriesScreen({
                 <Heading level={2}>
                   {browsingRepo.owner}/{browsingRepo.name}
                 </Heading>
-                <Badge variant="neutral" label={browsingRepo.defaultBranch} />
+                <Token label={browsingRepo.defaultBranch} size="sm" />
               </HStack>
               {treeData?.path ? (
                 <Button
@@ -234,22 +246,22 @@ export function RepositoriesScreen({
               ) : null}
             </HStack>
 
-            <Text type="code" size="sm" color="secondary">
-              /{treeData?.path || ""}
-            </Text>
+            <Code>/{treeData?.path || ""}</Code>
 
             <Divider />
 
             {treeLoading ? (
-              <Text color="secondary" role="status">
-                Loading repository code…
-              </Text>
+              <AsyncPageState loading error="" loadingLabel="Loading repository code…" />
             ) : treeError ? (
               <Banner status="error" title={treeError} />
             ) : treeData?.kind === "file" ? (
-              <pre className="strivon-code-viewer">
-                <code>{treeData.content || ""}</code>
-              </pre>
+              <CodeBlock
+                code={treeData.content || ""}
+                title={treeData.path || "File"}
+                hasLineNumbers
+                hasCopyButton
+                maxHeight={420}
+              />
             ) : treeData?.entries?.length ? (
               <VStack gap={0} className="strivon-row-list">
                 {treeData.entries.map((entry) => (
@@ -274,11 +286,6 @@ export function RepositoriesScreen({
       </Drawer>
     </VStack>
   );
-}
-
-interface ReviewRow extends Record<string, unknown> {
-  id: string;
-  run: ReviewRun;
 }
 
 export function ReviewsScreen({
@@ -347,65 +354,6 @@ export function ReviewsScreen({
   );
   const visible = filtered.slice(0, maxRows);
 
-  const rows: ReviewRow[] = visible.map((run) => ({ id: run.id, run }));
-  const columns: TableColumn<ReviewRow>[] = [
-    {
-      key: "pr",
-      header: "Pull request",
-      width: proportional(2.2),
-      renderCell: ({ run }) => (
-        <VStack gap={0.5} hAlign="start">
-          <Button
-            variant="ghost"
-            size="sm"
-            label={`${run.owner}/${run.repository} #${run.prNumber}`}
-            onClick={() => setInspectRun(run)}
-          />
-          <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-            {run.headSha ? run.headSha.slice(0, 10) : "Head pending"}
-          </Text>
-        </VStack>
-      ),
-    },
-    {
-      key: "command",
-      header: "Command",
-      width: pixel(110),
-      renderCell: ({ run }) => <Badge variant="neutral" label={`/${run.command}`} />,
-    },
-    {
-      key: "status",
-      header: "Status",
-      width: pixel(130),
-      renderCell: ({ run }) => (
-        <Badge
-          variant={badgeVariantForStatus(run.status)}
-          label={run.status.replaceAll("_", " ")}
-        />
-      ),
-    },
-    {
-      key: "findings",
-      header: "Findings",
-      width: pixel(96),
-      renderCell: ({ run }) => (
-        <Text type="code" hasTabularNumbers>
-          {fmtNumber(run.findings)}
-        </Text>
-      ),
-    },
-    {
-      key: "queued",
-      header: "Received",
-      width: pixel(165),
-      renderCell: ({ run }) => (
-        <Text size="sm" color="secondary" hasTabularNumbers>
-          {fmtDateTime(run.queuedAt)}
-        </Text>
-      ),
-    },
-  ];
-
   useEffect(() => {
     const el = document.getElementById("list-query") as HTMLInputElement | null;
     if (!el) return;
@@ -414,58 +362,36 @@ export function ReviewsScreen({
     return () => el.removeEventListener("input", onNativeInput);
   }, [loading]);
 
-  if (loading) {
+  if (loading || error) {
     return (
-      <Text color="secondary" role="status">
-        Loading reviews…
-      </Text>
+      <AsyncPageState
+        loading={loading}
+        error={error}
+        errorTitle="Couldn’t load reviews"
+        loadingLabel="Loading reviews…"
+      />
     );
   }
-  if (error) return <Banner status="error" title={error} />;
 
   return (
-    <VStack gap={4}>
-      <HStack hAlign="between" vAlign="end" wrap="wrap" gap={3}>
-        <VStack gap={0.5}>
-          <Heading level={1} type="display-3">
-            Reviews
-          </Heading>
-          <Text color="secondary">
-            Review, describe, and ask runs from the last 30 days. Click any row to inspect details.
-          </Text>
-        </VStack>
-        <Popover
-          label="Display options"
-          width={280}
-          padding={4}
-          content={
-            <VStack gap={3}>
-              <Slider
-                label="Visible rows"
-                min={10}
-                max={100}
-                step={10}
-                value={maxRows}
-                onChange={(v: number) => setMaxRows(v)}
-              />
-              <Button
-                id="clear-filters"
-                variant="ghost"
-                size="sm"
-                label="Reset all filters"
-                onClick={() => {
-                  setQuery("");
-                  setRepoFilter("");
-                  setStatusFilter("");
-                  setMaxRows(50);
-                }}
-              />
-            </VStack>
-          }
-        >
-          <Button variant="secondary" size="sm" label={`Showing ${visible.length} rows`} />
-        </Popover>
-      </HStack>
+    <VStack gap={5}>
+      <PageHeader
+        title="Reviews"
+        description="Review, describe, and ask runs from the last 30 days. Click any row to inspect details."
+        actions={
+          <DisplayLimitPopover
+            visibleCount={visible.length}
+            maxRows={maxRows}
+            onChangeMaxRows={setMaxRows}
+            onResetFilters={() => {
+              setQuery("");
+              setRepoFilter("");
+              setStatusFilter("");
+              setMaxRows(50);
+            }}
+          />
+        }
+      />
 
       <Grid columns={{ minWidth: 180, max: 3, repeat: "fit" }} gap={3}>
         <TextInput
@@ -510,15 +436,12 @@ export function ReviewsScreen({
         {visible.length} of {filtered.length} matching reviews ({reviews.length} loaded)
       </Text>
 
-      <Card padding={4} id="filtered-results">
-        {rows.length ? (
-          <Table
-            data={rows}
-            columns={columns}
-            idKey="id"
-            aria-label="Pull request review runs"
-            density="compact"
-            hasHover
+      <Card padding={5} id="filtered-results">
+        {visible.length ? (
+          <ReviewRunsTable
+            runs={visible}
+            label="Pull request review runs"
+            onSelectRun={setInspectRun}
           />
         ) : reviews.length ? (
           <EmptyState title="No matches" description="Try another keyword or clear filters." isCompact />
@@ -539,82 +462,7 @@ export function ReviewsScreen({
         )}
       </Card>
 
-      <Drawer
-        isOpen={inspectRun !== null}
-        onOpenChange={(open) => {
-          if (!open) setInspectRun(null);
-        }}
-        label="Review run inspector"
-        side="end"
-        width={460}
-        padding={5}
-      >
-        {inspectRun ? (
-          <VStack gap={4}>
-            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-              <Heading level={2}>
-                {inspectRun.owner}/{inspectRun.repository} #{inspectRun.prNumber}
-              </Heading>
-              <Badge
-                variant={badgeVariantForStatus(inspectRun.status)}
-                label={inspectRun.status.replaceAll("_", " ")}
-              />
-            </HStack>
-            <Divider />
-            <VStack gap={2}>
-              <HStack hAlign="between">
-                <Text size="sm" color="secondary">
-                  Command
-                </Text>
-                <Badge variant="neutral" label={`/${inspectRun.command}`} />
-              </HStack>
-              <HStack hAlign="between">
-                <Text size="sm" color="secondary">
-                  Findings emitted
-                </Text>
-                <Text type="code" size="sm" weight="semibold">
-                  {fmtNumber(inspectRun.findings)}
-                </Text>
-              </HStack>
-              <HStack hAlign="between">
-                <Text size="sm" color="secondary">
-                  Commit SHA
-                </Text>
-                <Text type="code" size="sm">
-                  {inspectRun.headSha || "Pending"}
-                </Text>
-              </HStack>
-              <HStack hAlign="between">
-                <Text size="sm" color="secondary">
-                  Received
-                </Text>
-                <Text size="sm" hasTabularNumbers>
-                  {fmtDateTime(inspectRun.queuedAt)}
-                </Text>
-              </HStack>
-              {inspectRun.publishedAt ? (
-                <HStack hAlign="between">
-                  <Text size="sm" color="secondary">
-                    Published
-                  </Text>
-                  <Text size="sm" hasTabularNumbers>
-                    {fmtDateTime(inspectRun.publishedAt)}
-                  </Text>
-                </HStack>
-              ) : null}
-            </VStack>
-            {safeGithubUrl(inspectRun.githubUrl) ? (
-              <Link
-                href={safeGithubUrl(inspectRun.githubUrl)!}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Open pull request on GitHub ↗
-              </Link>
-            ) : null}
-          </VStack>
-        ) : null}
-      </Drawer>
+      <ReviewRunDrawer run={inspectRun} onClose={() => setInspectRun(null)} />
     </VStack>
   );
 }
@@ -694,26 +542,28 @@ export function FindingsScreen({
     {
       key: "severity",
       header: "Severity",
-      width: pixel(105),
+      width: proportional(0.85),
       renderCell: ({ finding }) => (
-        <Badge variant={badgeVariantForStatus(finding.severity)} label={finding.severity} />
+        <StatusToken value={finding.severity} label={finding.severity} size="sm" />
       ),
     },
     {
       key: "finding",
       header: "Finding",
-      width: proportional(3),
+      width: proportional(2.75),
       renderCell: ({ finding }) => (
         <VStack gap={0.5} hAlign="start">
-          <Button
-            variant="ghost"
-            size="sm"
-            label={`${finding.path}:${finding.line}`}
+          <Link
+            color="primary"
+            weight="semibold"
+            isStandalone
             onClick={() => {
               setCopiedLoc(false);
               setInspectFinding(finding);
             }}
-          />
+          >
+            {finding.path}:{finding.line}
+          </Link>
           <Text size="sm" color="secondary" maxLines={2}>
             {finding.body}
           </Text>
@@ -739,7 +589,7 @@ export function FindingsScreen({
     {
       key: "published",
       header: "Published",
-      width: pixel(160),
+      width: proportional(1.1),
       renderCell: ({ finding }) => (
         <Text size="sm" color="secondary" hasTabularNumbers>
           {fmtDateTime(finding.publishedAt)}
@@ -756,58 +606,37 @@ export function FindingsScreen({
     return () => el.removeEventListener("input", onNativeInput);
   }, [loading]);
 
-  if (loading) {
+  if (loading || error) {
     return (
-      <Text color="secondary" role="status">
-        Loading findings…
-      </Text>
+      <AsyncPageState
+        loading={loading}
+        error={error}
+        errorTitle="Couldn’t load findings"
+        loadingLabel="Loading findings…"
+      />
     );
   }
-  if (error) return <Banner status="error" title={error} />;
 
   return (
-    <VStack gap={4}>
-      <HStack hAlign="between" vAlign="end" wrap="wrap" gap={3}>
-        <VStack gap={0.5}>
-          <Heading level={1} type="display-3">
-            Findings
-          </Heading>
-          <Text color="secondary">
-            Published inline findings anchored to reviewed hunks. Click a file path to inspect.
-          </Text>
-        </VStack>
-        <Popover
-          label="Display options"
-          width={280}
-          padding={4}
-          content={
-            <VStack gap={3}>
-              <Slider
-                label="Visible rows"
-                min={10}
-                max={250}
-                step={10}
-                value={maxRows}
-                onChange={(v: number) => setMaxRows(v)}
-              />
-              <Button
-                id="clear-filters"
-                variant="ghost"
-                size="sm"
-                label="Reset all filters"
-                onClick={() => {
-                  setQuery("");
-                  setRepoFilter("");
-                  setStatusFilter("");
-                  setMaxRows(50);
-                }}
-              />
-            </VStack>
-          }
-        >
-          <Button variant="secondary" size="sm" label={`Showing ${visible.length} rows`} />
-        </Popover>
-      </HStack>
+    <VStack gap={5}>
+      <PageHeader
+        title="Findings"
+        description="Published inline findings anchored to reviewed hunks. Click a file path to inspect."
+        actions={
+          <DisplayLimitPopover
+            visibleCount={visible.length}
+            maxRows={maxRows}
+            max={250}
+            onChangeMaxRows={setMaxRows}
+            onResetFilters={() => {
+              setQuery("");
+              setRepoFilter("");
+              setStatusFilter("");
+              setMaxRows(50);
+            }}
+          />
+        }
+      />
 
       <Grid columns={{ minWidth: 180, max: 3, repeat: "fit" }} gap={3}>
         <TextInput
@@ -854,16 +683,18 @@ export function FindingsScreen({
         {visible.length} of {filtered.length} matching findings ({findings.length} loaded)
       </Text>
 
-      <Card padding={4} id="filtered-results">
+      <Card padding={5} id="filtered-results">
         {rows.length ? (
-          <Table
-            data={rows}
-            columns={columns}
-            idKey="id"
-            aria-label="Published review findings"
-            density="compact"
-            hasHover
-          />
+          <ResponsiveTable label="Published review findings">
+            <Table
+              data={rows}
+              columns={columns}
+              idKey="id"
+              aria-label="Published review findings"
+              density="compact"
+              hasHover
+            />
+          </ResponsiveTable>
         ) : findings.length ? (
           <EmptyState title="No matches" description="Try another keyword or clear filters." isCompact />
         ) : (
@@ -890,15 +721,16 @@ export function FindingsScreen({
         }}
         label="Finding inspector"
         side="end"
-        width={500}
+        width="min(500px, 100vw)"
         padding={5}
       >
         {inspectFinding ? (
           <VStack gap={4}>
             <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-              <Badge
-                variant={badgeVariantForStatus(inspectFinding.severity)}
+              <StatusToken
+                value={inspectFinding.severity}
                 label={`${inspectFinding.severity} severity`}
+                size="md"
               />
               <Text size="sm" color="secondary" hasTabularNumbers>
                 {fmtDateTime(inspectFinding.publishedAt)}
@@ -977,14 +809,16 @@ export function ActivityScreen() {
     };
   }, []);
 
-  if (loading) {
+  if (loading || error) {
     return (
-      <Text color="secondary" role="status">
-        Loading activity…
-      </Text>
+      <AsyncPageState
+        loading={loading}
+        error={error}
+        errorTitle="Couldn’t load activity"
+        loadingLabel="Loading activity…"
+      />
     );
   }
-  if (error) return <Banner status="error" title={error} />;
 
   const visible = activity.slice(0, maxRows);
   const rows: ActivityRow[] = visible.map((event) => ({ id: event.id, event }));
@@ -994,7 +828,7 @@ export function ActivityScreen() {
       header: "Pipeline event",
       width: proportional(1.6),
       renderCell: ({ event }) => (
-        <Badge variant="neutral" label={String(event.event).replaceAll("_", " ")} />
+        <Token label={String(event.event).replaceAll("_", " ")} size="sm" />
       ),
     },
     {
@@ -1010,7 +844,7 @@ export function ActivityScreen() {
     {
       key: "run",
       header: "Run ID",
-      width: pixel(110),
+      width: proportional(0.9),
       renderCell: ({ event }) => (
         <Text type="code" size="sm" color="secondary" hasTabularNumbers>
           {event.runId.slice(0, 8)}
@@ -1020,7 +854,7 @@ export function ActivityScreen() {
     {
       key: "time",
       header: "Occurred",
-      width: pixel(165),
+      width: proportional(1.2),
       renderCell: ({ event }) => (
         <Text size="sm" color="secondary" hasTabularNumbers>
           {fmtDateTime(event.occurredAt)}
@@ -1030,43 +864,34 @@ export function ActivityScreen() {
   ];
 
   return (
-    <VStack gap={4}>
-      <HStack hAlign="between" vAlign="end" wrap="wrap" gap={3}>
-        <VStack gap={0.5}>
-          <Heading level={1} type="display-3">
-            Activity
-          </Heading>
-          <Text color="secondary">Durable lifecycle events from your review worker pipeline.</Text>
-        </VStack>
-        <Popover
-          label="Display options"
-          width={260}
-          padding={4}
-          content={
-            <Slider
-              label="Visible events"
-              min={10}
-              max={200}
-              step={10}
-              value={maxRows}
-              onChange={(v: number) => setMaxRows(v)}
-            />
-          }
-        >
-          <Button variant="secondary" size="sm" label={`Showing ${visible.length} events`} />
-        </Popover>
-      </HStack>
-
-      <Card padding={4}>
-        {rows.length ? (
-          <Table
-            data={rows}
-            columns={columns}
-            idKey="id"
-            aria-label="Pipeline activity events"
-            density="compact"
-            hasHover
+    <VStack gap={5}>
+      <PageHeader
+        title="Activity"
+        description="Durable lifecycle events from your review worker pipeline."
+        actions={
+          <DisplayLimitPopover
+            visibleCount={visible.length}
+            maxRows={maxRows}
+            max={200}
+            itemLabel="events"
+            sliderLabel="Visible events"
+            onChangeMaxRows={setMaxRows}
           />
+        }
+      />
+
+      <Card padding={5}>
+        {rows.length ? (
+          <ResponsiveTable label="Pipeline activity events">
+            <Table
+              data={rows}
+              columns={columns}
+              idKey="id"
+              aria-label="Pipeline activity events"
+              density="compact"
+              hasHover
+            />
+          </ResponsiveTable>
         ) : (
           <EmptyState
             title="No review activity yet"

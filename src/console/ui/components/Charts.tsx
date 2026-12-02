@@ -1,13 +1,14 @@
-import { Badge } from "@astryxdesign/core/Badge";
 import { Card } from "@astryxdesign/core/Card";
 import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Heading, Text } from "@astryxdesign/core/Text";
+import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 import { fmtNumber } from "../api.ts";
 import type { DailyReviewPoint, QueueCount, SeverityCount } from "../types.ts";
+import { StatusToken } from "./ConsoleLayout.tsx";
 
 export function DailyVolumeCard({
   dailyReviews,
@@ -50,7 +51,7 @@ export function DailyVolumeCard({
               <Heading level={2}>
                 Daily review volume
               </Heading>
-              <Badge variant="neutral" label={`UTC · ${daysCount}d`} />
+              <Token label={`UTC · ${daysCount}d`} size="sm" />
             </HStack>
             <Text size="sm" color="secondary">
               Incoming webhook review triggers vs completed reviews.
@@ -248,7 +249,7 @@ export function SeverityAndQueueStack({
                 <HStack key={item.key} hAlign="between" vAlign="center" paddingBlock={1}>
                   <VStack gap={0.5}>
                     <HStack gap={2} vAlign="center">
-                      <Badge variant={item.variant} label={item.label} />
+                      <StatusToken value={item.key} label={item.label} size="sm" />
                       <Text size="sm" color="secondary" hasTabularNumbers>
                         {pct}%
                       </Text>
@@ -273,9 +274,10 @@ export function SeverityAndQueueStack({
             <Heading level={2}>
               Active queue
             </Heading>
-            <Badge
-              variant={activeTotal > 0 ? "warning" : "success"}
+            <StatusToken
+              value={activeTotal > 0 ? "warning" : "success"}
               label={activeTotal > 0 ? `${activeTotal} in flight` : "Idle"}
+              size="sm"
             />
           </HStack>
           <Divider />

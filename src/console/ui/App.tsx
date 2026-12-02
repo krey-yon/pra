@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@astryxdesign/core/AppShell";
+import { Avatar } from "@astryxdesign/core/Avatar";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { ClickableCard } from "@astryxdesign/core/ClickableCard";
+import { Divider } from "@astryxdesign/core/Divider";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Layout, LayoutContent, LayoutHeader } from "@astryxdesign/core/Layout";
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
@@ -9,8 +12,9 @@ import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { Theme } from "@astryxdesign/core/theme";
 import { defaultThemeSlug, themeModes, themes } from "../../astryx-themes.ts";
-import { apiFetch, setApiAuthContext } from "./api.ts";
+import { apiFetch, providerDisplayName, setApiAuthContext } from "./api.ts";
 import { BrandMark, VitrumNavIcon, type VitrumAsset } from "./components/BrandMark.tsx";
+import { StatusToken } from "./components/ConsoleLayout.tsx";
 import { AuthScreen } from "./screens/AuthScreen.tsx";
 import { DashboardScreen } from "./screens/DashboardScreen.tsx";
 import { OnboardingScreen } from "./screens/OnboardingScreen.tsx";
@@ -27,17 +31,18 @@ const NAV_ITEMS: ReadonlyArray<{
   readonly id: ConsoleRoute;
   readonly label: string;
   readonly icon: VitrumAsset;
+  readonly section: "workspace" | "operations";
 }> = [
-  { id: "dashboard", label: "Dashboard", icon: "Gauge" },
-  { id: "repositories", label: "Repositories", icon: "GitBranch" },
-  { id: "reviews", label: "Reviews", icon: "GitPullRequest" },
-  { id: "findings", label: "Findings", icon: "ShieldCheck" },
-  { id: "activity", label: "Activity", icon: "Terminal" },
-  { id: "settings", label: "Settings", icon: "KeyRound" },
+  { id: "dashboard", label: "Dashboard", icon: "Gauge", section: "workspace" },
+  { id: "repositories", label: "Repositories", icon: "GitBranch", section: "workspace" },
+  { id: "reviews", label: "Reviews", icon: "GitPullRequest", section: "workspace" },
+  { id: "findings", label: "Findings", icon: "ShieldCheck", section: "workspace" },
+  { id: "activity", label: "Activity", icon: "Terminal", section: "operations" },
+  { id: "settings", label: "Settings", icon: "KeyRound", section: "operations" },
 ];
 
 function routeFromHash(): ConsoleRoute {
-  const hash = window.location.hash.slice(1) as ConsoleRoute;
+  const hash = window.location.hash.replace(/^#\/?/, "") as ConsoleRoute;
   return NAV_ITEMS.some((item) => item.id === hash) ? hash : "dashboard";
 }
 
@@ -57,6 +62,7 @@ export function App() {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [route, setRoute] = useState<ConsoleRoute>(() => routeFromHash());
   const [notice, setNotice] = useState("");
+  const [sideNavCollapsed, setSideNavCollapsed] = useState(false);
 
   const handleUnauthorized = useCallback(() => {
     setSession({
@@ -107,6 +113,12 @@ export function App() {
     void boot();
   }, [boot]);
 
+  useEffect(() => {
+    const onHashChange = () => setRoute(routeFromHash());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
   async function handleAuthenticated(nextSession: SessionState) {
     setApiAuthContext(nextSession.csrfToken ?? null, handleUnauthorized);
     const nextSetup = await apiFetch<SetupPayload>("/api/setup");
@@ -137,6 +149,9 @@ export function App() {
   }
 
   const activeNav = NAV_ITEMS.find((item) => item.id === route) ?? NAV_ITEMS[0]!;
+  const activeConnection = setup?.connections.find((c) => c.active) ?? setup?.connections[0] ?? null;
+  const workspaceItems = NAV_ITEMS.filter((item) => item.section === "workspace");
+  const operationsItems = NAV_ITEMS.filter((item) => item.section === "operations");
 
   return (
     <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "light"}>
@@ -205,6 +220,13 @@ export function App() {
           mobileNav={{ hasToggle: true, breakpoint: "md" }}
           sideNav={
             <SideNav
+              collapsible={{
+                isCollapsed: sideNavCollapsed,
+                onCollapsedChange: setSideNavCollapsed,
+                hasButton: true,
+                buttonLabel: "Toggle sidebar",
+              }}
+              resizable={{ defaultWidth: 256, minWidth: 216, maxWidth: 320, autoSaveId: "strivon-sidenav" }}
               header={
                 <SideNavHeading
                   heading="Strivon"
@@ -222,28 +244,75 @@ export function App() {
                 />
               }
               footer={
-                <VStack gap={2} paddingBlock={1}>
-                  <VStack gap={0.5}>
-                    <Text size="sm" color="secondary">
-                      Signed in
-                    </Text>
-                    <Text size="sm" weight="medium" maxLines={1}>
-                      {session.user?.email}
-                    </Text>
+                sideNavCollapsed ? (
+                  <VStack hAlign="center" paddingBlock={1}>
+                    <Avatar name={session.user?.email || "Owner"} size="sm" />
                   </VStack>
-                  <Button
-                    id="logout"
-                    variant="secondary"
-                    size="sm"
-                    width="100%"
-                    label="Sign out"
-                    onClick={() => void handleLogout()}
-                  />
-                </VStack>
+                ) : (
+                  <VStack gap={3} paddingBlock={1}>
+                    <ClickableCard
+                      label="Open model settings"
+                      padding={2}
+                      onClick={() => navigate("settings")}
+                    >
+                      <VStack gap={1}>
+                        <HStack hAlign="between" vAlign="center" gap={2}>
+                          <StatusToken
+                            value={activeConnection ? "active" : "unknown"}
+                            label={activeConnection ? "Active model" : "No model"}
+                            size="sm"
+                            showDot
+                          />
+                          <Text size="sm" color="secondary" aria-hidden="true">
+                            ↗
+                          </Text>
+                        </HStack>
+                        <Text size="sm" weight="medium" maxLines={1}>
+                          {activeConnection
+                            ? `${providerDisplayName(activeConnection.provider)} · ${activeConnection.modelId || "Configured model"}`
+                            : "Configure a provider"}
+                        </Text>
+                      </VStack>
+                    </ClickableCard>
+                    <Divider />
+                    <HStack gap={2} vAlign="center">
+                      <Avatar name={session.user?.email || "Owner"} size="sm" />
+                      <VStack gap={0} className="strivon-flex-min0">
+                        <Text size="sm" weight="medium" maxLines={1}>
+                          {session.user?.email}
+                        </Text>
+                        <Text size="sm" color="secondary">
+                          Instance owner
+                        </Text>
+                      </VStack>
+                    </HStack>
+                    <Button
+                      id="logout"
+                      variant="secondary"
+                      size="sm"
+                      width="100%"
+                      label="Sign out"
+                      onClick={() => void handleLogout()}
+                    />
+                  </VStack>
+                )
               }
             >
-              <SideNavSection title="Instance" isHeaderHidden>
-                {NAV_ITEMS.map((item) => (
+              <SideNavSection title="Workspace">
+                {workspaceItems.map((item) => (
+                  <SideNavItem
+                    key={item.id}
+                    label={item.label}
+                    isSelected={route === item.id}
+                    icon={<VitrumNavIcon name={item.icon} />}
+                    selectedIcon={<VitrumNavIcon name={item.icon} />}
+                    data-route={item.id}
+                    onClick={() => navigate(item.id)}
+                  />
+                ))}
+              </SideNavSection>
+              <SideNavSection title="Operations">
+                {operationsItems.map((item) => (
                   <SideNavItem
                     key={item.id}
                     label={item.label}
@@ -267,9 +336,12 @@ export function App() {
                   <Text size="sm" color="secondary" weight="medium">
                     Instance / {activeNav.label}
                   </Text>
-                  <Text size="sm" color="secondary">
-                    Connected
-                  </Text>
+                  <StatusToken
+                    value={setup.setup.githubConfigured ? "verified" : "unverified"}
+                    label={setup.setup.githubConfigured ? "GitHub connected" : "GitHub unverified"}
+                    size="sm"
+                    showDot
+                  />
                 </HStack>
               </LayoutHeader>
             }

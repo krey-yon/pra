@@ -2,18 +2,23 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { Code } from "@astryxdesign/core/Code";
 import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Popover } from "@astryxdesign/core/Popover";
+import { ScrollableArea } from "@astryxdesign/core/ScrollableArea";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
+import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch } from "../api.ts";
 import type { DnsCheckResult, NetworkSettings, RepositoryItem } from "../types.ts";
+import { StatusToken } from "./ConsoleLayout.tsx";
 import { InlineStatusMessage } from "./FormPrimitives.tsx";
 
 export function RepositoriesForm({
@@ -52,15 +57,7 @@ export function RepositoriesForm({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const domChecked = Array.from(
-      event.currentTarget.querySelectorAll<HTMLInputElement>('input[name="repository"]:checked'),
-    ).map((el) => el.value);
-    // Keep filtered-out selections + DOM checkboxes synchronized cleanly.
-    const merged = new Set(selected);
-    for (const id of domChecked) merged.add(id);
-    const checkedIds = repoQuery.trim()
-      ? [...merged]
-      : domChecked;
+    const checkedIds = [...selected];
 
     if (!isSettings && checkedIds.length === 0) {
       setStatusMsg({ kind: "error", text: "Choose at least one repository to finish setup." });
@@ -129,33 +126,33 @@ export function RepositoriesForm({
           </HStack>
 
           {repositories.length ? (
-            <VStack gap={0} className="strivon-row-list strivon-scroll-panel">
-              {visibleRepos.map((repo) => {
-                const checked = selected.has(repo.githubId);
-                return (
-                  <label key={repo.githubId} className="strivon-repo-row">
-                    <input
-                      type="checkbox"
-                      name="repository"
-                      value={repo.githubId}
-                      checked={checked}
-                      onChange={() => toggleRepo(repo.githubId)}
-                    />
-                    <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2} width="100%">
-                      <Text weight="medium">
-                        {repo.owner}/{repo.name}
-                      </Text>
-                      <HStack gap={2} vAlign="center">
-                        <Badge variant="neutral" label={repo.private ? "Private" : "Public"} />
-                        <Text type="code" size="sm" color="secondary">
-                          {repo.defaultBranch}
-                        </Text>
-                      </HStack>
+            <ScrollableArea axis="block" height={320} label="Repository list">
+              <VStack gap={1} className="strivon-row-list">
+                {visibleRepos.map((repo) => {
+                  const checked = selected.has(repo.githubId);
+                  return (
+                    <HStack
+                      key={repo.githubId}
+                      hAlign="between"
+                      vAlign="center"
+                      wrap="wrap"
+                      gap={2}
+                      padding={2}
+                      className="strivon-repo-row"
+                    >
+                      <CheckboxInput
+                        htmlName="repository"
+                        label={`${repo.owner}/${repo.name}`}
+                        description={`Default branch: ${repo.defaultBranch}`}
+                        value={checked}
+                        onChange={() => toggleRepo(repo.githubId)}
+                      />
+                      <Token label={repo.private ? "Private" : "Public"} size="sm" />
                     </HStack>
-                  </label>
-                );
-              })}
-            </VStack>
+                  );
+                })}
+              </VStack>
+            </ScrollableArea>
           ) : (
             <EmptyState
               title="No repositories found"
@@ -201,9 +198,11 @@ export function RepositoriesForm({
 
 export function NetworkSettingsForm({
   network,
+  isEmbedded = false,
   onSaved,
 }: {
   readonly network: NetworkSettings;
+  readonly isEmbedded?: boolean;
   readonly onSaved: (next: NetworkSettings) => void;
 }) {
   const [serverIp, setServerIp] = useState(network.serverIp || "");
@@ -283,9 +282,8 @@ export function NetworkSettingsForm({
     }
   }
 
-  return (
-    <Card padding={5}>
-      <form id="network-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
+  const formContent = (
+    <form id="network-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
         <VStack gap={4}>
           <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
             <VStack gap={0.5}>
@@ -305,10 +303,10 @@ export function NetworkSettingsForm({
                       At your DNS provider
                     </Text>
                     <HStack gap={2} vAlign="center" wrap="wrap">
-                      <Badge variant="neutral" label="A / AAAA" />
-                      <Text id="dns-target" type="code" size="sm">
+                      <Token label="A / AAAA" size="sm" />
+                      <Code id="dns-target">
                         {serverIp || "Your server IP"}
-                      </Text>
+                      </Code>
                     </HStack>
                     <Text size="sm" color="secondary">
                       Allow inbound ports 80 and 443.{" "}
@@ -321,9 +319,10 @@ export function NetworkSettingsForm({
               >
                 <Button variant="ghost" size="sm" label="DNS setup help" />
               </Popover>
-              <Badge
-                variant={network.managedHttps ? "success" : "neutral"}
+              <StatusToken
+                value={network.managedHttps ? "success" : "neutral"}
                 label={network.managedHttps ? "Auto TLS" : "Proxy TLS"}
+                size="sm"
               />
             </HStack>
           </HStack>
@@ -366,10 +365,7 @@ export function NetworkSettingsForm({
 
           {network.environmentUrl ? (
             <Text size="sm" color="secondary">
-              Environment override:{" "}
-              <Text type="code" size="sm">
-                {network.environmentUrl}
-              </Text>
+              Environment override: <Code>{network.environmentUrl}</Code>
             </Text>
           ) : null}
 
@@ -400,6 +396,7 @@ export function NetworkSettingsForm({
           ) : null}
         </VStack>
       </form>
-    </Card>
   );
+
+  return isEmbedded ? formContent : <Card padding={5}>{formContent}</Card>;
 }

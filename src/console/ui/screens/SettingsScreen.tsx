@@ -4,18 +4,22 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { ClickableCard } from "@astryxdesign/core/ClickableCard";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
+import { Divider } from "@astryxdesign/core/Divider";
 import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
+import { ScrollableArea } from "@astryxdesign/core/ScrollableArea";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch, fmtDateTime, providerDisplayName } from "../api.ts";
+import { PageHeader, StatusToken } from "../components/ConsoleLayout.tsx";
 import { InlineStatusMessage } from "../components/FormPrimitives.tsx";
 import { GithubConnectionForm } from "../components/GithubForm.tsx";
 import { NetworkSettingsForm, RepositoriesForm } from "../components/NetworkAndReposForms.tsx";
@@ -158,30 +162,25 @@ export function SettingsScreen({
 
   return (
     <VStack gap={5}>
-      <HStack hAlign="between" vAlign="end" wrap="wrap" gap={3}>
-        <VStack gap={0.5}>
-          <Heading level={1} type="display-3">
-            Settings
-          </Heading>
-          <Text color="secondary">
-            Manage encrypted model connections, GitHub App credentials, enabled repositories, and
-            HTTPS domains.
-          </Text>
-        </VStack>
-        {tab === "models" && setup.providers.length ? (
-          <DropdownMenu
-            button={{ label: "+ Add model connection", variant: "primary", size: "sm" }}
-            items={[
-              ...quickMenuProviders,
-              { type: "divider" },
-              {
-                label: "Custom HTTPS endpoint…",
-                onClick: () => openNewProvider("custom"),
-              },
-            ]}
-          />
-        ) : null}
-      </HStack>
+      <PageHeader
+        title="Settings"
+        description="Manage encrypted model connections, GitHub App credentials, enabled repositories, and HTTPS domains."
+        actions={
+          tab === "models" && setup.providers.length ? (
+            <DropdownMenu
+              button={{ label: "+ Add model connection", variant: "primary", size: "sm" }}
+              items={[
+                ...quickMenuProviders,
+                { type: "divider" },
+                {
+                  label: "Custom HTTPS endpoint…",
+                  onClick: () => openNewProvider("custom"),
+                },
+              ]}
+            />
+          ) : null
+        }
+      />
 
       <TabList value={tab} onChange={(next) => setTab(next as SettingsTab)} hasDivider>
         <Tab value="models" label="Models & keys" data-settings-tab="models" />
@@ -240,7 +239,7 @@ export function SettingsScreen({
 
                         <HStack gap={2} vAlign="center" wrap="wrap">
                           {conn.active ? (
-                            <Badge variant="success" label="Active model" />
+                            <StatusToken value="active" label="Active model" size="sm" />
                           ) : (
                             <Button
                               variant="secondary"
@@ -323,14 +322,13 @@ export function SettingsScreen({
                 />
 
                 {filteredProviders.length ? (
-                  <div className="strivon-scroll-panel">
+                  <ScrollableArea axis="block" height={320} label="Provider catalog">
                     <Grid columns={{ minWidth: 200, max: 4, repeat: "fit" }} gap={2}>
                       {filteredProviders.map((p) => (
-                        <button
+                        <ClickableCard
                           key={p.id}
-                          type="button"
-                          data-provider={p.id}
-                          className="strivon-provider-tile"
+                          label={`Configure ${p.name}`}
+                          padding={3}
                           onClick={() => openNewProvider(p.id)}
                         >
                           <HStack hAlign="between" vAlign="center" width="100%" gap={3}>
@@ -356,10 +354,10 @@ export function SettingsScreen({
                               ↗
                             </Text>
                           </HStack>
-                        </button>
+                        </ClickableCard>
                       ))}
                     </Grid>
-                  </div>
+                  </ScrollableArea>
                 ) : (
                   <Banner
                     status="info"
@@ -374,40 +372,49 @@ export function SettingsScreen({
           <Dialog
             isOpen={dialogOpen}
             onOpenChange={setDialogOpen}
-            width={620}
-            maxHeight="85dvh"
+            width={580}
+            maxHeight="88dvh"
             purpose="form"
             padding={5}
           >
-            <Layout
-              height="fill"
-              padding={0}
-              header={<DialogHeader title="Configure model connection" onOpenChange={setDialogOpen} />}
-              content={
-                <LayoutContent padding={0}>
-                  <VStack paddingBlock={3}>
-                    {dialogOpen ? (
-                      <ProviderConnectionForm
-                        setup={setup}
-                        connectionId={editingConnectionId}
-                        initialProvider={newProviderId}
-                        isSettings
-                        onSaved={async () => {
-                          await reloadSetup();
-                          setDialogOpen(false);
-                          setEditingConnectionId(null);
-                          setNewProviderId(null);
-                          setConnectionMsg({
-                            kind: "success",
-                            text: "Model connection tested, saved, and activated.",
-                          });
-                        }}
-                      />
-                    ) : null}
-                  </VStack>
-                </LayoutContent>
-              }
-            />
+            <VStack gap={4}>
+              <HStack hAlign="between" vAlign="start" gap={3}>
+                <VStack gap={0.5} className="strivon-flex-min0">
+                  <Heading level={2}>
+                    {editingConnectionId ? "Edit model connection" : "Add model connection"}
+                  </Heading>
+                  <Text size="sm" color="secondary">
+                    Choose a provider and model, then run a live connection test.
+                  </Text>
+                </VStack>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  label="Close"
+                  onClick={() => setDialogOpen(false)}
+                />
+              </HStack>
+              <Divider />
+              {dialogOpen ? (
+                <ProviderConnectionForm
+                  setup={setup}
+                  connectionId={editingConnectionId}
+                  initialProvider={newProviderId}
+                  isSettings
+                  isEmbedded
+                  onSaved={async () => {
+                    await reloadSetup();
+                    setDialogOpen(false);
+                    setEditingConnectionId(null);
+                    setNewProviderId(null);
+                    setConnectionMsg({
+                      kind: "success",
+                      text: "Model connection tested, saved, and activated.",
+                    });
+                  }}
+                />
+              ) : null}
+            </VStack>
           </Dialog>
 
           <AlertDialog

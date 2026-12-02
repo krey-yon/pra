@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
@@ -7,6 +6,7 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Layout, LayoutContent, LayoutHeader } from "@astryxdesign/core/Layout";
 import { Step, Stepper } from "@astryxdesign/core/Stepper";
 import { Heading, Text } from "@astryxdesign/core/Text";
+import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch } from "../api.ts";
 import { BrandMark } from "../components/BrandMark.tsx";
@@ -69,15 +69,15 @@ export function OnboardingScreen({
 
   const headings: Record<1 | 2 | 3, { title: string; subtitle: string }> = {
     1: {
-      title: "Connect GitHub.",
+      title: "Connect GitHub",
       subtitle: "Use your own GitHub App to access only the repositories you choose.",
     },
     2: {
-      title: "Choose your model.",
+      title: "Choose your model",
       subtitle: "Pick a provider and model from the dropdown, then run a live verification test.",
     },
     3: {
-      title: "Choose your repositories.",
+      title: "Choose your repositories",
       subtitle: "Enable the repositories this instance should automatically review.",
     },
   };
@@ -106,11 +106,11 @@ export function OnboardingScreen({
         </LayoutHeader>
       }
       content={
-        <LayoutContent padding={5} role="main">
+        <LayoutContent padding={6} role="main">
           <VStack gap={5} maxWidth={960} className="strivon-center-column">
             <VStack gap={3}>
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                <Badge variant="neutral" label={`Step ${step} of 3`} />
+                <Token label={`Step ${step} of 3`} size="sm" />
                 <Text size="sm" color="secondary">
                   Credentials stay encrypted on your host.
                 </Text>
@@ -237,6 +237,7 @@ export function OnboardingScreen({
                     {domainDialogOpen ? (
                       <NetworkSettingsForm
                         network={setup.network}
+                        isEmbedded
                         onSaved={(nextNet: NetworkSettings) =>
                           onSetupUpdated({ ...setup, network: nextNet })
                         }

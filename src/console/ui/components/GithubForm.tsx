@@ -1,5 +1,4 @@
 import { useState, type FormEvent } from "react";
-import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
@@ -15,6 +14,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch, copyToClipboard, safeGithubUrl } from "../api.ts";
 import type { InstallationOption, RepositoryItem, SetupPayload } from "../types.ts";
+import { StatusToken } from "./ConsoleLayout.tsx";
 import { InlineStatusMessage, SelectorField } from "./FormPrimitives.tsx";
 
 export function GithubConnectionForm({
@@ -22,12 +22,14 @@ export function GithubConnectionForm({
   installations,
   installUrl,
   isSettings,
+  isEmbedded = false,
   onVerified,
 }: {
   readonly setup: SetupPayload;
   readonly installations: readonly InstallationOption[];
   readonly installUrl: string;
   readonly isSettings: boolean;
+  readonly isEmbedded?: boolean;
   readonly onVerified: (result: {
     installations: InstallationOption[];
     installUrl: string;
@@ -153,9 +155,8 @@ export function GithubConnectionForm({
     }
   }
 
-  return (
-    <Card padding={5}>
-      <form id="github-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
+  const formContent = (
+    <form id="github-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
         <VStack gap={4}>
           <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
             <VStack gap={0.5}>
@@ -197,9 +198,10 @@ export function GithubConnectionForm({
               >
                 <Button variant="ghost" size="sm" label="Permissions guide" />
               </Popover>
-              <Badge
-                variant={setup.setup.githubConfigured ? "success" : "neutral"}
+              <StatusToken
+                value={setup.setup.githubConfigured ? "verified" : "unverified"}
                 label={setup.setup.githubConfigured ? "Verified" : "Unverified"}
+                size="sm"
               />
             </HStack>
           </HStack>
@@ -346,6 +348,7 @@ export function GithubConnectionForm({
           </HStack>
         </VStack>
       </form>
-    </Card>
   );
+
+  return isEmbedded ? formContent : <Card padding={5}>{formContent}</Card>;
 }

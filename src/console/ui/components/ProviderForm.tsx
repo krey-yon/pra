@@ -2,6 +2,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { Code } from "@astryxdesign/core/Code";
+import { Collapsible } from "@astryxdesign/core/Collapsible";
+import { Divider } from "@astryxdesign/core/Divider";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -24,6 +27,7 @@ export function ProviderConnectionForm({
   connectionId,
   initialProvider,
   isSettings,
+  isEmbedded = false,
   onBack,
   onSaved,
 }: {
@@ -31,6 +35,7 @@ export function ProviderConnectionForm({
   readonly connectionId: string | null;
   readonly initialProvider: string | null;
   readonly isSettings: boolean;
+  readonly isEmbedded?: boolean;
   readonly onBack?: () => void;
   readonly onSaved: () => Promise<void> | void;
 }) {
@@ -233,9 +238,8 @@ export function ProviderConnectionForm({
     }
   }
 
-  return (
-    <Card padding={isSettings ? 4 : 5}>
-      <form id="provider-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
+  const formContent = (
+    <form id="provider-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
         <VStack gap={4}>
           {!isSettings ? (
             <VStack gap={0.5}>
@@ -342,34 +346,50 @@ export function ProviderConnectionForm({
                         isRequired={isCustom}
                       />
                     ) : (
-                      <VStack gap={0.5}>
+                      <>
                         <input type="hidden" id="model-base-url" name="model-base-url" value={baseUrl} readOnly />
                         <Text size="sm" color="secondary">
-                          Endpoint: <Text type="code" size="sm">{baseUrl || "Loading…"}</Text> ({PROTOCOL_LABELS[apiProtocol] || apiProtocol})
+                          Endpoint: <Code>{baseUrl || "Loading…"}</Code> ({PROTOCOL_LABELS[apiProtocol] || apiProtocol})
                         </Text>
-                      </VStack>
+                      </>
                     )}
 
-                    <Grid columns={{ minWidth: 160, max: 2, repeat: "fit" }} gap={3}>
-                      <TextInput
-                        id="model-context-window"
-                        htmlName="model-context-window"
-                        label="Context (tokens)"
-                        value={contextWindow}
-                        onChange={setContextWindow}
-                        inputMode="numeric"
-                        isRequired={isManual}
-                      />
-                      <TextInput
-                        id="model-max-tokens"
-                        htmlName="model-max-tokens"
-                        label="Max output (tokens)"
-                        value={maxTokens}
-                        onChange={setMaxTokens}
-                        inputMode="numeric"
-                        isRequired={isManual}
-                      />
-                    </Grid>
+                    <Collapsible
+                      defaultIsOpen={false}
+                      trigger={
+                        <HStack hAlign="between" vAlign="center" width="100%" gap={2}>
+                          <Text size="sm" weight="medium">
+                            Token limits
+                          </Text>
+                          <Text size="sm" color="secondary" hasTabularNumbers>
+                            {fmtNumber(Number(contextWindow) || 128000)} ctx · {fmtNumber(Number(maxTokens) || 4096)} max
+                          </Text>
+                        </HStack>
+                      }
+                    >
+                      <VStack paddingBlockStart={2}>
+                        <Grid columns={{ minWidth: 160, max: 2, repeat: "fit" }} gap={3}>
+                          <TextInput
+                            id="model-context-window"
+                            htmlName="model-context-window"
+                            label="Context (tokens)"
+                            value={contextWindow}
+                            onChange={setContextWindow}
+                            inputMode="numeric"
+                            isRequired={isManual}
+                          />
+                          <TextInput
+                            id="model-max-tokens"
+                            htmlName="model-max-tokens"
+                            label="Max output (tokens)"
+                            value={maxTokens}
+                            onChange={setMaxTokens}
+                            inputMode="numeric"
+                            isRequired={isManual}
+                          />
+                        </Grid>
+                      </VStack>
+                    </Collapsible>
                   </VStack>
                 ) : null}
               </VStack>
@@ -402,6 +422,8 @@ export function ProviderConnectionForm({
 
           <InlineStatusMessage id="provider-error" message={statusMsg.text} kind={statusMsg.kind} />
 
+          <Divider />
+
           <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
             {!isSettings && onBack ? (
               <Button id="setup-back" variant="ghost" label="← Back" onClick={onBack} />
@@ -425,6 +447,7 @@ export function ProviderConnectionForm({
           </HStack>
         </VStack>
       </form>
-    </Card>
   );
+
+  return isEmbedded ? formContent : <Card padding={isSettings ? 4 : 5}>{formContent}</Card>;
 }

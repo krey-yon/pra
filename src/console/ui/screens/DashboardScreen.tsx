@@ -1,36 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@astryxdesign/core/Badge";
-import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
-import { Divider } from "@astryxdesign/core/Divider";
-import { Drawer } from "@astryxdesign/core/Drawer";
 import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Link } from "@astryxdesign/core/Link";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
-import { Table, pixel, proportional, type TableColumn } from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import {
   apiFetch,
-  badgeVariantForStatus,
   fmtCompactTokens,
-  fmtDateTime,
   fmtDurationSeconds,
   fmtNumber,
   fmtPercent,
-  safeGithubUrl,
 } from "../api.ts";
 import { DailyVolumeCard, SeverityAndQueueStack } from "../components/Charts.tsx";
+import { AsyncPageState, PageHeader } from "../components/ConsoleLayout.tsx";
+import { ReviewRunDrawer, ReviewRunsTable } from "../components/ReviewRunWidgets.tsx";
 import type { ConsoleRoute, DashboardData, ReviewRun } from "../types.ts";
-
-interface RecentRunRow extends Record<string, unknown> {
-  id: string;
-  run: ReviewRun;
-}
 
 export function DashboardScreen({
   onNavigate,
@@ -60,25 +49,14 @@ export function DashboardScreen({
     void load(days);
   }, [days, load]);
 
-  if (loading && !data) {
+  if ((loading && !data) || (error && !data)) {
     return (
-      <VStack gap={4}>
-        <Text color="secondary" role="status">
-          Loading dashboard…
-        </Text>
-      </VStack>
-    );
-  }
-
-  if (error && !data) {
-    return (
-      <Banner
-        status="error"
-        title="Couldn’t load dashboard"
-        description={error}
-        endContent={
-          <Button variant="secondary" size="sm" label="Try again" onClick={() => void load(days)} />
-        }
+      <AsyncPageState
+        loading={loading && !data}
+        error={error && !data ? error : ""}
+        errorTitle="Couldn’t load dashboard"
+        loadingLabel="Loading dashboard…"
+        onRetry={() => void load(days)}
       />
     );
   }
@@ -86,65 +64,6 @@ export function DashboardScreen({
   if (!data) return null;
 
   const k = data.kpis;
-  const recentRows: RecentRunRow[] = data.recentRuns.map((run) => ({ id: run.id, run }));
-
-  const columns: TableColumn<RecentRunRow>[] = [
-    {
-      key: "pr",
-      header: "Pull request",
-      width: proportional(2.2),
-      renderCell: ({ run }) => (
-        <VStack gap={0.5} hAlign="start">
-          <Button
-            variant="ghost"
-            size="sm"
-            label={`${run.owner}/${run.repository} #${run.prNumber}`}
-            onClick={() => setSelectedRun(run)}
-          />
-          <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-            {run.headSha ? run.headSha.slice(0, 10) : "Head pending"}
-          </Text>
-        </VStack>
-      ),
-    },
-    {
-      key: "command",
-      header: "Command",
-      width: pixel(110),
-      renderCell: ({ run }) => <Badge variant="neutral" label={`/${run.command}`} />,
-    },
-    {
-      key: "status",
-      header: "Status",
-      width: pixel(130),
-      renderCell: ({ run }) => (
-        <Badge
-          variant={badgeVariantForStatus(run.status)}
-          label={run.status.replaceAll("_", " ")}
-        />
-      ),
-    },
-    {
-      key: "findings",
-      header: "Findings",
-      width: pixel(96),
-      renderCell: ({ run }) => (
-        <Text type="code" hasTabularNumbers>
-          {fmtNumber(run.findings)}
-        </Text>
-      ),
-    },
-    {
-      key: "queued",
-      header: "Received",
-      width: pixel(165),
-      renderCell: ({ run }) => (
-        <Text size="sm" color="secondary" hasTabularNumbers>
-          {fmtDateTime(run.queuedAt)}
-        </Text>
-      ),
-    },
-  ];
 
   const kpiCards = [
     {
@@ -181,38 +100,32 @@ export function DashboardScreen({
 
   return (
     <VStack gap={5}>
-      <HStack hAlign="between" vAlign="end" wrap="wrap" gap={4}>
-        <VStack gap={0.5}>
-          <Heading level={1} type="display-3">
-            Dashboard
-          </Heading>
-          <Text color="secondary">
-            Live review throughput, completion rate, latency, and token usage across repositories.
-          </Text>
-        </VStack>
-
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <SegmentedControl
-            label="Dashboard time window"
-            size="sm"
-            value={String(days)}
-            onChange={(val) => setDays(val === "30" ? 30 : 7)}
-          >
-            <SegmentedControlItem value="7" label="7 days" />
-            <SegmentedControlItem value="30" label="30 days" />
-          </SegmentedControl>
-          <Button
-            id="refresh-dashboard"
-            variant="secondary"
-            size="sm"
-            isLoading={loading}
-            label="Refresh"
-            onClick={() => void load(days)}
-          />
-          <DropdownMenu
-            button={{ label: "Jump to", variant: "ghost", size: "sm" }}
-            items={[
-              { label: "Repositories", onClick: () => onNavigate("repositories") },
+      <PageHeader
+        title="Dashboard"
+        description="Live review throughput, completion rate, latency, and token usage across repositories."
+        actions={
+          <HStack gap={2} vAlign="center" wrap="wrap">
+            <SegmentedControl
+              label="Dashboard time window"
+              size="sm"
+              value={String(days)}
+              onChange={(val) => setDays(val === "30" ? 30 : 7)}
+            >
+              <SegmentedControlItem value="7" label="7 days" />
+              <SegmentedControlItem value="30" label="30 days" />
+            </SegmentedControl>
+            <Button
+              id="refresh-dashboard"
+              variant="secondary"
+              size="sm"
+              isLoading={loading}
+              label="Refresh"
+              onClick={() => void load(days)}
+            />
+            <DropdownMenu
+              button={{ label: "Jump to", variant: "ghost", size: "sm" }}
+              items={[
+                { label: "Repositories", onClick: () => onNavigate("repositories") },
               { label: "All reviews", onClick: () => onNavigate("reviews") },
               { label: "Published findings", onClick: () => onNavigate("findings") },
               { type: "divider" },
@@ -220,7 +133,8 @@ export function DashboardScreen({
             ]}
           />
         </HStack>
-      </HStack>
+        }
+      />
 
       <Grid columns={{ minWidth: 210, max: 3, repeat: "fit" }} gap={3} aria-label="Review KPIs">
         {kpiCards.map((tile) => (
@@ -248,7 +162,7 @@ export function DashboardScreen({
         />
       </Grid>
 
-      <Card padding={4}>
+      <Card padding={5}>
         <VStack gap={3}>
           <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
             <HStack gap={2} vAlign="center">
@@ -264,14 +178,11 @@ export function DashboardScreen({
             />
           </HStack>
 
-          {recentRows.length ? (
-            <Table
-              data={recentRows}
-              columns={columns}
-              idKey="id"
-              aria-label="Recent pull request reviews"
-              density="compact"
-              hasHover
+          {data.recentRuns.length ? (
+            <ReviewRunsTable
+              runs={data.recentRuns}
+              label="Recent pull request reviews"
+              onSelectRun={setSelectedRun}
             />
           ) : (
             <EmptyState
@@ -291,94 +202,11 @@ export function DashboardScreen({
         </VStack>
       </Card>
 
-      <Drawer
-        isOpen={selectedRun !== null}
-        onOpenChange={(open) => {
-          if (!open) setSelectedRun(null);
-        }}
-        label="Review run details"
-        side="end"
-        width={460}
-        padding={5}
-      >
-        {selectedRun ? (
-          <VStack gap={4}>
-            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-              <Heading level={2}>
-                {selectedRun.owner}/{selectedRun.repository} #{selectedRun.prNumber}
-              </Heading>
-              <Badge
-                variant={badgeVariantForStatus(selectedRun.status)}
-                label={selectedRun.status.replaceAll("_", " ")}
-              />
-            </HStack>
-            <Divider />
-            <VStack gap={2}>
-              <HStack hAlign="between">
-                <Text size="sm" color="secondary">
-                  Command
-                </Text>
-                <Badge variant="neutral" label={`/${selectedRun.command}`} />
-              </HStack>
-              <HStack hAlign="between">
-                <Text size="sm" color="secondary">
-                  Findings emitted
-                </Text>
-                <Text type="code" size="sm" weight="semibold">
-                  {fmtNumber(selectedRun.findings)}
-                </Text>
-              </HStack>
-              <HStack hAlign="between">
-                <Text size="sm" color="secondary">
-                  Commit SHA
-                </Text>
-                <Text type="code" size="sm">
-                  {selectedRun.headSha || "Pending"}
-                </Text>
-              </HStack>
-              <HStack hAlign="between">
-                <Text size="sm" color="secondary">
-                  Received
-                </Text>
-                <Text size="sm" hasTabularNumbers>
-                  {fmtDateTime(selectedRun.queuedAt)}
-                </Text>
-              </HStack>
-              {selectedRun.publishedAt ? (
-                <HStack hAlign="between">
-                  <Text size="sm" color="secondary">
-                    Published
-                  </Text>
-                  <Text size="sm" hasTabularNumbers>
-                    {fmtDateTime(selectedRun.publishedAt)}
-                  </Text>
-                </HStack>
-              ) : null}
-            </VStack>
-            <Divider />
-            <HStack gap={2} wrap="wrap">
-              {safeGithubUrl(selectedRun.githubUrl) ? (
-                <Link
-                  href={safeGithubUrl(selectedRun.githubUrl)!}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Open pull request on GitHub ↗
-                </Link>
-              ) : null}
-              <Button
-                variant="secondary"
-                size="sm"
-                label="View published findings"
-                onClick={() => {
-                  setSelectedRun(null);
-                  onNavigate("findings");
-                }}
-              />
-            </HStack>
-          </VStack>
-        ) : null}
-      </Drawer>
+      <ReviewRunDrawer
+        run={selectedRun}
+        onClose={() => setSelectedRun(null)}
+        onViewFindings={() => onNavigate("findings")}
+      />
     </VStack>
   );
 }

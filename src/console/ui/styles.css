@@ -75,10 +75,12 @@ body {
   display: none;
 }
 
-.strivon-scroll-panel {
-  max-height: 16rem;
-  overflow-y: auto;
-  padding-inline-end: var(--spacing-1);
+.strivon-wrap-anywhere {
+  overflow-wrap: anywhere;
+}
+
+.strivon-flex-min0 {
+  min-width: 0;
 }
 
 .strivon-subpanel {
@@ -96,18 +98,12 @@ body {
 }
 
 .strivon-repo-row {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-3);
-  padding: var(--spacing-3) var(--spacing-1);
-  cursor: pointer;
+  border-radius: var(--radius-element);
+  transition: background-color var(--duration-fast) ease;
 }
 
-.strivon-repo-row input {
-  width: 1rem;
-  height: 1rem;
-  accent-color: var(--color-accent);
-  flex-shrink: 0;
+.strivon-repo-row:hover {
+  background: var(--color-overlay-hover);
 }
 
 .strivon-monogram {
@@ -120,43 +116,6 @@ body {
   background: var(--color-accent-muted);
   color: var(--color-text-accent);
   flex-shrink: 0;
-}
-
-.strivon-provider-tile {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  padding: var(--spacing-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-element);
-  background: var(--color-background-surface);
-  color: var(--color-text-primary);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease;
-}
-
-.strivon-provider-tile:hover {
-  background: var(--color-overlay-hover);
-  border-color: var(--color-accent);
-}
-
-.strivon-provider-tile:focus-visible {
-  outline: 2px solid var(--focus-outline-color);
-  outline-offset: 2px;
-}
-
-.strivon-code-viewer {
-  margin: 0;
-  padding: var(--spacing-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-element);
-  background: var(--color-background-body);
-  overflow-x: auto;
-  max-height: 28rem;
-  font-family: var(--font-family-code);
-  font-size: 0.8125rem;
-  line-height: 1.55;
 }
 
 .strivon-volume-svg {
@@ -184,10 +143,17 @@ body {
 
 .strivon-bar-received {
   fill: var(--color-border-emphasized);
+  transition: opacity var(--duration-fast) ease;
 }
 
 .strivon-bar-completed {
   fill: var(--color-accent);
+  transition: opacity var(--duration-fast) ease;
+}
+
+.strivon-bar-received:hover,
+.strivon-bar-completed:hover {
+  opacity: 0.82;
 }
 
 .strivon-swatch {

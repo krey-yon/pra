@@ -1,4 +1,12 @@
-import { Badge } from "@astryxdesign/core/Badge";
+import {
+  Gauge,
+  GitBranch,
+  GitPullRequest,
+  KeyRound,
+  ShieldCheck,
+  Terminal,
+} from "lucide-react";
+import { Token } from "@astryxdesign/core/Token";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Link } from "@astryxdesign/core/Link";
 import { Text } from "@astryxdesign/core/Text";
@@ -26,7 +34,7 @@ export function BrandMark({
           </Text>
         </HStack>
       </Link>
-      {showTag ? <Badge variant="neutral" label="Self-hosted" /> : null}
+      {showTag ? <Token label="Self-hosted" size="sm" /> : null}
     </HStack>
   );
 }
@@ -39,21 +47,22 @@ export type VitrumAsset =
   | "Terminal"
   | "KeyRound";
 
+const NAV_ICONS = {
+  Gauge,
+  GitBranch,
+  GitPullRequest,
+  ShieldCheck,
+  Terminal,
+  KeyRound,
+} as const;
+
 export function VitrumNavIcon({
   name,
-  size = 18,
+  size = 17,
 }: {
   readonly name: VitrumAsset;
   readonly size?: number;
 }) {
-  return (
-    <img
-      src={`/assets/${name}.webp`}
-      alt=""
-      width={size}
-      height={size}
-      aria-hidden="true"
-      className="strivon-nav-icon"
-    />
-  );
+  const Icon = NAV_ICONS[name];
+  return <Icon size={size} strokeWidth={1.5} aria-hidden="true" />;
 }
