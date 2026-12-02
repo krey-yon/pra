@@ -1,5 +1,6 @@
 import type { Run } from "../src/execution/contracts.ts";
 import { filterFindings } from "../src/runtime/verifier.ts";
+import { computeMergeSignal } from "../src/runtime/merge-signal.ts";
 import { buildRiskProfile } from "../src/runtime/risk-profile.ts";
 import { buildMockTools, EVAL_CASES } from "./fixtures.ts";
 import { scoreCase, summarizeEval, type CaseScore } from "./scorer.ts";
@@ -55,10 +56,16 @@ async function main() {
     }
 
     const score = scoreCase(evalCase, findings);
+    const signal = computeMergeSignal({
+      files: snapshot.files,
+      findings,
+      riskCategories: risk.categories,
+      partial: snapshot.partial,
+    });
     scores.push(score);
     const ms = Date.now() - start;
     console.log(
-      `${score.passed ? "PASS" : "FAIL"} ${evalCase.id.padEnd(28)} risk=[${risk.summary}] tp=${score.truePositives} fp=${score.falsePositives} fn=${score.falseNegatives} (${ms}ms)`,
+      `${score.passed ? "PASS" : "FAIL"} ${evalCase.id.padEnd(28)} grade=${signal.grade.padEnd(2)} risk=[${risk.summary}] tp=${score.truePositives} fp=${score.falsePositives} fn=${score.falseNegatives} (${ms}ms)`,
     );
   }
 
