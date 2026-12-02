@@ -495,7 +495,7 @@ async function event(
 }
 function validateInput(input: RunInput): void {
   if (
-    !["review", "describe", "ask"].includes(input.command) ||
+    !["review", "describe", "ask", "diagram"].includes(input.command) ||
     !Number.isSafeInteger(input.installationId) ||
     input.installationId < 1 ||
     !Number.isSafeInteger(input.prNumber) ||

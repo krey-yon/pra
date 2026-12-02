@@ -1,4 +1,4 @@
-export type Command = "review" | "describe" | "ask";
+export type Command = "review" | "describe" | "ask" | "diagram";
 export type RunStatus =
   | "queued"
   | "running"
@@ -30,6 +30,28 @@ export type Finding = {
   line: number;
   body: string;
   severity: "low" | "medium" | "high";
+  category?: string;
+  title?: string;
+};
+export type MergeSignalSummary = {
+  score: number;
+  grade: string;
+  verdict: "ready" | "review_advised" | "changes_requested";
+  verdictLabel: string;
+  riskTags: string[];
+  fileGrades: {
+    path: string;
+    grade: string;
+    reason: string;
+    additions: number;
+    deletions: number;
+  }[];
+};
+export type DiagramOutput = {
+  explanation: string;
+  mermaid: string;
+  tree: string;
+  sourceLinks: { label: string; path: string; description?: string }[];
 };
 export type ModelUsage = {
   provider: string;
@@ -45,6 +67,9 @@ export type GeneratedOutput = {
   findings: Finding[];
   partial: boolean;
   usage: ModelUsage | null;
+  mergeSignal?: MergeSignalSummary;
+  diagram?: DiagramOutput;
+  riskCategories?: string[];
 };
 export type Run = RunInput & {
   id: string;
@@ -131,6 +156,7 @@ export interface RepoToolGateway {
 export type Snapshot = {
   headSha: string;
   baseSha: string;
+  headBranch?: string | null;
   title: string;
   body: string;
   state: "open" | "closed";
