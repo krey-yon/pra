@@ -107,6 +107,8 @@ export interface ReviewRun {
   queuedAt: string | null;
   publishedAt: string | null;
   findings: number;
+  mergeGrade?: string | null;
+  mergeScore?: number | null;
   githubUrl: string;
 }
 

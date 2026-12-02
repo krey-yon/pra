@@ -52,6 +52,7 @@ export function ReviewRunsTable({
               </Link>
               <Text size="sm" color="secondary" hasTabularNumbers>
                 /{run.command} · {fmtNumber(run.findings)} findings
+                {run.mergeGrade ? ` · Grade ${run.mergeGrade}` : ""}
               </Text>
             </VStack>
             <StatusToken value={run.status} size="sm" showDot />
@@ -85,8 +86,13 @@ export function ReviewRunsTable({
     {
       key: "command",
       header: "Command",
-      width: proportional(1.0),
-      renderCell: ({ run }) => <Token size="sm" label={`/${run.command}`} />,
+      width: proportional(1.2),
+      renderCell: ({ run }) => (
+        <HStack gap={1.5} vAlign="center">
+          <Token size="sm" label={`/${run.command}`} />
+          {run.mergeGrade ? <Token size="sm" label={run.mergeGrade} /> : null}
+        </HStack>
+      ),
     },
     {
       key: "status",

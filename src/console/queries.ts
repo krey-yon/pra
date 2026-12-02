@@ -10,7 +10,9 @@ export class ConsoleQueries {
   async reviews(orgId: string, days = 30) {
     const result = await this.pool.query(
       `SELECT r.id,r.owner,r.repository,r.pr_number,r.command,r.status,r.head_sha,
-      r.queued_at,r.published_at,COALESCE(jsonb_array_length(r.output->'findings'),0) AS findings
+      r.queued_at,r.published_at,COALESCE(jsonb_array_length(r.output->'findings'),0) AS findings,
+      r.output->'mergeSignal'->>'grade' AS merge_grade,
+      (r.output->'mergeSignal'->>'score')::int AS merge_score
       FROM strivon.review_run r WHERE ${scope} AND r.queued_at >= clock_timestamp()-make_interval(days=>$2)
       ORDER BY r.queued_at DESC LIMIT 100`,
       [orgId, days],
@@ -147,6 +149,8 @@ function run(r: Record<string, unknown>) {
     queuedAt: iso(r.queued_at),
     publishedAt: iso(r.published_at),
     findings: Number(r.findings),
+    mergeGrade: typeof r.merge_grade === "string" ? r.merge_grade : null,
+    mergeScore: r.merge_score === null || r.merge_score === undefined ? null : Number(r.merge_score),
     githubUrl: githubUrl(r),
   };
 }
