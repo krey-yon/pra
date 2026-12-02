@@ -51,7 +51,7 @@ export type DiagramOutput = {
   explanation: string;
   mermaid: string;
   tree: string;
-  sourceLinks: { label: string; path: string; description?: string }[];
+  sourceLinks: { label: string; path: string; changed?: boolean; description?: string }[];
 };
 export type ModelUsage = {
   provider: string;

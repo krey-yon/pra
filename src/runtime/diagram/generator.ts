@@ -212,6 +212,7 @@ export async function generatePrDiagram(options: {
       sourceLinks: buildDiagramSourceLinks(chosenGraph, target).map((l) => ({
         label: l.label,
         path: l.path,
+        changed: l.changed,
         description: l.description,
       })),
     },
