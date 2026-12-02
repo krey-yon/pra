@@ -15,7 +15,13 @@ import type {
 import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "./diff-context.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
 
-export type GithubConfig = { appId: string; privateKey: string };
+export type GithubConfig = {
+  appId: string;
+  privateKey: string;
+  publicBaseUrl?: string | null;
+  triggerSecret?: string | null;
+  getPublicBaseUrl?: () => Promise<string | null | undefined>;
+};
 export type Fetch = typeof globalThis.fetch;
 const origin = "https://api.github.com";
 const maxResponseBytes = 2_097_152;
@@ -727,6 +733,7 @@ function readPR(raw: unknown) {
   return {
     headSha: string(head.sha),
     baseSha: string(base.sha),
+    headBranch: typeof head.ref === "string" && head.ref ? head.ref : null,
     title: string(p.title),
     body: p.body === null ? "" : string(p.body, true),
     state: p.state as "open" | "closed",

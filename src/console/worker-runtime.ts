@@ -5,19 +5,33 @@ import type { Run, RuntimeDependencies } from "../execution/contracts.ts";
 import { createManagedGeneration } from "./connections.ts";
 import { createGithub } from "../runtime/github.ts";
 import { PostgresAgentMemory } from "../runtime/memory.ts";
+import { NetworkStore } from "./network.ts";
 import { ConsoleStore } from "./store.ts";
 import type { SavedConfiguration } from "./types.ts";
 
 export function createDatabaseRuntime(
   pool: Pool,
   key: string,
-  factory: (settings: SavedConfiguration) => RuntimeDependencies = (settings) => ({
-    scm: createGithub(settings.github!),
-    generation: createManagedGeneration(settings.model!),
-  }),
+  factory?: (settings: SavedConfiguration) => RuntimeDependencies,
 ): RuntimeDependencies {
   const store = new ConsoleStore(pool, key);
+  const network = new NetworkStore(pool);
   const memory = new PostgresAgentMemory(pool);
+  const defaultFactory = (settings: SavedConfiguration): RuntimeDependencies => ({
+    scm: createGithub({
+      ...settings.github!,
+      triggerSecret: key,
+      getPublicBaseUrl: async () => {
+        const net = await network.get().catch(() => null);
+        return (
+          net?.publicUrl ??
+          ((process.env.PUBLIC_BASE_URL || process.env.STRIVON_PUBLIC_URL || "").trim() || null)
+        );
+      },
+    }),
+    generation: createManagedGeneration(settings.model!),
+  });
+  const resolveFactory = factory ?? defaultFactory;
   let cached: { orgId: string; version: number; deps: RuntimeDependencies } | undefined;
   async function resolve(run: Run): Promise<RuntimeDependencies> {
     const settings = await store.runtimeConfiguration();
@@ -38,7 +52,7 @@ export function createDatabaseRuntime(
     )
       throw new AppError("repository_disabled", "repository is not enabled for this instance");
     if (!cached || cached.orgId !== settings.orgId || cached.version !== settings.version)
-      cached = { orgId: settings.orgId, version: settings.version, deps: factory(settings) };
+      cached = { orgId: settings.orgId, version: settings.version, deps: resolveFactory(settings) };
     return cached.deps;
   }
   return {

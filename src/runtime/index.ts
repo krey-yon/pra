@@ -5,5 +5,10 @@ import { createGithub } from "./github.ts";
 
 export function createRuntime(env: NodeJS.ProcessEnv = process.env): RuntimeDependencies {
   const config = loadRuntimeConfig(env);
-  return { scm: createGithub(config), generation: createGeneration(config.model) };
+  const publicBaseUrl = (env.PUBLIC_BASE_URL || env.STRIVON_PUBLIC_URL || "").trim() || null;
+  const triggerSecret = (env.TRIGGER_SECRET || env.ENCRYPTION_KEY || "").trim() || null;
+  return {
+    scm: createGithub({ ...config, publicBaseUrl, triggerSecret }),
+    generation: createGeneration(config.model),
+  };
 }
