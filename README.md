@@ -30,6 +30,7 @@ Strivon runs on infrastructure you control, keeps your GitHub App private key an
 - **Evidence-Gated Verification**: Filters duplicates against prior PR comments and memory, validates line anchors against diff hunks, checks citation & suggestion fence integrity deterministically, and runs an adversarial reflection pass requiring concrete trigger conditions.
 - **Cross-Run Repository Memory**: Loads base-branch `.strivon.yml`, `.strivon/rules.md`, `AGENTS.md`, and `CLAUDE.md`, persists finding lifecycle & team conventions in PostgreSQL (`migrations/0005_agent_memory.sql`), learns from `/remember`, `/forget`, and dismissed threads, and replies conversationally inside inline review threads.
 - **GitHub Check Runs & Incremental Diffs**: Emits `Strivon Review` Check Runs (`in_progress` -> `completed`) with configurable blocking (`fail_on` in `.strivon.yml`), and uses `/compare/{prev}...{head}` on follow-up pushes to review only new commits (override with `/review full`).
+- **Rich `mdxcn` & Self-Hosted PR UX**: Renders Merge Signal (`Grade A+`–`F`), Important Files Changed grades, `mdxcn` ASCII walkthrough/verification blocks, GitDiagram-style `/diagram` graphs with clickable source links, collapsible **Prompt To Fix With AI** toggles, **Fix in Claude / Codex** links, and self-hosted dark/light SVG cards + HMAC-signed 1-click trigger buttons (with automatic text fallback on private/local hosts).
 - **17+ BYOK AI Providers & Web Admin Console**: Built-in routing for 17 providers (OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, Groq, xAI, Cerebras, Together AI, Fireworks AI, NVIDIA, Hugging Face, Moonshot AI, MiniMax, Z.AI, Baseten, OpenCode) plus custom OpenAI/Anthropic/Google-compatible HTTPS endpoints, bundled Caddy auto-HTTPS, and a single-use `#setup=...` onboarding flow.
 
 ## Architecture Overview
@@ -56,6 +57,7 @@ Deep dives: [`docs/architecture/strivon-agentic-architecture.excalidraw`](docs/a
 | `/review full` | Force a complete PR diff review instead of commit delta |
 | `/improve` | Focus specifically on reliability improvements and targeted fixes |
 | `/describe` | Generate or refresh the PR summary and change walkthrough |
+| `/diagram [focus]` | Generate a GitDiagram-style Mermaid architecture diagram with clickable PR file links and `mdxcn` module tree |
 | `/ask <question>` | Ask a question in the PR conversation or inline inside any review thread |
 | `/remember <rule>` | Save a team convention into PostgreSQL repository memory |
 | `/forget <rule>` | Remove a saved convention or suppression rule from memory |
@@ -71,6 +73,8 @@ fail_on: high               # none | low | medium | high (controls GitHub Check 
 max_findings: 12            # 1..30
 verify_findings: true
 enable_suggestions: true
+fix_links: true
+trigger_buttons: true
 ignore:
   - "**/generated/**"
 extra_instructions: |
