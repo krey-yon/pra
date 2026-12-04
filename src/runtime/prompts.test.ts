@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import type { Run, Snapshot } from "../execution/contracts.ts";
-import { formatContextPrompt } from "./prompts.ts";
+import type { Run, Snapshot, SnapshotFile } from "../execution/contracts.ts";
+import { buildReviewSystemPrompt, formatContextPrompt } from "./prompts.ts";
 
 const baseRun: Run = {
   id: "run-1",
@@ -179,3 +179,81 @@ test("changing headSha keeps <trusted_repo_conventions> and <learned_repo_memory
   expect(prompt1.text.slice(0, metaIdx1)).toContain("<learned_repo_memory>");
   expect(prompt1.text).not.toContain("<review_batch>");
 });
+
+test("formatContextPrompt renders [ctx] lines for expanded context and falls back to raw diff under tight budget", () => {
+  const snapshot: Snapshot = {
+    headSha: "head-sha-1",
+    baseSha: "base-sha-0",
+    title: "Update guard",
+    body: "",
+    state: "open",
+    isFork: false,
+    draft: false,
+    partial: false,
+    trustedInstructions: "",
+    files: [],
+  };
+  const fileWithCtx: SnapshotFile = {
+    path: "src/auth.ts",
+    status: "modified",
+    patch: "@@ -10,2 +10,2 @@\n-  oldCall();\n+  checkTenant();",
+    changedLines: [10],
+    hunkRightLines: [10],
+    expandedContext: [
+      {
+        hunkStartLine: 10,
+        beforeLines: [
+          { line: 8, text: "export function handleBilling(user: User) {" },
+          { line: 9, text: "  if (!user.isAdmin) throw new Error('forbidden');" },
+        ],
+        afterLines: [{ line: 11, text: "}" }],
+      },
+    ],
+  };
+
+  const spacious = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot,
+    files: [fileWithCtx],
+    budgetBytes: 50_000,
+  });
+  expect(spacious.partial).toBe(false);
+  expect(spacious.includedFiles).toHaveLength(1);
+  expect(spacious.text).toContain("~   8 [ctx] | export function handleBilling(user: User) {");
+  expect(spacious.text).toContain("~   9 [ctx] |   if (!user.isAdmin) throw new Error('forbidden');");
+  expect(spacious.text).toContain("~  11 [ctx] | }");
+
+  // Compute exact unexpanded size so expanded version exceeds budget while raw diff fits
+  const unexpandedOnly = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot,
+    files: [{ ...fileWithCtx, expandedContext: undefined }],
+    budgetBytes: 50_000,
+  });
+  const unexpandedBytes = Buffer.byteLength(unexpandedOnly.text, "utf8");
+  const spaciousBytes = Buffer.byteLength(spacious.text, "utf8");
+  expect(spaciousBytes).toBeGreaterThan(unexpandedBytes);
+
+  const tight = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot,
+    files: [fileWithCtx],
+    budgetBytes: unexpandedBytes + 2,
+  });
+  expect(tight.partial).toBe(false);
+  expect(tight.includedFiles).toHaveLength(1);
+  expect(tight.text).toContain("+  10 |   checkTenant();");
+  expect(tight.text).not.toContain("[ctx]");
+});
+
+test("buildReviewSystemPrompt documents [ctx] lines as read-only and non-anchorable", () => {
+  const prompt = buildReviewSystemPrompt({
+    mode: "review",
+    enableSuggestions: false,
+    hasTools: true,
+  });
+  expect(prompt).toContain("[ctx]");
+  expect(prompt).toContain("NEVER");
+  expect(prompt).toContain("`+` or ` `");
+});
+

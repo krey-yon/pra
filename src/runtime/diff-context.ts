@@ -1,4 +1,8 @@
-import type { SnapshotFile } from "../execution/contracts.ts";
+import type {
+  ExpandedContextLine,
+  ExpandedHunkContext,
+  SnapshotFile,
+} from "../execution/contracts.ts";
 import { matchGlob } from "./repo-policy.ts";
 
 const lockfileNames = new Set([
@@ -121,21 +125,53 @@ export function parsePatchHunks(patch: string): ParsedHunks {
   return { changedLines, hunkRightLines, deletedLines };
 }
 
+function formatContextLine(entry: ExpandedContextLine): string {
+  return `~${String(entry.line).padStart(4)} [ctx] | ${entry.text}`;
+}
+
 /**
  * Annotates every diff hunk line with explicit line numbers so LLMs do not have
- * to mentally count lines from `@@` headers.
+ * to mentally count lines from `@@` headers. When `expandedContext` is provided,
+ * read-only enclosing context lines are rendered with `[ctx]` markers.
  */
-export function formatNumberedPatch(patch: string): string {
+export function formatNumberedPatch(
+  patch: string,
+  expandedContext?: readonly ExpandedHunkContext[],
+): string {
+  const byStartLine = new Map<number, ExpandedHunkContext>();
+  if (expandedContext?.length) {
+    for (const ctx of expandedContext) {
+      byStartLine.set(ctx.hunkStartLine, ctx);
+    }
+  }
+
   const out: string[] = [];
   let newLine: number | undefined;
   let oldLine: number | undefined;
+  let activeExpanded: ExpandedHunkContext | undefined;
+
+  const flushAfterLines = () => {
+    if (activeExpanded?.afterLines?.length) {
+      for (const entry of activeExpanded.afterLines) {
+        out.push(formatContextLine(entry));
+      }
+    }
+    activeExpanded = undefined;
+  };
 
   for (const text of patch.split("\n")) {
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(text);
     if (hunk) {
+      flushAfterLines();
       oldLine = Number(hunk[1]);
       newLine = Number(hunk[2]);
       out.push(`@@ -${hunk[1]} +${hunk[2]} @@${hunk[3] ?? ""}`);
+      activeExpanded = byStartLine.get(newLine);
+      if (activeExpanded?.beforeLines.length) {
+        for (const entry of activeExpanded.beforeLines) {
+          out.push(formatContextLine(entry));
+        }
+      }
       continue;
     }
     if (newLine === undefined || oldLine === undefined || text.startsWith("\\")) {
@@ -154,6 +190,7 @@ export function formatNumberedPatch(patch: string): string {
       newLine++;
     }
   }
+  flushAfterLines();
   return out.join("\n");
 }
 
