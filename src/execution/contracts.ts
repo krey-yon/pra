@@ -160,6 +160,10 @@ export type Snapshot = {
   headSha: string;
   baseSha: string;
   headBranch?: string | null;
+  baseBranch?: string | null;
+  authorLogin?: string | null;
+  authorType?: string | null;
+  labels?: string[];
   title: string;
   body: string;
   state: "open" | "closed";
