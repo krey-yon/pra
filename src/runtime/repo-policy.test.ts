@@ -14,6 +14,7 @@ target_branches:
 ignore: [dist/**, "*.lock"]
 skip_drafts: false
 dry_run: true
+allow_inline_suppressions: false
 `);
 
   expect(policy.ignoreAuthors).toEqual(["dependabot[bot]", "renovate[bot]"]);
@@ -22,17 +23,20 @@ dry_run: true
   expect(policy.ignorePatterns).toEqual(["dist/**", "*.lock"]);
   expect(policy.skipDrafts).toBe(false);
   expect(policy.dryRun).toBe(true);
+  expect(policy.allowInlineSuppressions).toBe(false);
 });
 
-test("parseRepoPolicyYaml defaults skipDrafts to true and dryRun to false", () => {
+test("parseRepoPolicyYaml defaults skipDrafts to true, dryRun to false, and allowInlineSuppressions to true", () => {
   const empty = parseRepoPolicyYaml("");
   expect(empty.skipDrafts).toBe(true);
   expect(empty.dryRun).toBe(false);
+  expect(empty.allowInlineSuppressions).toBe(true);
   expect(empty.ignoreAuthors).toBeUndefined();
   expect(empty.ignoreLabels).toBeUndefined();
   expect(empty.targetBranches).toBeUndefined();
   expect(DEFAULT_REPO_POLICY.skipDrafts).toBe(true);
   expect(DEFAULT_REPO_POLICY.dryRun).toBe(false);
+  expect(DEFAULT_REPO_POLICY.allowInlineSuppressions).toBe(true);
 });
 
 test("parseRepoPolicyYaml supports scalar list values and caps list length at 50", () => {

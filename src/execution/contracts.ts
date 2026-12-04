@@ -122,6 +122,7 @@ export type RepoPolicy = {
   enableSuggestions: boolean;
   enableFixLinks?: boolean;
   enableTriggerButtons?: boolean;
+  allowInlineSuppressions?: boolean;
 };
 export type RememberedFinding = {
   fingerprint: string;
