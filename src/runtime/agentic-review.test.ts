@@ -435,6 +435,7 @@ test("parseLearningIntent detects /remember, /forget, and dismissal feedback", (
   });
   expect(parseLearningIntent("False positive — this endpoint is public by design")).toMatchObject({
     kind: "dismiss",
+    disposition: "false_positive",
   });
   expect(parseLearningIntent("Why does this function return null?")).toEqual({ kind: "none" });
 });
