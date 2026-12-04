@@ -2,6 +2,7 @@ import {
   Type,
   type Api,
   type AssistantMessage,
+  type CacheRetention,
   type Context,
   type Message,
   type Model,
@@ -106,9 +107,55 @@ function messageBytes(messages: readonly Message[]): number {
   return bytes;
 }
 
+const COMPACTABLE_MIN_CHARS = 320;
+const COMPACT_BATCH_MIN_COUNT = 2;
+const COMPACTED_PREFIX = "[Compacted earlier ";
+const STRUCTURAL_LINE_PATTERN =
+  /^(?:\d+\s*\|\s*)?(?:export\b|async\s+function\b|function\b|class\b|interface\b|type\b|const\b|def\b|fn\b|pub\b|return\b|throw\b|-\s+\S+)/;
+
+function extractToolText(msg: ToolResultMessage): string {
+  return msg.content
+    .filter((c) => c.type === "text")
+    .map((c) => c.text)
+    .join("\n");
+}
+
+function summarizeToolOutput(text: string): string {
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const firstLine = (lines[0] ?? "").slice(0, 100);
+  const highlights: string[] = [];
+  for (const line of lines.slice(1)) {
+    if (STRUCTURAL_LINE_PATTERN.test(line)) {
+      highlights.push(line.slice(0, 80));
+      if (highlights.length >= 2) break;
+    }
+  }
+  const combined = highlights.length > 0 ? `${firstLine} | ${highlights.join(" | ")}` : firstLine;
+  return combined.length > 240 ? `${combined.slice(0, 237)}...` : combined;
+}
+
+function countUncompactedOversizedToolResults(messages: readonly Message[]): number {
+  if (messages.length <= 5) return 0;
+  const keepTailStart = Math.max(1, messages.length - 4);
+  let count = 0;
+  for (let idx = 1; idx < keepTailStart; idx++) {
+    const msg = messages[idx]!;
+    if (msg.role !== "toolResult") continue;
+    const text = extractToolText(msg);
+    if (text.length > COMPACTABLE_MIN_CHARS && !text.startsWith(COMPACTED_PREFIX)) {
+      count++;
+    }
+  }
+  return count;
+}
+
 /**
  * Deterministically compacts older verbose tool outputs once multi-turn context
- * exceeds `thresholdBytes`, preserving the initial user prompt and recent turns.
+ * exceeds `thresholdBytes`, preserving the initial user prompt, recent turns,
+ * already-compacted entries, and concise structural code highlights.
  */
 export function compactMessages(messages: Message[], thresholdBytes: number): Message[] {
   if (messages.length <= 5 || messageBytes(messages) <= thresholdBytes) {
@@ -119,18 +166,17 @@ export function compactMessages(messages: Message[], thresholdBytes: number): Me
     if (idx === 0 || idx >= keepTailStart || msg.role !== "toolResult") {
       return msg;
     }
-    const text = msg.content
-      .filter((c) => c.type === "text")
-      .map((c) => c.text)
-      .join("\n");
-    if (text.length <= 320) return msg;
-    const firstLine = text.split("\n")[0]?.slice(0, 120) ?? "";
+    const text = extractToolText(msg);
+    if (text.length <= COMPACTABLE_MIN_CHARS || text.startsWith(COMPACTED_PREFIX)) {
+      return msg;
+    }
+    const summary = summarizeToolOutput(text);
     const compacted: ToolResultMessage = {
       ...msg,
       content: [
         {
           type: "text",
-          text: `[Compacted earlier ${msg.toolName} output (${text.length} chars): ${firstLine}]`,
+          text: `${COMPACTED_PREFIX}${msg.toolName} output (${text.length} chars): ${summary}]`,
         },
       ],
     };
@@ -245,6 +291,8 @@ export async function runBoundedAgentLoop(options: {
   provider: string;
   modelId: string;
   repoTools?: RepoToolGateway;
+  sessionId?: string;
+  cacheRetention?: CacheRetention;
   signal: AbortSignal;
 }): Promise<{
   text: string;
@@ -263,6 +311,8 @@ export async function runBoundedAgentLoop(options: {
     provider,
     modelId,
     repoTools,
+    sessionId,
+    cacheRetention = "short",
     signal,
   } = options;
 
@@ -283,7 +333,12 @@ export async function runBoundedAgentLoop(options: {
         timestamp: Date.now(),
       });
     }
-    messages = compactMessages(messages, compactionThresholdBytes);
+    if (
+      messageBytes(messages) > compactionThresholdBytes &&
+      countUncompactedOversizedToolResults(messages) >= COMPACT_BATCH_MIN_COUNT
+    ) {
+      messages = compactMessages(messages, compactionThresholdBytes);
+    }
 
     let result: AssistantMessage;
     try {
@@ -299,6 +354,8 @@ export async function runBoundedAgentLoop(options: {
           maxTokens,
           timeoutMs: 45_000,
           maxRetries: 0,
+          cacheRetention,
+          ...(sessionId ? { sessionId } : {}),
           ...(toolsEnabled && isFinalTurn && turn > 0 ? { toolChoice: "none" } : {}),
         },
       );
