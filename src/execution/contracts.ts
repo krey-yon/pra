@@ -122,6 +122,7 @@ export type RepoPolicy = {
   enableSuggestions: boolean;
   enableFixLinks?: boolean;
   enableTriggerButtons?: boolean;
+  allowInlineSuppressions?: boolean;
 };
 export type RememberedFinding = {
   fingerprint: string;
@@ -129,7 +130,7 @@ export type RememberedFinding = {
   line: number;
   severity: Finding["severity"];
   body: string;
-  status: "open" | "resolved" | "dismissed";
+  status: "open" | "resolved" | "dismissed" | "false_positive" | "wontfix";
   headSha: string;
   resolutionNote?: string | null;
 };

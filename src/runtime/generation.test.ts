@@ -3,6 +3,8 @@ import { expect, test, vi } from "vitest";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createGeneration } from "./generation.ts";
 import { endpoint, loadRuntimeConfig } from "./config.ts";
+import { fingerprintFinding } from "./memory.ts";
+import { parseRepoPolicyYaml } from "./repo-policy.ts";
 import type { Run, Snapshot } from "../execution/contracts.ts";
 const config = {
   provider: "custom",
@@ -530,4 +532,133 @@ test("multi-bundle hasTools review shares static prompt prefix up to <review_bat
   expect(bundle2.opts.sessionId).toBe("acme/repo#1:head");
   expect(bundle1.opts.cacheRetention).toBe("short");
   expect(bundle2.opts.cacheRetention).toBe("short");
+});
+
+test("createGeneration enforces inline nostrivon suppressions (gated by allow_inline_suppressions) and false_positive/wontfix memory", async () => {
+  const fpFalsePositive = fingerprintFinding("src/a.ts", "False positive null deref");
+  const fpWontfix = fingerprintFinding("src/a.ts", "Wontfix synchronous sleep");
+
+  const patch = [
+    "@@ -1,1 +1,6 @@",
+    "+// nostrivon",
+    "+const raw = unsafeCall();",
+    "+const checked = guardedCall(); // strivon-ignore: security",
+    "+const fp = maybeNull();",
+    "+const wf = syncSleep();",
+    "+const real = brokenAuth();",
+  ].join("\n");
+
+  const modelFindings = [
+    {
+      path: "src/a.ts",
+      line: 2,
+      category: "reliability",
+      body: "Unsafe call without fallback",
+      severity: "high",
+    },
+    {
+      path: "src/a.ts",
+      line: 3,
+      category: "security",
+      body: "Guarded call security check",
+      severity: "high",
+    },
+    {
+      path: "src/a.ts",
+      line: 3,
+      category: "reliability",
+      body: "Guarded call retries indefinitely",
+      severity: "medium",
+    },
+    {
+      path: "src/a.ts",
+      line: 4,
+      category: "reliability",
+      body: "False positive null deref",
+      severity: "high",
+    },
+    {
+      path: "src/a.ts",
+      line: 5,
+      category: "concurrency",
+      body: "Wontfix synchronous sleep",
+      severity: "medium",
+    },
+    {
+      path: "src/a.ts",
+      line: 6,
+      category: "security",
+      body: "Broken auth check allows bypass",
+      severity: "high",
+    },
+  ];
+
+  const baseSuppressedSnapshot: Snapshot = {
+    ...snapshot,
+    files: [{ path: "src/a.ts", patch, changedLines: [1, 2, 3, 4, 5, 6] }],
+    memory: {
+      repoRules: [],
+      prFindings: [
+        {
+          fingerprint: fpFalsePositive,
+          path: "src/a.ts",
+          line: 4,
+          severity: "high",
+          body: "False positive null deref",
+          status: "false_positive",
+          headSha: "prev",
+        },
+        {
+          fingerprint: fpWontfix,
+          path: "src/a.ts",
+          line: 5,
+          severity: "medium",
+          body: "Wontfix synchronous sleep",
+          status: "wontfix",
+          headSha: "prev",
+        },
+      ],
+    },
+  };
+
+  const complete = vi.fn(async () =>
+    response(JSON.stringify({ summary: "Reviewed diff", findings: modelFindings })),
+  );
+
+  const defaultOut = await createGeneration(config, complete).generate(
+    run,
+    { ...baseSuppressedSnapshot, repoPolicy: parseRepoPolicyYaml("") },
+    AbortSignal.timeout(1000),
+  );
+  expect(defaultOut.findings).toEqual([
+    {
+      path: "src/a.ts",
+      line: 6,
+      category: "security",
+      body: "Broken auth check allows bypass",
+      severity: "high",
+    },
+    {
+      path: "src/a.ts",
+      line: 3,
+      category: "reliability",
+      body: "Guarded call retries indefinitely",
+      severity: "medium",
+    },
+  ]);
+
+  const disabledInlineOut = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...baseSuppressedSnapshot,
+      repoPolicy: parseRepoPolicyYaml("allow_inline_suppressions: false"),
+    },
+    AbortSignal.timeout(1000),
+  );
+  expect(disabledInlineOut.findings.map((f) => `${f.line}:${f.category}`)).toEqual([
+    "2:reliability",
+    "3:security",
+    "6:security",
+    "3:reliability",
+  ]);
 });

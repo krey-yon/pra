@@ -10,6 +10,7 @@ export const DEFAULT_REPO_POLICY: RepoPolicy = {
   failOnSeverity: "none",
   verifyFindings: true,
   enableSuggestions: true,
+  allowInlineSuppressions: true,
 };
 
 type ListField = "ignorePatterns" | "ignoreAuthors" | "ignoreLabels" | "targetBranches";
@@ -19,7 +20,8 @@ type BooleanField =
   | "enableFixLinks"
   | "enableTriggerButtons"
   | "skipDrafts"
-  | "dryRun";
+  | "dryRun"
+  | "allowInlineSuppressions";
 
 const LIST_KEY_MAP: Record<string, ListField> = {
   ignore: "ignorePatterns",
@@ -39,6 +41,7 @@ const BOOLEAN_KEY_MAP: Record<string, BooleanField> = {
   enable_trigger_buttons: "enableTriggerButtons",
   skip_drafts: "skipDrafts",
   dry_run: "dryRun",
+  allow_inline_suppressions: "allowInlineSuppressions",
 };
 
 function pushListEntry(target: string[], raw: string): void {

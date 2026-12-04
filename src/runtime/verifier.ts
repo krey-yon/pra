@@ -17,6 +17,72 @@ const severityWeight: Record<Finding["severity"], number> = {
   low: 1,
 };
 
+const INLINE_SUPPRESSION_RE =
+  /(?:^\s*\*|\/\/|#|\/\*|<!--|(?:^|\s)--)\s*[^\n]*?\b(?:nostrivon|strivon-ignore)\b(?:\s*\[([^\]]*)\]|\s*:\s*([^\n]*))?/i;
+
+/**
+ * Parses unified diff hunks into a map of right-side (head) line numbers to line text.
+ */
+export function parsePatchRightLineText(patch: string): Map<number, string> {
+  const lines = new Map<number, string>();
+  let newLine: number | undefined;
+  for (const raw of patch.split("\n")) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    if (hunk) {
+      newLine = Number(hunk[1]);
+      continue;
+    }
+    if (newLine === undefined || raw.startsWith("\\")) continue;
+    if (raw.startsWith("+")) {
+      lines.set(newLine, raw.slice(1));
+      newLine++;
+    } else if (raw.startsWith("-")) {
+      continue;
+    } else {
+      lines.set(newLine, raw.startsWith(" ") ? raw.slice(1) : raw);
+      newLine++;
+    }
+  }
+  return lines;
+}
+
+function lineMatchesSuppression(text: string, category?: string): boolean {
+  const match = INLINE_SUPPRESSION_RE.exec(text);
+  if (!match) return false;
+  const bracketList = match[1];
+  const colonList = match[2];
+  if (bracketList === undefined && colonList === undefined) {
+    return true;
+  }
+  const rawCategories = (bracketList ?? colonList ?? "").split(/--|\*\/|-->|\/\/|#/)[0] ?? "";
+  const categories = rawCategories
+    .split(/[\s,]+/)
+    .map((c) => c.trim().toLowerCase())
+    .filter(Boolean);
+  if (categories.length === 0) {
+    return true;
+  }
+  const normalizedCategory = category?.trim().toLowerCase();
+  return normalizedCategory ? categories.includes(normalizedCategory) : false;
+}
+
+/**
+ * Checks `line` and `line - 1` for inline `nostrivon` / `strivon-ignore` directives
+ * (optionally scoped by category via `: cat1, cat2` or `[cat1, cat2]`).
+ */
+export function hasInlineSuppression(
+  lineMap: ReadonlyMap<number, string>,
+  line: number,
+  category?: string,
+): boolean {
+  const current = lineMap.get(line);
+  if (current !== undefined && lineMatchesSuppression(current, category)) {
+    return true;
+  }
+  const prev = lineMap.get(line - 1);
+  return prev !== undefined && lineMatchesSuppression(prev, category);
+}
+
 function hasBalancedCodeFences(body: string): boolean {
   const fences = body.match(/```/g);
   return !fences || fences.length % 2 === 0;
@@ -97,10 +163,26 @@ export function filterFindings(
 ): { findings: Finding[]; suppressedCount: number } {
   const rememberedBlocked = new Set<string>();
   for (const f of snapshot.memory?.prFindings ?? []) {
-    if (f.status === "open" || f.status === "dismissed") {
+    if (
+      f.status === "open" ||
+      f.status === "dismissed" ||
+      f.status === "false_positive" ||
+      f.status === "wontfix"
+    ) {
       rememberedBlocked.add(f.fingerprint);
     }
   }
+
+  const allowInline = policy.allowInlineSuppressions !== false;
+  const lineMaps = new Map<string, Map<number, string>>();
+  const getLineMap = (filePath: string): Map<number, string> | undefined => {
+    if (lineMaps.has(filePath)) return lineMaps.get(filePath);
+    const file = snapshot.files.find((f) => f.path === filePath);
+    if (!file) return undefined;
+    const map = parsePatchRightLineText(file.patch);
+    lineMaps.set(filePath, map);
+    return map;
+  };
 
   const botComments = (snapshot.priorReviewComments ?? []).filter((c) => c.isBot && c.path);
   const kept: Finding[] = [];
@@ -111,6 +193,13 @@ export function filterFindings(
     if (!severityAtLeast(finding.severity, policy.minSeverity)) {
       suppressedCount++;
       continue;
+    }
+    if (allowInline) {
+      const lineMap = getLineMap(finding.path);
+      if (lineMap && hasInlineSuppression(lineMap, finding.line, finding.category)) {
+        suppressedCount++;
+        continue;
+      }
     }
     const fp = fingerprintFinding(finding.path, finding.body);
     if (rememberedBlocked.has(fp) || seenKeys.has(fp)) {
