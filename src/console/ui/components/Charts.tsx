@@ -1,3 +1,4 @@
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { useEffect, useRef, useState } from "react";
 import { BarChart3, Layers, ShieldCheck } from "lucide-react";
 import { Card } from "@astryxdesign/core/Card";
@@ -20,6 +21,7 @@ export function DailyVolumeCard({
   readonly daysCount: number;
   readonly asOf: string;
 }) {
+  const isDesktop = useMediaQuery("(min-width: 64rem)");
   const chartRef = useRef<SVGSVGElement>(null);
   const [chartWidth, setChartWidth] = useState(620);
   const [activeDay, setActiveDay] = useState<number | null>(null);
@@ -45,8 +47,9 @@ export function DailyVolumeCard({
   const totalCompleted = series.reduce((sum, point) => sum + point.completed, 0);
   const maxValue = Math.max(1, ...series.map((point) => Math.max(point.received, point.completed)));
   const yTop = Math.ceil(maxValue / 5) * 5 || 5;
+  const tickStep = yTop <= 10 ? (isDesktop ? 2 : 1) : Math.ceil(yTop / (isDesktop ? 20 : 30)) * 5;
   const width = Math.max(260, chartWidth),
-    height = 260;
+    height = isDesktop ? 150 : 260;
   const left = 32,
     right = width - 12,
     top = 16,
@@ -104,8 +107,8 @@ export function DailyVolumeCard({
           >
             <title>Daily review volume · UTC</title>
             {Array.from(
-              { length: Math.floor(yTop / (yTop <= 10 ? 1 : Math.ceil(yTop / 30) * 5)) + 1 },
-              (_, index) => (index * (yTop <= 10 ? 1 : Math.ceil(yTop / 30) * 5)) / yTop,
+              { length: Math.floor(yTop / tickStep) + 1 },
+              (_, index) => (index * tickStep) / yTop,
             ).map((tick) => {
               const y = bottom - tick * (bottom - top);
               return (
@@ -362,7 +365,7 @@ export function SeverityAndQueueStack({
               label={activeTotal > 0 ? `${activeTotal} in flight` : "Idle"}
             />
           </HStack>
-          <Grid columns={{ minWidth: 56, max: 4 }} gap={2}>
+          <Grid columns={{ minWidth: 56, max: 4 }} gap={2} className="strivon-queue-grid">
             {queueItems.map((item) => (
               <VStack
                 key={item.label}
