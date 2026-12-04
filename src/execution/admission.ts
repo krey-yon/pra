@@ -13,6 +13,12 @@ function text(value: unknown, limit = 200): string | null {
 function positive(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) > 0;
 }
+function isBotAuthor(authorLogin: unknown, authorType: unknown): boolean {
+  return (
+    authorType === "Bot" ||
+    (typeof authorLogin === "string" && authorLogin.toLowerCase().endsWith("[bot]"))
+  );
+}
 
 /** Admission never grants trust; worker re-fetches PR and effective actor permissions. */
 export function planRuns(sourceHost: string, value: unknown, policy: Config): RunInput[] {
@@ -33,6 +39,7 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
   if (dispatch.kind === "pull_request") {
     if (!positive(p.pullRequestNumber) || p.pullRequestState !== "open") return [];
     if (!["opened", "reopened", "synchronize"].includes(String(p.action))) return [];
+    if (p.isDraft === true || isBotAuthor(p.authorLogin, p.authorType)) return [];
     const head = text(p.headSha);
     if (!head) return [];
     const commands: Command[] = [];

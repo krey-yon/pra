@@ -232,3 +232,68 @@ test("supports /improve, /remember, /forget, and pull_request_review_comment rep
     dedupeKey: "trigger:n123:improve",
   });
 });
+
+test("skips draft and bot pull requests at webhook admission while keeping manual slash commands active", () => {
+  const basePr = {
+    ...common,
+    pullRequestNumber: 12,
+    pullRequestState: "open",
+    action: "opened",
+    headSha: "sha-draft",
+  };
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "pull_request", payload: { ...basePr, isDraft: true } },
+      policy,
+    ),
+  ).toEqual([]);
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "pull_request", payload: { ...basePr, authorType: "Bot", authorLogin: "custom-ci" } },
+      policy,
+    ),
+  ).toEqual([]);
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "pull_request", payload: { ...basePr, authorLogin: "dependabot[bot]" } },
+      policy,
+    ),
+  ).toEqual([]);
+
+  expect(
+    planRuns(
+      "github.com",
+      {
+        kind: "pull_request",
+        payload: { ...basePr, isDraft: false, authorType: "User", authorLogin: "octocat" },
+      },
+      policy,
+    ),
+  ).toHaveLength(1);
+
+  expect(
+    planRuns(
+      "github.com",
+      {
+        kind: "issue_comment",
+        payload: {
+          ...common,
+          issueNumber: 12,
+          commentId: 77,
+          action: "created",
+          isPullRequest: true,
+          commentUserLogin: "maintainer",
+          senderLogin: "maintainer",
+          commentBody: "/review",
+        },
+      },
+      policy,
+    ),
+  ).toHaveLength(1);
+});

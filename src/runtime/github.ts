@@ -839,10 +839,27 @@ function readPR(raw: unknown) {
   const headId = integer(hr.id),
     baseId = integer(br.id);
   if (p.state !== "open" && p.state !== "closed") throw malformed();
+  const user =
+    typeof p.user === "object" && p.user !== null && !Array.isArray(p.user)
+      ? (p.user as Record<string, unknown>)
+      : null;
+  const labels = Array.isArray(p.labels)
+    ? p.labels
+        .filter(
+          (entry): entry is Record<string, unknown> =>
+            typeof entry === "object" && entry !== null && !Array.isArray(entry),
+        )
+        .map((entry) => entry.name)
+        .filter((name): name is string => typeof name === "string" && name.length > 0)
+    : [];
   return {
     headSha: string(head.sha),
     baseSha: string(base.sha),
     headBranch: typeof head.ref === "string" && head.ref ? head.ref : null,
+    baseBranch: typeof base.ref === "string" && base.ref ? base.ref : null,
+    authorLogin: typeof user?.login === "string" && user.login ? user.login : null,
+    authorType: typeof user?.type === "string" && user.type ? user.type : null,
+    labels,
     title: string(p.title),
     body: p.body === null ? "" : string(p.body, true),
     state: p.state as "open" | "closed",

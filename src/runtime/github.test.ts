@@ -87,6 +87,26 @@ test("snapshot pins instructions to base and verifies fork identity and changed 
     fetcher.mock.calls.every(([url]) => String(url).startsWith("https://api.github.com/")),
   ).toBe(true);
 });
+test("snapshot populates baseBranch, authorLogin, authorType, and labels", async () => {
+  const { gateway } = setup((path) => {
+    if (path.includes("/files?")) return [{ filename: "a.ts", patch: "@@ -1 +1 @@\n+x" }];
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return {
+      ...pr(),
+      head: { sha: "head", ref: "feat/x", repo: { id: 10 } },
+      base: { sha: "base", ref: "release/v2", repo: { id: 10 } },
+      user: { login: "renovate[bot]", type: "Bot" },
+      labels: [{ name: "dependencies" }, { name: "automerge" }],
+    };
+  });
+  const snapshot = await gateway.snapshot(run, AbortSignal.timeout(1000));
+  expect(snapshot.headBranch).toBe("feat/x");
+  expect(snapshot.baseBranch).toBe("release/v2");
+  expect(snapshot.authorLogin).toBe("renovate[bot]");
+  expect(snapshot.authorType).toBe("Bot");
+  expect(snapshot.labels).toEqual(["dependencies", "automerge"]);
+});
+
 test("head movement during context retrieval aborts instead of mixing commits", async () => {
   let n = 0;
   const { gateway } = setup((path) =>
