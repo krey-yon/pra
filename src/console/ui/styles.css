@@ -51,7 +51,7 @@ body {
 
 .strivon-auth-story {
   background: var(--color-accent-muted);
-  border-inline-end: 1px solid var(--color-border);
+  border-inline-end: var(--border-width) solid var(--color-border);
 }
 
 .strivon-auth-main {
@@ -64,8 +64,8 @@ body {
 
 .strivon-hidden-marker {
   position: absolute;
-  width: 1px;
-  height: 1px;
+  width: var(--border-width);
+  height: var(--border-width);
   overflow: hidden;
   clip-path: inset(50%);
   margin: 0;
@@ -84,17 +84,17 @@ body {
 }
 
 .strivon-subpanel {
-  border: 1px solid var(--color-border);
+  border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-element);
   background: var(--color-background-body);
 }
 
 .strivon-row-list {
-  border-top: 1px solid var(--color-border);
+  border-top: var(--border-width) solid var(--color-border);
 }
 
 .strivon-row-list > * {
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: var(--border-width) solid var(--color-border);
 }
 
 .strivon-repo-row {
@@ -138,7 +138,7 @@ body {
 .strivon-axis-label {
   fill: var(--color-text-secondary);
   font-family: var(--font-family-code);
-  font-size: 11px;
+  font-size: var(--text-supporting-size);
 }
 
 .strivon-bar-received {
@@ -160,7 +160,7 @@ body {
   display: inline-block;
   width: 0.625rem;
   height: 0.625rem;
-  border-radius: 2px;
+  border-radius: var(--radius-full);
 }
 
 .strivon-swatch-received {
@@ -171,37 +171,190 @@ body {
   background: var(--color-accent);
 }
 
-.strivon-sev-track {
-  width: 100%;
-  height: 0.5rem;
-  border-radius: var(--radius-element);
-  overflow: hidden;
-  background: var(--color-background-muted);
-}
-
-.strivon-sev-segment {
-  display: block;
-  height: 100%;
-}
-
 .strivon-sev-high {
-  background: var(--color-error);
+  stroke: var(--color-error);
 }
-
 .strivon-sev-medium {
-  background: var(--color-warning);
+  stroke: var(--color-warning);
 }
-
 .strivon-sev-low {
-  background: var(--color-text-secondary);
-}
-
-.strivon-sev-empty {
-  background: var(--color-border);
+  stroke: var(--color-border-emphasized);
 }
 
 .strivon-queue-cell {
-  border: 1px solid var(--color-border);
+  border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-element);
   background: var(--color-background-body);
+}
+
+/* Console composition. Shared component appearance is owned by the Strivon theme. */
+::selection {
+  background: var(--color-accent-muted);
+  color: var(--color-text-primary);
+}
+
+:where(input, textarea) {
+  caret-color: var(--color-accent);
+}
+
+:where(a, button, input, textarea, [tabindex="0"]):focus-visible {
+  outline: var(--border-width) solid var(--color-accent);
+  outline-offset: var(--spacing-1);
+}
+
+.strivon-skip-link {
+  position: fixed;
+  inset-block-start: var(--spacing-3);
+  inset-inline-start: var(--spacing-3);
+  z-index: 1000;
+  padding: var(--spacing-3) var(--spacing-4);
+  background: var(--color-background-surface);
+  border-radius: var(--radius-element);
+  transform: translateY(-200%);
+}
+
+.strivon-skip-link:focus {
+  transform: translateY(0);
+}
+
+.strivon-page-header {
+  padding-block: var(--spacing-1) var(--spacing-2);
+}
+
+.strivon-page-intro {
+  min-width: 0;
+  max-width: 65ch;
+}
+
+.strivon-page-intro h1:focus {
+  outline: none;
+}
+
+.strivon-status {
+  flex-shrink: 0;
+}
+
+.strivon-status-label {
+  white-space: nowrap;
+}
+
+.strivon-status-success {
+  color: var(--color-text-success);
+}
+.strivon-status-error {
+  color: var(--color-text-error);
+}
+.strivon-status-warning {
+  color: var(--color-text-warning);
+}
+.strivon-status-accent {
+  color: var(--color-text-accent);
+}
+.strivon-status-neutral {
+  color: var(--color-text-secondary);
+}
+.strivon-status-label {
+  color: inherit;
+}
+
+.strivon-metric-value {
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+}
+
+.strivon-data-section {
+  min-width: 0;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-container);
+  padding: var(--spacing-4);
+  background: linear-gradient(
+    145deg,
+    var(--color-background-surface),
+    var(--color-background-body)
+  );
+  box-shadow: var(--shadow-low);
+}
+
+.strivon-filter-bar {
+  padding: var(--spacing-4);
+  background: var(--color-background-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-container);
+}
+
+.strivon-table-region {
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: transparent;
+}
+
+.strivon-volume-card {
+  min-width: 0;
+}
+
+.strivon-auth-story {
+  background: var(--color-background-muted);
+}
+
+.strivon-auth-main {
+  min-width: 0;
+}
+
+.strivon-settings-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.strivon-form-column {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (min-width: 70rem) {
+  .strivon-dashboard-charts {
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 44rem) {
+  .strivon-header-logs {
+    display: none;
+  }
+  .strivon-breadcrumb > :first-child {
+    display: none;
+  }
+  .strivon-page-intro {
+    width: 100%;
+  }
+  .strivon-auth-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .strivon-auth-story {
+    display: none;
+  }
+  .strivon-auth-main {
+    padding: var(--spacing-4);
+  }
+  .strivon-page-header {
+    align-items: flex-start;
+  }
+  .strivon-shell #page-content {
+    padding: var(--spacing-4);
+  }
+  .strivon-filter-bar {
+    padding: var(--spacing-3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
 }

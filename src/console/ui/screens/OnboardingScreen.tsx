@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Layout, LayoutContent, LayoutHeader } from "@astryxdesign/core/Layout";
 import { Step, Stepper } from "@astryxdesign/core/Stepper";
-import { Heading, Text } from "@astryxdesign/core/Text";
+import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch } from "../api.ts";
+import { AsyncPageState, PageHeader } from "../components/ConsoleLayout.tsx";
 import { BrandMark } from "../components/BrandMark.tsx";
 import { GithubConnectionForm } from "../components/GithubForm.tsx";
 import { NetworkSettingsForm, RepositoriesForm } from "../components/NetworkAndReposForms.tsx";
@@ -43,6 +43,7 @@ export function OnboardingScreen({
   const [repositories, setRepositories] = useState<RepositoryItem[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
   const [reposError, setReposError] = useState("");
+  const [reposRetry, setReposRetry] = useState(0);
   const [domainDialogOpen, setDomainDialogOpen] = useState(false);
 
   useEffect(() => {
@@ -65,7 +66,7 @@ export function OnboardingScreen({
     return () => {
       cancelled = true;
     };
-  }, [step]);
+  }, [step, reposRetry]);
 
   const headings: Record<1 | 2 | 3, { title: string; subtitle: string }> = {
     1: {
@@ -100,7 +101,13 @@ export function OnboardingScreen({
               <Text size="sm" color="secondary">
                 {session.user?.email}
               </Text>
-              <Button id="logout" variant="ghost" size="sm" label="Sign out" onClick={() => void onLogout()} />
+              <Button
+                id="logout"
+                variant="ghost"
+                size="sm"
+                label="Sign out"
+                onClick={() => void onLogout()}
+              />
             </HStack>
           </HStack>
         </LayoutHeader>
@@ -138,22 +145,22 @@ export function OnboardingScreen({
               </Stepper>
             </VStack>
 
-            <HStack hAlign="between" vAlign="end" wrap="wrap" gap={3}>
-              <VStack gap={0.5}>
-                <Heading level={1} type="display-3">
-                  {headings[step].title}
-                </Heading>
-                <Text color="secondary">{headings[step].subtitle}</Text>
-              </VStack>
-              {step === 1 ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  label={setup.network.publicUrl ? "HTTPS domain configured…" : "Set up public domain…"}
-                  onClick={() => setDomainDialogOpen(true)}
-                />
-              ) : null}
-            </HStack>
+            <PageHeader
+              title={headings[step].title}
+              description={headings[step].subtitle}
+              actions={
+                step === 1 ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label={
+                      setup.network.publicUrl ? "Manage public domain" : "Set up public domain"
+                    }
+                    onClick={() => setDomainDialogOpen(true)}
+                  />
+                ) : undefined
+              }
+            />
 
             <VStack gap={4} id="setup-content">
               {step === 1 ? (
@@ -187,18 +194,14 @@ export function OnboardingScreen({
               ) : null}
 
               {step === 3 ? (
-                reposLoading ? (
-                  <Card padding={6}>
-                    <Text color="secondary" role="status">
-                      Loading installed repositories…
-                    </Text>
-                  </Card>
-                ) : reposError ? (
-                  <Card padding={6}>
-                    <Text id="form-error" role="alert">
-                      {reposError}
-                    </Text>
-                  </Card>
+                reposLoading || reposError ? (
+                  <AsyncPageState
+                    loading={reposLoading}
+                    error={reposError}
+                    errorTitle="Couldn’t load repositories"
+                    loadingLabel="Loading installed repositories…"
+                    onRetry={() => setReposRetry((value) => value + 1)}
+                  />
                 ) : (
                   <RepositoriesForm
                     repositories={repositories}

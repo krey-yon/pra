@@ -114,24 +114,15 @@ export function AuthScreen({
 
   return (
     <Grid columns={{ minWidth: 400, max: 2, repeat: "fit" }} gap={0} className="strivon-auth-grid">
-      <VStack
-        vAlign="between"
-        padding={8}
-        gap={8}
-        className="strivon-auth-story"
-        as="aside"
-      >
+      <VStack vAlign="between" padding={8} gap={8} className="strivon-auth-story" as="aside">
         <BrandMark showTag />
         <VStack gap={4} maxWidth={420}>
-          <Text type="code" size="sm" color="accent" weight="semibold">
-            YOUR CODE · YOUR INFRASTRUCTURE
-          </Text>
           <Heading level={2} type="display-3">
             Good reviews. On your terms.
           </Heading>
           <Text color="secondary">
-            Connect your GitHub App and your own AI model keys. Every credential, diff read, and
-            review history stays inside your own deployment.
+            Connect your GitHub App and your own AI model keys. Credentials and review history stay
+            on your host. Code is sent to the model provider you choose.
           </Text>
         </VStack>
         <Text size="sm" color="secondary">
@@ -144,9 +135,6 @@ export function AuthScreen({
           <VStack gap={5}>
             <BrandMark showTag={false} />
             <VStack gap={1}>
-              <Text type="code" size="sm" color="accent" weight="semibold">
-                {isFirstRun ? "WELCOME TO YOUR INSTANCE" : "WELCOME BACK"}
-              </Text>
               <Heading level={1} type="display-3">
                 {isFirstRun ? "Create your owner account" : "Sign in to Strivon"}
               </Heading>
@@ -325,7 +313,7 @@ export function AuthScreen({
                       variant="ghost"
                       size="sm"
                       width="100%"
-                      label="Forgot password? Reset with bootstrap token"
+                      label="Forgot password?"
                       onClick={() => {
                         setResetMode(true);
                         setError("");
