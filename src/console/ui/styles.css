@@ -358,3 +358,341 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* Approved concept 05: composition and live data visualizations. */
+.strivon-summary {
+  overflow: hidden;
+}
+.strivon-summary-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+.strivon-summary-hero {
+  position: relative;
+  isolation: isolate;
+  min-height: 10rem;
+  overflow: hidden;
+  border-radius: var(--radius-element);
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--color-accent) 7%, var(--color-background-surface)),
+    var(--color-background-body)
+  );
+}
+.strivon-summary-hero > svg:first-child {
+  flex-shrink: 0;
+  margin-block-start: var(--spacing-1);
+}
+.strivon-summary-hero-content {
+  position: relative;
+  z-index: 1;
+}
+.strivon-hero-value {
+  font-size: 3.5rem;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+}
+.strivon-summary-trend {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: 0;
+  width: 75%;
+  height: 40%;
+  opacity: 0.7;
+  pointer-events: none;
+}
+.strivon-summary-trend-received {
+  fill: color-mix(in srgb, var(--color-accent) 12%, transparent);
+}
+.strivon-summary-trend-completed {
+  fill: color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+.strivon-summary-stat {
+  min-width: 0;
+  padding: var(--spacing-3);
+}
+.strivon-summary-stat-icon {
+  flex-shrink: 0;
+  margin-block-start: var(--spacing-1);
+  color: var(--color-text-secondary);
+}
+.strivon-summary-upper {
+  border-block-end: var(--border-width) solid var(--color-border);
+}
+.strivon-summary-upper > :first-child,
+.strivon-summary-lower > :not(:last-child) {
+  border-inline-end: var(--border-width) solid var(--color-border);
+}
+.strivon-summary-support {
+  min-width: 0;
+}
+.strivon-summary-lower .strivon-summary-stat {
+  padding-inline: var(--spacing-3);
+  gap: var(--spacing-2);
+}
+.strivon-summary-lower .strivon-metric-value {
+  font-size: 1.75rem;
+}
+.strivon-panel-title {
+  min-width: 0;
+}
+.strivon-panel-title h2 {
+  line-height: 1.25;
+}
+.strivon-panel-icon {
+  width: 2rem;
+  height: 2rem;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  color: var(--color-text-accent);
+  background: linear-gradient(
+    145deg,
+    var(--color-background-surface),
+    color-mix(in srgb, var(--color-accent) 9%, var(--color-background-body))
+  );
+}
+.strivon-date-range {
+  padding: var(--spacing-2) var(--spacing-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-surface);
+  white-space: nowrap;
+}
+.strivon-dashboard-updated {
+  font-size: var(--text-supporting-size);
+}
+.strivon-dashboard-charts,
+.strivon-dashboard-bottom {
+  align-items: stretch;
+}
+.strivon-dashboard-charts > *,
+.strivon-dashboard-bottom > * {
+  min-width: 0;
+}
+.strivon-chart-legend {
+  padding-block-start: var(--spacing-1);
+}
+.strivon-chart-hit {
+  fill: transparent;
+  cursor: crosshair;
+}
+.strivon-bar-received,
+.strivon-bar-completed {
+  pointer-events: none;
+}
+.strivon-chart-guide {
+  stroke: var(--color-border-emphasized);
+  stroke-dasharray: 3 4;
+}
+.strivon-chart-tooltip-bg {
+  fill: var(--color-background-surface);
+  stroke: var(--color-border);
+  filter: drop-shadow(
+    0 var(--spacing-1) var(--spacing-2)
+      color-mix(in srgb, var(--color-text-primary) 10%, transparent)
+  );
+}
+.strivon-tooltip-text,
+.strivon-tooltip-title {
+  fill: var(--color-text-primary);
+  font: var(--text-supporting-size) var(--font-family-body);
+}
+.strivon-tooltip-title {
+  font-weight: 600;
+}
+.strivon-axis-label {
+  font-family: var(--font-family-body);
+}
+.strivon-axis-label-active {
+  fill: var(--color-text-accent);
+  font-weight: 600;
+}
+.strivon-donut {
+  width: 7rem;
+  height: 7rem;
+  flex-shrink: 0;
+  overflow: visible;
+}
+.strivon-donut-track {
+  stroke: var(--color-border);
+}
+.strivon-donut-number {
+  fill: var(--color-text-primary);
+  font: 600 2.125rem var(--font-family-body);
+  letter-spacing: -0.03em;
+}
+.strivon-donut-label {
+  fill: var(--color-text-secondary);
+  font: var(--text-body-size) var(--font-family-body);
+}
+.strivon-severity-legend {
+  flex: 1;
+  min-width: 0;
+}
+.strivon-severity-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding-block: var(--spacing-2);
+  border-block-end: var(--border-width) solid var(--color-border);
+}
+.strivon-severity-row:last-child {
+  border: 0;
+}
+.strivon-severity-panel {
+  flex: 1;
+}
+.strivon-queue-cell {
+  background: linear-gradient(
+    145deg,
+    var(--color-background-surface),
+    var(--color-background-body)
+  );
+}
+.strivon-queue-cell-active {
+  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-background-surface));
+  border-color: color-mix(in srgb, var(--color-accent) 22%, var(--color-border));
+}
+.strivon-status-soft {
+  padding: var(--spacing-1) var(--spacing-2);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  width: fit-content;
+}
+.strivon-event-feed {
+  position: relative;
+}
+.strivon-feed-event {
+  padding-block: var(--spacing-3);
+  border-block-end: var(--border-width) solid var(--color-border);
+}
+.strivon-feed-event:first-child {
+  padding-block-start: 0;
+}
+.strivon-feed-event:last-child {
+  border: 0;
+  padding-block-end: 0;
+}
+.strivon-feed-event-copy {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.strivon-feed-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.strivon-recent-panel .strivon-table-region {
+  border: 0;
+  border-radius: 0;
+}
+.strivon-recent-panel .strivon-table-region table {
+  font-size: var(--text-supporting-size);
+}
+.strivon-feed-panel,
+.strivon-recent-panel {
+  height: 100%;
+}
+
+@media (min-width: 75rem) {
+  .strivon-summary-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr);
+  }
+  .strivon-summary-support {
+    margin-inline-start: var(--spacing-4);
+    padding-inline-start: var(--spacing-1);
+    border-inline-start: var(--border-width) solid var(--color-border);
+  }
+  .strivon-dashboard-bottom {
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  }
+}
+@media (max-width: 85rem) and (min-width: 70rem) {
+  .strivon-severity-body {
+    gap: var(--spacing-2);
+  }
+  .strivon-donut {
+    width: 6.5rem;
+    height: 6.5rem;
+  }
+  .strivon-severity-row {
+    column-gap: var(--spacing-1);
+  }
+}
+@media (max-width: 44rem) {
+  .strivon-summary-stat {
+    padding: var(--spacing-3);
+    gap: var(--spacing-2);
+  }
+  .strivon-summary-lower {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .strivon-summary-lower > :last-child {
+    grid-column: 1 / -1;
+  }
+  .strivon-summary-upper .strivon-metric-value {
+    font-size: 1.75rem;
+  }
+  .strivon-summary-stat-icon {
+    display: none;
+  }
+  .strivon-summary-lower > :not(:last-child) {
+    border-inline-end: 0;
+    border-block-end: var(--border-width) solid var(--color-border);
+  }
+  .strivon-summary-lower .strivon-summary-stat {
+    padding: var(--spacing-3);
+  }
+  .strivon-summary-hero {
+    min-height: 9rem;
+  }
+  .strivon-severity-body {
+    gap: var(--spacing-2);
+  }
+  .strivon-donut {
+    width: 6rem;
+    height: 6rem;
+  }
+  .strivon-feed-time {
+    font-size: var(--text-supporting-size);
+  }
+  .strivon-date-range {
+    padding: var(--spacing-2);
+  }
+}
+
+.strivon-data-section .strivon-table-region {
+  border: 0;
+  border-radius: 0;
+}
+.strivon-filter-bar {
+  box-shadow: var(--shadow-low);
+}
+.strivon-feed-event {
+  position: relative;
+}
+.strivon-feed-event:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0.22rem;
+  inset-block-start: var(--spacing-4);
+  inset-block-end: calc(-1 * var(--spacing-3));
+  width: var(--border-width);
+  background: var(--color-border);
+}
+.strivon-feed-dot {
+  position: relative;
+  z-index: 1;
+}
+@media (max-width: 44rem) {
+  .strivon-breadcrumb > :nth-child(2),
+  .strivon-breadcrumb > :nth-child(3) {
+    display: none;
+  }
+}
+
+.strivon-volume-svg g:focus-visible {
+  outline: var(--border-width) solid var(--color-accent);
+  outline-offset: var(--spacing-1);
+}
+.strivon-volume-svg g:focus:not(:focus-visible) {
+  outline: none;
+}
