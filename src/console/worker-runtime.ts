@@ -67,11 +67,7 @@ export function createDatabaseRuntime(
         try {
           return await (await resolve(run)).scm.canExecute(run, signal);
         } catch (error) {
-          if (
-            error instanceof AppError &&
-            ["repository_disabled", "setup_incomplete"].includes(error.code)
-          )
-            return false;
+          if (isUnavailableRuntimeError(error)) return false;
           throw error;
         }
       },
@@ -89,6 +85,21 @@ export function createDatabaseRuntime(
       },
       reconcile: async (run, marker, signal) =>
         (await resolve(run)).scm.reconcile(run, marker, signal),
+      publishCheckRun: async (run, status, outcome, signal) => {
+        try {
+          await (await resolve(run)).scm.publishCheckRun?.(run, status, outcome, signal);
+        } catch (error) {
+          if (isUnavailableRuntimeError(error)) return;
+          throw error;
+        }
+      },
     },
   };
+}
+
+function isUnavailableRuntimeError(error: unknown): boolean {
+  return (
+    error instanceof AppError &&
+    ["repository_disabled", "setup_incomplete"].includes(error.code)
+  );
 }

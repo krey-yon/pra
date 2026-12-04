@@ -2,6 +2,7 @@ import { AppError } from "../errors/app-error.ts";
 import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
 import { PublicationNotSent } from "../execution/publication-error.ts";
 import type {
+  CheckRunOutcome,
   CheckSummary,
   PriorComment,
   Reconciliation,
@@ -136,6 +137,10 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
   function base(run: Run): string {
     checkRun(run);
     return `/repos/${encodeURIComponent(run.owner)}/${encodeURIComponent(run.repository)}`;
+  }
+
+  async function resolvePublicBaseUrl(): Promise<string | null> {
+    return (await config.getPublicBaseUrl?.().catch(() => null)) ?? config.publicBaseUrl ?? null;
   }
 
   async function pr(run: Run, signal: AbortSignal) {
@@ -613,8 +618,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           if (!["admin", "maintain", "write"].includes(String(permission.permission)))
             throw new AppError("scm_permission", "GitHub permission denied");
         }
-        const publicBaseUrl =
-          (await config.getPublicBaseUrl?.().catch(() => null)) ?? config.publicBaseUrl ?? null;
+        const publicBaseUrl = await resolvePublicBaseUrl();
         const useSvgBadges = isPublicCamoReachableUrl(publicBaseUrl);
         const synthesizedFiles = output.mergeSignal?.fileGrades.map((fg) => ({
           path: fg.path,
@@ -723,8 +727,9 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       signal = AbortSignal.timeout(10_000),
     ): Promise<void> {
       if (!run.headSha) return;
+      let shouldFallback = false;
       try {
-        await api(
+        const created = await api(
           run,
           `${base(run)}/check-runs`,
           signal,
@@ -746,10 +751,82 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           },
           true,
         );
+        // `allow404` returns null on HTTP 404; HTTP 403 throws `scm_permission`.
+        if (created === null) shouldFallback = true;
+      } catch (error) {
+        if (error instanceof AppError && error.code === "scm_permission") {
+          shouldFallback = true;
+        }
+      }
+      if (!shouldFallback) return;
+      try {
+        const publicBaseUrl = await resolvePublicBaseUrl();
+        await api(
+          run,
+          `${base(run)}/statuses/${encodeURIComponent(run.headSha)}`,
+          signal,
+          "POST",
+          buildCommitStatusPayload(status, outcome, publicBaseUrl),
+        );
       } catch {
-        // Check Runs require optional Checks:write permission; degrade gracefully if ungranted.
+        // Check Runs and Commit Statuses require optional write scopes; degrade gracefully if ungranted.
       }
     },
+  };
+}
+
+type CommitStatusPayload = {
+  state: "pending" | "success" | "failure" | "error";
+  context: string;
+  description: string;
+  target_url?: string;
+};
+
+const CONCLUSION_STATUS_STATE: Record<CheckRunOutcome["conclusion"], CommitStatusPayload["state"]> =
+  {
+    success: "success",
+    neutral: "success",
+    failure: "failure",
+    cancelled: "error",
+  };
+
+function resolveCommitStatusTargetUrl(rawUrl: string | null | undefined): string | undefined {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed || !trimmed.startsWith("https://")) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== "https:" || host === "localhost" || host.endsWith(".localhost")) {
+      return undefined;
+    }
+    return `${trimmed.replace(/\/+$/, "")}/#reviews`;
+  } catch {
+    return undefined;
+  }
+}
+
+function buildCommitStatusPayload(
+  status: "in_progress" | "completed",
+  outcome?: CheckRunOutcome,
+  publicBaseUrl?: string | null,
+): CommitStatusPayload {
+  const state: CommitStatusPayload["state"] =
+    status === "in_progress"
+      ? "pending"
+      : outcome
+        ? CONCLUSION_STATUS_STATE[outcome.conclusion]
+        : "success";
+  const description = (
+    status === "in_progress"
+      ? "Strivon review in progress"
+      : outcome?.title.trim() || "Strivon review completed"
+  ).slice(0, 140);
+  const targetUrl = resolveCommitStatusTargetUrl(publicBaseUrl);
+  return {
+    state,
+    context: "strivon/review",
+    description,
+    ...(targetUrl ? { target_url: targetUrl } : {}),
   };
 }
 
