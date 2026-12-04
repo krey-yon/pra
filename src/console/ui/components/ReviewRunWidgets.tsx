@@ -36,33 +36,36 @@ export function ReviewRunsTable({
 }) {
   const isCompact = useIsNarrowViewport(640);
   const rows: ReviewRunRow[] = runs.map((run) => ({ id: run.id, run }));
-  if (isCompact) {
-    return (
-      <VStack gap={0} className="strivon-row-list" role="region" aria-label={label}>
-        {runs.map((run) => (
-          <HStack
-            key={run.id}
-            hAlign="between"
-            vAlign="center"
-            wrap="wrap"
-            gap={2}
-            paddingBlock={3}
-          >
-            <VStack gap={0.5} hAlign="start" className="strivon-flex-min0">
-              <Link color="primary" weight="semibold" isStandalone onClick={() => onSelectRun(run)}>
-                {run.owner}/{run.repository} #{run.prNumber}
-              </Link>
-              <Text size="sm" color="secondary" hasTabularNumbers>
-                /{run.command} · {fmtNumber(run.findings)} findings
-                {run.mergeGrade ? ` · Grade ${run.mergeGrade}` : ""}
-              </Text>
-            </VStack>
-            <StatusToken value={run.status} size="sm" showDot appearance="soft" />
-          </HStack>
-        ))}
-      </VStack>
-    );
-  }
+  const compactRows = (
+    <VStack
+      gap={0}
+      className="strivon-row-list strivon-compact-reviews"
+      role="region"
+      aria-label={label}
+    >
+      {runs.map((run) => (
+        <HStack key={run.id} hAlign="between" vAlign="center" wrap="wrap" gap={2} paddingBlock={3}>
+          <VStack gap={0.5} hAlign="start" className="strivon-flex-min0">
+            <Link
+              color="primary"
+              weight="semibold"
+              className="strivon-wrap-anywhere"
+              isStandalone
+              onClick={() => onSelectRun(run)}
+            >
+              {run.owner}/{run.repository} #{run.prNumber}
+            </Link>
+            <Text size="sm" color="secondary" hasTabularNumbers>
+              /{run.command} · {fmtNumber(run.findings)} findings
+              {run.mergeGrade ? ` · Grade ${run.mergeGrade}` : ""}
+            </Text>
+          </VStack>
+          <StatusToken value={run.status} size="sm" showDot appearance="soft" />
+        </HStack>
+      ))}
+    </VStack>
+  );
+  if (isCompact && !isSummary) return compactRows;
 
   const columns: TableColumn<ReviewRunRow>[] = [
     {
@@ -71,7 +74,13 @@ export function ReviewRunsTable({
       width: proportional(2.1, { minWidth: isSummary ? 150 : 120 }),
       renderCell: ({ run }) => (
         <VStack gap={0.5} hAlign="start">
-          <Link color="primary" weight="semibold" isStandalone onClick={() => onSelectRun(run)}>
+          <Link
+            color="primary"
+            weight="semibold"
+            className="strivon-wrap-anywhere"
+            isStandalone
+            onClick={() => onSelectRun(run)}
+          >
             {run.owner}/{run.repository} #{run.prNumber}
           </Link>
           {!isSummary ? (
@@ -87,7 +96,7 @@ export function ReviewRunsTable({
       header: "Command",
       width: proportional(1, { minWidth: isSummary ? 80 : 120 }),
       renderCell: ({ run }) => (
-        <HStack gap={1.5} vAlign="center">
+        <HStack gap={1.5} vAlign="center" wrap="wrap">
           <Token size="sm" label={`/${run.command}`} />
           {run.mergeGrade ? <Token size="sm" label={run.mergeGrade} /> : null}
         </HStack>
@@ -123,17 +132,16 @@ export function ReviewRunsTable({
     },
   ];
 
-  return (
-    <ResponsiveTable label={label}>
-      <Table
-        data={rows}
-        columns={columns}
-        idKey="id"
-        aria-label={label}
-        density="compact"
-        hasHover
-      />
-    </ResponsiveTable>
+  const table = (
+    <Table data={rows} columns={columns} idKey="id" aria-label={label} density="compact" hasHover />
+  );
+  return isSummary ? (
+    <VStack className="strivon-review-summary">
+      <VStack className="strivon-summary-table">{table}</VStack>
+      {compactRows}
+    </VStack>
+  ) : (
+    <ResponsiveTable label={label}>{table}</ResponsiveTable>
   );
 }
 
