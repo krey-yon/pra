@@ -6,6 +6,9 @@ import { rootKey, tokenHash, equalTokens, csrfFor } from "./crypto.ts";
 import type { ConsoleSession, LoginResult, Owner } from "./types.ts";
 
 const parameters = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+export const SESSION_TTL_SECONDS = 12 * 3600;
+export const REMEMBER_SESSION_TTL_SECONDS = 30 * 24 * 3600;
+const SLIDING_REFRESH_AFTER_SECONDS = 24 * 3600;
 let activeHashes = 0;
 async function derive(password: string, salt: Buffer): Promise<Buffer> {
   if (activeHashes >= 8)
@@ -126,6 +129,7 @@ export class AuthService {
     email: string;
     password: string;
     claim: string;
+    remember?: boolean;
     ip?: string;
   }): Promise<LoginResult> {
     await this.rate("register", input.ip ?? "unknown");
@@ -158,10 +162,19 @@ export class AuthService {
       );
       await client.query("INSERT INTO strivon.app_configuration(org_id) VALUES($1)", [orgId]);
       await client.query("DELETE FROM strivon.bootstrap_claim");
-      return this.session(client, { id: user.rows[0]!.id, orgId, email });
+      return this.session(
+        client,
+        { id: user.rows[0]!.id, orgId, email },
+        input.remember ?? true,
+      );
     });
   }
-  async login(input: { email: string; password: string; ip?: string }): Promise<LoginResult> {
+  async login(input: {
+    email: string;
+    password: string;
+    remember?: boolean;
+    ip?: string;
+  }): Promise<LoginResult> {
     await this.rate("login", input.ip ?? "unknown");
     const email =
       typeof input.email === "string" ? input.email.trim().toLowerCase().slice(0, 254) : "";
@@ -179,17 +192,27 @@ export class AuthService {
     const matches = await passwordMatches(password, row?.password_hash ?? dummyHash);
     if (!row || !matches) throw new AppError("invalid_login", "email or password is incorrect");
     return inTransaction(this.pool, (client) =>
-      this.session(client, { id: row.id, orgId: row.org_id, email: row.email }),
+      this.session(client, { id: row.id, orgId: row.org_id, email: row.email }, input.remember ?? true),
     );
   }
-  private async session(client: PoolClient, user: Owner): Promise<LoginResult> {
+  private async session(
+    client: PoolClient,
+    user: Owner,
+    remember = true,
+  ): Promise<LoginResult> {
     const sessionToken = randomBytes(32).toString("hex");
+    const sessionMaxAge = remember ? REMEMBER_SESSION_TTL_SECONDS : SESSION_TTL_SECONDS;
     await client.query("DELETE FROM strivon.console_session WHERE expires_at<=clock_timestamp()");
     await client.query(
-      "INSERT INTO strivon.console_session(token_hash,user_id,expires_at) VALUES($1,$2,clock_timestamp()+interval '12 hours')",
-      [tokenHash(sessionToken), user.id],
+      "INSERT INTO strivon.console_session(token_hash,user_id,expires_at) VALUES($1,$2,clock_timestamp()+make_interval(secs=>$3))",
+      [tokenHash(sessionToken), user.id, sessionMaxAge],
     );
-    return { user, sessionToken, csrfToken: csrfFor(this.key, sessionToken) };
+    return {
+      user,
+      sessionToken,
+      csrfToken: csrfFor(this.key, sessionToken),
+      sessionMaxAge,
+    };
   }
   async authenticate(sessionToken: string): Promise<ConsoleSession | null> {
     if (!/^[a-f0-9]{64}$/.test(sessionToken)) return null;
@@ -204,6 +227,24 @@ export class AuthService {
           csrfToken: csrfFor(this.key, sessionToken),
         }
       : null;
+  }
+  /** Extends persistent ("remember me") sessions on a sliding 30-day window without extra DB writes on every request. */
+  async refreshPersistentSession(sessionToken: string): Promise<number | null> {
+    if (!/^[a-f0-9]{64}$/.test(sessionToken)) return null;
+    const result = await this.pool.query(
+      `UPDATE strivon.console_session
+       SET expires_at = clock_timestamp() + make_interval(secs => $2)
+       WHERE token_hash = $1
+         AND expires_at > clock_timestamp()
+         AND expires_at - created_at > interval '1 day'
+         AND expires_at < clock_timestamp() + make_interval(secs => $3)`,
+      [
+        tokenHash(sessionToken),
+        REMEMBER_SESSION_TTL_SECONDS,
+        REMEMBER_SESSION_TTL_SECONDS - SLIDING_REFRESH_AFTER_SECONDS,
+      ],
+    );
+    return result.rowCount === 1 ? REMEMBER_SESSION_TTL_SECONDS : null;
   }
   async logout(token: string): Promise<void> {
     if (/^[a-f0-9]{64}$/.test(token))
