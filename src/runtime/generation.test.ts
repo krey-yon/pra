@@ -458,3 +458,76 @@ test("repeatedly invalid output stops after 1 repair turn and rejects with inval
   ).rejects.toMatchObject({ code: "invalid_model_output" });
   expect(complete).toHaveBeenCalledTimes(2);
 });
+
+test("multi-bundle hasTools review shares static prompt prefix up to <review_batch> and consistent cache session options", async () => {
+  const calls: Array<{
+    systemPrompt: string;
+    userPrompt: string;
+    opts: Record<string, unknown>;
+  }> = [];
+
+  const largePatch = (name: string) =>
+    `@@ -1,1 +1,2 @@\n+export const ${name} = "${"x".repeat(10_000)}";`;
+
+  const multiBundleSnapshot: Snapshot = {
+    ...snapshot,
+    trustedInstructions: "Enforce tenant checks on all queries.",
+    memory: {
+      repoRules: [
+        {
+          kind: "convention",
+          patternKey: "tenant-id",
+          ruleText: "Require orgId parameter",
+          hitCount: 2,
+        },
+      ],
+      prFindings: [],
+    },
+    files: [
+      { path: "src/modA/first.ts", patch: largePatch("first"), changedLines: [1] },
+      { path: "src/modB/second.ts", patch: largePatch("second"), changedLines: [1] },
+    ],
+    repoTools: {
+      readFile: async () => null,
+      searchCode: async () => [],
+      listDirectory: async () => [],
+    },
+  };
+
+  const complete = vi.fn(async (_m, ctx, opts) => {
+    const typedCtx = ctx as { systemPrompt: string; messages: Array<{ content: string }> };
+    calls.push({
+      systemPrompt: typedCtx.systemPrompt,
+      userPrompt: typedCtx.messages[0]!.content,
+      opts: opts as Record<string, unknown>,
+    });
+    return response(JSON.stringify({ summary: `Bundle ${calls.length} clean`, findings: [] }));
+  });
+
+  const output = await createGeneration(
+    { ...config, contextWindow: 14_000, maxTokens: 2_048 },
+    complete,
+  ).generate(run, multiBundleSnapshot, AbortSignal.timeout(2_000));
+
+  expect(output.partial).toBe(false);
+  expect(calls).toHaveLength(2);
+
+  const [bundle1, bundle2] = calls as [
+    (typeof calls)[number],
+    (typeof calls)[number],
+  ];
+  expect(bundle1.systemPrompt).toBe(bundle2.systemPrompt);
+
+  const idx1 = bundle1.userPrompt.indexOf("<review_batch>");
+  const idx2 = bundle2.userPrompt.indexOf("<review_batch>");
+  expect(idx1).toBeGreaterThan(0);
+  expect(idx1).toBe(idx2);
+  expect(bundle1.userPrompt.slice(0, idx1)).toBe(bundle2.userPrompt.slice(0, idx2));
+  expect(bundle1.userPrompt.slice(idx1)).toContain("<review_batch>Batch 1 of 2</review_batch>");
+  expect(bundle2.userPrompt.slice(idx2)).toContain("<review_batch>Batch 2 of 2</review_batch>");
+
+  expect(bundle1.opts.sessionId).toBe("acme/repo#1:head");
+  expect(bundle2.opts.sessionId).toBe("acme/repo#1:head");
+  expect(bundle1.opts.cacheRetention).toBe("short");
+  expect(bundle2.opts.cacheRetention).toBe("short");
+});

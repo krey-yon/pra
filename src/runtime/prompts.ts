@@ -127,6 +127,19 @@ export function formatContextPrompt(options: {
 
   const sections: string[] = [];
 
+  if (snapshot.trustedInstructions.trim()) {
+    sections.push(
+      `<trusted_repo_conventions>\n${snapshot.trustedInstructions.trim().slice(0, 8_000)}\n</trusted_repo_conventions>`,
+    );
+  }
+
+  if (snapshot.memory?.repoRules.length) {
+    const ruleLines = snapshot.memory.repoRules
+      .slice(0, 15)
+      .map((r) => `- [${r.kind}] ${r.ruleText}`);
+    sections.push(`<learned_repo_memory>\n${ruleLines.join("\n")}\n</learned_repo_memory>`);
+  }
+
   const metaLines = [
     `<pr_metadata>`,
     `repository: ${run.owner}/${run.repository}#${run.prNumber}`,
@@ -148,7 +161,6 @@ export function formatContextPrompt(options: {
             .join("\n")}`,
         ]
       : []),
-    ...(bundleLabel ? [`review_bundle: ${bundleLabel}`] : []),
     `</pr_metadata>`,
   ];
   sections.push(metaLines.join("\n"));
@@ -159,17 +171,9 @@ export function formatContextPrompt(options: {
     );
   }
 
-  if (snapshot.trustedInstructions.trim()) {
-    sections.push(
-      `<trusted_repo_conventions>\n${snapshot.trustedInstructions.trim().slice(0, 8_000)}\n</trusted_repo_conventions>`,
-    );
-  }
-
-  if (snapshot.memory?.repoRules.length) {
-    const ruleLines = snapshot.memory.repoRules
-      .slice(0, 15)
-      .map((r) => `- [${r.kind}] ${r.ruleText}`);
-    sections.push(`<learned_repo_memory>\n${ruleLines.join("\n")}\n</learned_repo_memory>`);
+  if (snapshot.skippedFiles?.length) {
+    const skipped = snapshot.skippedFiles.slice(0, 30).map((s) => `- ${s.path} (${s.reason})`);
+    sections.push(`<skipped_files>\n${skipped.join("\n")}\n</skipped_files>`);
   }
 
   if (snapshot.memory?.prFindings.length) {
@@ -194,11 +198,6 @@ export function formatContextPrompt(options: {
     sections.push(`<ci_checks>\n${checks.join("\n")}\n</ci_checks>`);
   }
 
-  if (snapshot.skippedFiles?.length) {
-    const skipped = snapshot.skippedFiles.slice(0, 30).map((s) => `- ${s.path} (${s.reason})`);
-    sections.push(`<skipped_files>\n${skipped.join("\n")}\n</skipped_files>`);
-  }
-
   if (run.command === "ask" && (run.commentPath || run.question)) {
     const threadParts = [`<thread_context>`];
     if (run.commentPath) {
@@ -214,6 +213,10 @@ export function formatContextPrompt(options: {
     }
     threadParts.push(`</thread_context>`);
     sections.push(threadParts.join("\n"));
+  }
+
+  if (bundleLabel) {
+    sections.push(`<review_batch>${bundleLabel}</review_batch>`);
   }
 
   const headerText = sections.join("\n\n");

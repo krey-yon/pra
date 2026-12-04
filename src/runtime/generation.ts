@@ -3,6 +3,7 @@ import {
   createProvider,
   type Api,
   type AssistantMessage,
+  type CacheRetention,
   type Context,
   type Message,
   type Model,
@@ -228,6 +229,8 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
         provider: config.provider,
         modelId: config.modelId,
         repoTools: snapshot.repoTools,
+        sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`,
+        cacheRetention: "short",
         signal,
       });
 
@@ -460,6 +463,7 @@ async function runAndAnchorBundle(options: {
     throw new AppError("model_context_limit", "review context exceeds selected model budget");
   }
 
+  const sessionId = `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`;
   const res = await runBoundedAgentLoop({
     model,
     complete,
@@ -471,6 +475,8 @@ async function runAndAnchorBundle(options: {
     provider: config.provider,
     modelId: config.modelId,
     repoTools: snapshot.repoTools,
+    sessionId,
+    cacheRetention: "short",
     signal,
   });
 
@@ -502,6 +508,8 @@ async function runAndAnchorBundle(options: {
       maxTokens,
       provider: config.provider,
       modelId: config.modelId,
+      sessionId,
+      cacheRetention: "short",
       signal,
     });
     usage = addUsage(usage, repair.usage);
@@ -563,6 +571,8 @@ async function runRepairTurn(options: {
   maxTokens: number;
   provider: string;
   modelId: string;
+  sessionId?: string;
+  cacheRetention?: CacheRetention;
   signal: AbortSignal;
 }): Promise<{ text: string; usage: ModelUsage | null }> {
   const {
@@ -576,6 +586,8 @@ async function runRepairTurn(options: {
     maxTokens,
     provider,
     modelId,
+    sessionId,
+    cacheRetention = "short",
     signal,
   } = options;
   if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
@@ -627,6 +639,8 @@ async function runRepairTurn(options: {
         maxTokens,
         timeoutMs: 45_000,
         maxRetries: 0,
+        cacheRetention,
+        ...(sessionId ? { sessionId } : {}),
         toolChoice: "none",
       },
     );
