@@ -659,6 +659,38 @@ body {
   }
 }
 
+.strivon-workspace-search {
+  min-width: 17rem;
+  justify-content: flex-start;
+}
+.strivon-search-key {
+  margin-inline-start: auto;
+  padding: var(--spacing-0-5, 0.125rem) var(--spacing-1);
+  border-radius: var(--radius-inner);
+  background: var(--color-neutral);
+}
+.strivon-search-result {
+  justify-content: flex-start;
+  text-align: start;
+}
+.strivon-search-result > :last-child {
+  margin-inline-start: auto;
+}
+@media (max-width: 70rem) {
+  .strivon-workspace-search {
+    min-width: 0;
+  }
+  .strivon-search-placeholder,
+  .strivon-search-key {
+    display: none;
+  }
+}
+@media (max-width: 44rem) {
+  .strivon-header-actions {
+    gap: var(--spacing-2);
+  }
+}
+
 .strivon-data-section .strivon-table-region {
   border: 0;
   border-radius: 0;
@@ -685,6 +717,9 @@ body {
 @media (max-width: 44rem) {
   .strivon-breadcrumb > :nth-child(2),
   .strivon-breadcrumb > :nth-child(3) {
+    display: none;
+  }
+  .strivon-search-button-copy {
     display: none;
   }
 }
