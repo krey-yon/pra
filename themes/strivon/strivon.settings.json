@@ -89,6 +89,12 @@
       "value": "#26231e",
       "source": "token",
       "mode": "light"
+    },
+    {
+      "thing": "padding-block",
+      "value": "var(--spacing-3)",
+      "source": "property",
+      "on": "table-cell"
     }
   ],
   "lifted": [],
