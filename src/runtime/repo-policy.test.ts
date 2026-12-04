@@ -60,3 +60,77 @@ test("matchGlob evaluates target_branches patterns accurately", () => {
   expect(matchGlob("release/*", "release/v1/hotfix")).toBe(false);
   expect(matchGlob("release/**", "release/v1/hotfix")).toBe(true);
 });
+
+test("parseRepoPolicyYaml parses nested hygiene block and leaves omitted hygiene undefined", () => {
+  const withoutHygiene = parseRepoPolicyYaml("min_severity: medium");
+  expect(withoutHygiene.hygiene).toBeUndefined();
+  expect(DEFAULT_REPO_POLICY.hygiene).toBeUndefined();
+
+  const policy = parseRepoPolicyYaml(`
+ignore_labels:
+  - wip
+hygiene:
+  max_lines: 800 # inline comment
+  max_files: 25
+  min_description_chars: 20
+  require_lockfile_sync: true
+  require_changelog: false
+  bypass_keyword: "#skip-ai"
+extra_instructions: |
+  Check error handling.
+`);
+
+  expect(policy.ignoreLabels).toEqual(["wip"]);
+  expect(policy.extraInstructions).toBe("Check error handling.");
+  expect(policy.hygiene).toEqual({
+    maxLines: 800,
+    maxFiles: 25,
+    minDescriptionChars: 20,
+    requireLockfileSync: true,
+    requireChangelog: false,
+    bypassKeyword: "#skip-ai",
+  });
+});
+
+test("parseRepoPolicyYaml enforces hygiene integer/bool bounds and bypass_keyword disabling", () => {
+  const outOfBounds = parseRepoPolicyYaml(`
+hygiene:
+  max_lines: 0
+  max_files: 1001
+  min_description_chars: -1
+  require_lockfile_sync: maybe
+  require_changelog: 1
+`);
+  expect(outOfBounds.hygiene).toBeUndefined();
+
+  const disabledNone = parseRepoPolicyYaml(`
+hygiene:
+  bypass_keyword: none
+  min_description_chars: 0
+`);
+  expect(disabledNone.hygiene).toEqual({
+    bypassKeyword: "",
+    minDescriptionChars: 0,
+  });
+
+  const disabledOff = parseRepoPolicyYaml(`
+hygiene:
+  bypass_keyword: "off"
+`);
+  expect(disabledOff.hygiene).toEqual({ bypassKeyword: "" });
+
+  const longKeyword = "x".repeat(80);
+  const capped = parseRepoPolicyYaml(`
+hygiene:
+  bypass_keyword: '${longKeyword}'
+  max_lines: 100000
+  max_files: 1000
+  min_description_chars: 10000
+`);
+  expect(capped.hygiene).toEqual({
+    bypassKeyword: "x".repeat(64),
+    maxLines: 100_000,
+    maxFiles: 1_000,
+    minDescriptionChars: 10_000,
+  });
+});
