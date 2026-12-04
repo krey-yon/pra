@@ -129,7 +129,7 @@ export type RememberedFinding = {
   line: number;
   severity: Finding["severity"];
   body: string;
-  status: "open" | "resolved" | "dismissed";
+  status: "open" | "resolved" | "dismissed" | "false_positive" | "wontfix";
   headSha: string;
   resolutionNote?: string | null;
 };

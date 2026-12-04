@@ -11,6 +11,7 @@ const migrationFiles = [
   "0004_instance_settings.sql",
   "0005_agent_memory.sql",
   "0006_diagram_command.sql",
+  "0007_memory_wontfix_split.sql",
 ] as const;
 const migrationLock = "736498237401";
 
