@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { ArrowDown, ArrowUp, Check, Copy, File, Folder, RefreshCw, Search, X } from "lucide-react";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
 import { Code } from "@astryxdesign/core/Code";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Divider } from "@astryxdesign/core/Divider";
@@ -15,18 +16,16 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
-import {
-  apiFetch,
-  copyToClipboard,
-  fmtDateTime,
-  safeGithubUrl,
-} from "../api.ts";
+import { apiFetch, copyToClipboard, fmtDateTime, safeGithubUrl } from "../api.ts";
 import {
   AsyncPageState,
   PageHeader,
   ResponsiveTable,
   StatusToken,
+  KeyValueRow,
+  useIsNarrowViewport,
 } from "../components/ConsoleLayout.tsx";
+import { eventPresentation, filterActivity } from "../activity.ts";
 import { SelectorField } from "../components/FormPrimitives.tsx";
 import {
   DisplayLimitPopover,
@@ -55,6 +54,10 @@ export function RepositoriesScreen({
   const [repositories, setRepositories] = useState<RepositoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [repoQuery, setRepoQuery] = useState(
+    () => new URLSearchParams(window.location.search).get("repositories-q") || "",
+  );
   const [browsingRepo, setBrowsingRepo] = useState<RepositoryItem | null>(null);
   const [treeData, setTreeData] = useState<RepoTreeResponse | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
@@ -63,12 +66,14 @@ export function RepositoriesScreen({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError("");
     void apiFetch<{ repositories: RepositoryItem[] }>("/api/repositories")
       .then((res) => {
         if (!cancelled) setRepositories(Array.isArray(res.repositories) ? res.repositories : []);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load repositories.");
+        if (!cancelled)
+          setError(err instanceof Error ? err.message : "Could not load repositories.");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -76,7 +81,18 @@ export function RepositoriesScreen({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retry]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (repoQuery) params.set("repositories-q", repoQuery);
+    else params.delete("repositories-q");
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${params.size ? `?${params}` : ""}${window.location.hash}`,
+    );
+  }, [repoQuery]);
 
   async function openTree(repo: RepositoryItem, path: string) {
     setBrowsingRepo(repo);
@@ -94,7 +110,12 @@ export function RepositoriesScreen({
     }
   }
 
-  const rows: RepoRow[] = repositories.map((repo) => ({ id: repo.githubId, repo }));
+  const matchingRepos = repositories.filter((repo) =>
+    `${repo.owner}/${repo.name} ${repo.description}`
+      .toLowerCase()
+      .includes(repoQuery.trim().toLowerCase()),
+  );
+  const rows: RepoRow[] = matchingRepos.map((repo) => ({ id: repo.githubId, repo }));
   const columns: TableColumn<RepoRow>[] = [
     {
       key: "name",
@@ -120,9 +141,7 @@ export function RepositoriesScreen({
       key: "visibility",
       header: "Visibility",
       width: proportional(0.9),
-      renderCell: ({ repo }) => (
-        <Token label={repo.private ? "Private" : "Public"} size="sm" />
-      ),
+      renderCell: ({ repo }) => <Token label={repo.private ? "Private" : "Public"} size="sm" />,
     },
     {
       key: "branch",
@@ -168,6 +187,7 @@ export function RepositoriesScreen({
       <AsyncPageState
         loading={loading}
         error={error}
+        onRetry={() => setRetry((value) => value + 1)}
         errorTitle="Couldn’t load repositories"
         loadingLabel="Loading repositories…"
       />
@@ -178,7 +198,7 @@ export function RepositoriesScreen({
     <VStack gap={5}>
       <PageHeader
         title="Repositories"
-        description="Click any repository to inspect its source tree in the side drawer."
+        description="Your connected codebases and their review coverage."
         actions={
           <Button
             id="manage-repositories"
@@ -190,7 +210,22 @@ export function RepositoriesScreen({
         }
       />
 
-      <Card padding={5}>
+      <HStack hAlign="between" vAlign="end" wrap="wrap" gap={3}>
+        <TextInput
+          id="repository-query"
+          label="Search repositories"
+          type="search"
+          value={repoQuery}
+          onChange={setRepoQuery}
+          placeholder="Name, owner or description"
+          size="sm"
+        />
+        <Text size="sm" color="secondary" role="status">
+          {matchingRepos.length} of {repositories.length} repositories ·{" "}
+          {repositories.filter((repo) => repo.enabled).length} enabled
+        </Text>
+      </HStack>
+      <VStack className="strivon-data-section">
         {rows.length ? (
           <ResponsiveTable label="Installed repositories">
             <Table
@@ -204,12 +239,24 @@ export function RepositoriesScreen({
           </ResponsiveTable>
         ) : (
           <EmptyState
-            title="No repositories connected"
-            description="Verify your GitHub App connection in Settings to discover installed repositories."
+            title={repoQuery ? "No matching repositories" : "No repositories connected"}
+            description={
+              repoQuery
+                ? "Try a different name, owner, or keyword."
+                : "Connect your GitHub App in Settings to discover repositories."
+            }
+            actions={
+              <Button
+                label={repoQuery ? "Clear search" : "Connect GitHub"}
+                variant="secondary"
+                size="sm"
+                onClick={() => (repoQuery ? setRepoQuery("") : onNavigate("settings"))}
+              />
+            }
             isCompact
           />
         )}
-      </Card>
+      </VStack>
 
       <Drawer
         isOpen={browsingRepo !== null}
@@ -218,7 +265,7 @@ export function RepositoriesScreen({
         }}
         label={browsingRepo ? `${browsingRepo.owner}/${browsingRepo.name}` : "Repository browser"}
         side="end"
-        width="min(580px, 100vw)"
+        width="min(36rem, 100vw)"
         padding={5}
       >
         {browsingRepo ? (
@@ -235,12 +282,10 @@ export function RepositoriesScreen({
                   id="parent-directory"
                   variant="secondary"
                   size="sm"
-                  label="↑ Up"
+                  label="Parent directory"
+                  icon={<ArrowUp size={14} aria-hidden="true" />}
                   onClick={() =>
-                    void openTree(
-                      browsingRepo,
-                      treeData.path.split("/").slice(0, -1).join("/"),
-                    )
+                    void openTree(browsingRepo, treeData.path.split("/").slice(0, -1).join("/"))
                   }
                 />
               ) : null}
@@ -269,7 +314,14 @@ export function RepositoriesScreen({
                     key={entry.path}
                     variant="ghost"
                     size="sm"
-                    label={`${entry.kind === "directory" ? "[DIR] " : "[FILE] "}${entry.name}`}
+                    label={entry.name}
+                    icon={
+                      entry.kind === "directory" ? (
+                        <Folder size={15} aria-hidden="true" />
+                      ) : (
+                        <File size={15} aria-hidden="true" />
+                      )
+                    }
                     onClick={() => void openTree(browsingRepo, entry.path)}
                   />
                 ))}
@@ -296,6 +348,7 @@ export function ReviewsScreen({
   const [reviews, setReviews] = useState<ReviewRun[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   const initialParams = new URLSearchParams(window.location.search);
   const [query, setQuery] = useState(initialParams.get("reviews-q") || "");
   const [repoFilter, setRepoFilter] = useState(initialParams.get("reviews-repo") || "");
@@ -306,6 +359,7 @@ export function ReviewsScreen({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError("");
     void apiFetch<{ reviews: ReviewRun[] }>("/api/reviews")
       .then((res) => {
         if (!cancelled) setReviews(Array.isArray(res.reviews) ? res.reviews : []);
@@ -319,7 +373,7 @@ export function ReviewsScreen({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retry]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -367,6 +421,7 @@ export function ReviewsScreen({
       <AsyncPageState
         loading={loading}
         error={error}
+        onRetry={() => setRetry((value) => value + 1)}
         errorTitle="Couldn’t load reviews"
         loadingLabel="Loading reviews…"
       />
@@ -377,7 +432,7 @@ export function ReviewsScreen({
     <VStack gap={5}>
       <PageHeader
         title="Reviews"
-        description="Review, describe, and ask runs from the last 30 days. Click any row to inspect details."
+        description="Track progress and inspect review runs from the last 30 days."
         actions={
           <DisplayLimitPopover
             visibleCount={visible.length}
@@ -393,7 +448,11 @@ export function ReviewsScreen({
         }
       />
 
-      <Grid columns={{ minWidth: 180, max: 3, repeat: "fit" }} gap={3}>
+      <Grid
+        columns={{ minWidth: 180, max: 3, repeat: "fit" }}
+        gap={3}
+        className="strivon-filter-bar"
+      >
         <TextInput
           id="list-query"
           type="search"
@@ -432,11 +491,27 @@ export function ReviewsScreen({
         />
       </Grid>
 
-      <Text id="result-count" size="sm" color="secondary" role="status" hasTabularNumbers>
-        {visible.length} of {filtered.length} matching reviews ({reviews.length} loaded)
-      </Text>
+      <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
+        <Text id="result-count" size="sm" color="secondary" role="status" hasTabularNumbers>
+          {visible.length} of {filtered.length} matching reviews ({reviews.length} loaded)
+        </Text>
+        {query || repoFilter || statusFilter ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            label="Clear filters"
+            icon={<X size={14} aria-hidden="true" />}
+            onClick={() => {
+              setQuery("");
+              setRepoFilter("");
+              setStatusFilter("");
+              setMaxRows(50);
+            }}
+          />
+        ) : null}
+      </HStack>
 
-      <Card padding={5} id="filtered-results">
+      <VStack className="strivon-data-section" id="filtered-results">
         {visible.length ? (
           <ReviewRunsTable
             runs={visible}
@@ -444,7 +519,24 @@ export function ReviewsScreen({
             onSelectRun={setInspectRun}
           />
         ) : reviews.length ? (
-          <EmptyState title="No matches" description="Try another keyword or clear filters." isCompact />
+          <EmptyState
+            title="No matching results"
+            description="Try a different keyword or clear your filters."
+            actions={
+              <Button
+                label="Clear filters"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setQuery("");
+                  setRepoFilter("");
+                  setStatusFilter("");
+                  setMaxRows(50);
+                }}
+              />
+            }
+            isCompact
+          />
         ) : (
           <EmptyState
             title="Your first review starts with a pull request"
@@ -460,7 +552,7 @@ export function ReviewsScreen({
             isCompact
           />
         )}
-      </Card>
+      </VStack>
 
       <ReviewRunDrawer run={inspectRun} onClose={() => setInspectRun(null)} />
     </VStack>
@@ -480,6 +572,7 @@ export function FindingsScreen({
   const [findings, setFindings] = useState<FindingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   const initialParams = new URLSearchParams(window.location.search);
   const [query, setQuery] = useState(initialParams.get("findings-q") || "");
   const [repoFilter, setRepoFilter] = useState(initialParams.get("findings-repo") || "");
@@ -487,10 +580,12 @@ export function FindingsScreen({
   const [maxRows, setMaxRows] = useState(50);
   const [inspectFinding, setInspectFinding] = useState<FindingItem | null>(null);
   const [copiedLoc, setCopiedLoc] = useState(false);
+  const [copyError, setCopyError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError("");
     void apiFetch<{ findings: FindingItem[] }>("/api/findings")
       .then((res) => {
         if (!cancelled) setFindings(Array.isArray(res.findings) ? res.findings : []);
@@ -504,7 +599,7 @@ export function FindingsScreen({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retry]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -559,6 +654,7 @@ export function FindingsScreen({
             isStandalone
             onClick={() => {
               setCopiedLoc(false);
+              setCopyError("");
               setInspectFinding(finding);
             }}
           >
@@ -611,6 +707,7 @@ export function FindingsScreen({
       <AsyncPageState
         loading={loading}
         error={error}
+        onRetry={() => setRetry((value) => value + 1)}
         errorTitle="Couldn’t load findings"
         loadingLabel="Loading findings…"
       />
@@ -638,7 +735,11 @@ export function FindingsScreen({
         }
       />
 
-      <Grid columns={{ minWidth: 180, max: 3, repeat: "fit" }} gap={3}>
+      <Grid
+        columns={{ minWidth: 180, max: 3, repeat: "fit" }}
+        gap={3}
+        className="strivon-filter-bar"
+      >
         <TextInput
           id="list-query"
           type="search"
@@ -679,11 +780,27 @@ export function FindingsScreen({
         />
       </Grid>
 
-      <Text id="result-count" size="sm" color="secondary" role="status" hasTabularNumbers>
-        {visible.length} of {filtered.length} matching findings ({findings.length} loaded)
-      </Text>
+      <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
+        <Text id="result-count" size="sm" color="secondary" role="status" hasTabularNumbers>
+          {visible.length} of {filtered.length} matching findings ({findings.length} loaded)
+        </Text>
+        {query || repoFilter || statusFilter ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            label="Clear filters"
+            icon={<X size={14} aria-hidden="true" />}
+            onClick={() => {
+              setQuery("");
+              setRepoFilter("");
+              setStatusFilter("");
+              setMaxRows(50);
+            }}
+          />
+        ) : null}
+      </HStack>
 
-      <Card padding={5} id="filtered-results">
+      <VStack className="strivon-data-section" id="filtered-results">
         {rows.length ? (
           <ResponsiveTable label="Published review findings">
             <Table
@@ -696,7 +813,24 @@ export function FindingsScreen({
             />
           </ResponsiveTable>
         ) : findings.length ? (
-          <EmptyState title="No matches" description="Try another keyword or clear filters." isCompact />
+          <EmptyState
+            title="No matching results"
+            description="Try a different keyword or clear your filters."
+            actions={
+              <Button
+                label="Clear filters"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setQuery("");
+                  setRepoFilter("");
+                  setStatusFilter("");
+                  setMaxRows(50);
+                }}
+              />
+            }
+            isCompact
+          />
         ) : (
           <EmptyState
             title="No published findings yet"
@@ -712,7 +846,7 @@ export function FindingsScreen({
             isCompact
           />
         )}
-      </Card>
+      </VStack>
 
       <Drawer
         isOpen={inspectFinding !== null}
@@ -721,7 +855,7 @@ export function FindingsScreen({
         }}
         label="Finding inspector"
         side="end"
-        width="min(500px, 100vw)"
+        width="min(32rem, 100vw)"
         padding={5}
       >
         {inspectFinding ? (
@@ -752,6 +886,9 @@ export function FindingsScreen({
 
             <Divider />
 
+            {copyError ? (
+              <Banner status="error" title="Copy failed" description={copyError} />
+            ) : null}
             <HStack gap={2} wrap="wrap">
               <Button
                 variant="secondary"
@@ -760,7 +897,11 @@ export function FindingsScreen({
                 onClick={() => {
                   void copyToClipboard(`${inspectFinding.path}:${inspectFinding.line}`)
                     .then(() => setCopiedLoc(true))
-                    .catch(() => {});
+                    .catch(() =>
+                      setCopyError(
+                        "Couldn’t copy the location. Select and copy the file path above.",
+                      ),
+                    );
                 }}
               />
               {safeGithubUrl(inspectFinding.githubUrl) ? (
@@ -789,72 +930,135 @@ export function ActivityScreen() {
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [maxRows, setMaxRows] = useState(50);
+  const initialParams = new URLSearchParams(window.location.search);
+  const [query, setQuery] = useState(initialParams.get("logs-q") || "");
+  const [repository, setRepository] = useState(initialParams.get("logs-repo") || "");
+  const [eventType, setEventType] = useState(initialParams.get("logs-event") || "");
+  const [selected, setSelected] = useState<ActivityEvent | null>(null);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const isNarrow = useIsNarrowViewport();
 
-  useEffect(() => {
-    let cancelled = false;
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
-    void apiFetch<{ activity: ActivityEvent[] }>("/api/activity")
-      .then((res) => {
-        if (!cancelled) setActivity(Array.isArray(res.activity) ? res.activity : []);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load activity.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    setError("");
+    try {
+      const response = await apiFetch<{ activity: ActivityEvent[] }>("/api/activity");
+      if (signal?.aborted) return;
+      setActivity(Array.isArray(response.activity) ? response.activity : []);
+      setLoaded(true);
+      setUpdatedAt(new Date().toISOString());
+    } catch (err) {
+      if (!signal?.aborted)
+        setError(err instanceof Error ? err.message : "Could not load activity.");
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
   }, []);
 
-  if (loading || error) {
-    return (
-      <AsyncPageState
-        loading={loading}
-        error={error}
-        errorTitle="Couldn’t load activity"
-        loadingLabel="Loading activity…"
-      />
-    );
-  }
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
-  const visible = activity.slice(0, maxRows);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    for (const [key, value] of [
+      ["logs-q", query],
+      ["logs-repo", repository],
+      ["logs-event", eventType],
+    ]) {
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${params.size ? `?${params}` : ""}${window.location.hash}`,
+    );
+  }, [query, repository, eventType]);
+
+  const filtered = filterActivity(activity, query, repository, eventType);
+  const visible = filtered.slice(0, maxRows);
+  const repositories = [
+    ...new Set(activity.map((event) => `${event.owner}/${event.repository}`)),
+  ].sort();
+  const eventTypes = [...new Set(activity.map((event) => event.event))].sort();
+  const hasFilters = Boolean(query || repository || eventType);
+  const resetFilters = () => {
+    setQuery("");
+    setRepository("");
+    setEventType("");
+    setMaxRows(50);
+  };
+  const inspect = (event: ActivityEvent) => {
+    setSelected(event);
+    setCopyState("idle");
+  };
+  const related = selected
+    ? filterActivity(activity, "", "", "")
+        .filter((event) => event.runId === selected.runId)
+        .toReversed()
+    : [];
   const rows: ActivityRow[] = visible.map((event) => ({ id: event.id, event }));
   const columns: TableColumn<ActivityRow>[] = [
     {
       key: "event",
-      header: "Pipeline event",
-      width: proportional(1.6),
+      header: "Event",
+      width: proportional(2),
       renderCell: ({ event }) => (
-        <Token label={String(event.event).replaceAll("_", " ")} size="sm" />
+        <HStack gap={2} vAlign="center">
+          <StatusDot
+            variant={eventPresentation(event.event).tone}
+            label={eventPresentation(event.event).tone}
+          />
+          <Link color="primary" weight="medium" isStandalone onClick={() => inspect(event)}>
+            {eventPresentation(event.event).label}
+          </Link>
+        </HStack>
       ),
     },
     {
       key: "target",
       header: "Repository / PR",
-      width: proportional(2),
+      width: proportional(1.8),
       renderCell: ({ event }) => (
-        <Text weight="medium">
-          {event.owner}/{event.repository} #{event.prNumber}
-        </Text>
+        <VStack gap={1}>
+          <Text size="sm" weight="medium" className="strivon-wrap-anywhere">
+            {event.owner}/{event.repository}
+          </Text>
+          <Text size="sm" color="secondary">
+            Pull request #{event.prNumber}
+          </Text>
+        </VStack>
       ),
     },
     {
       key: "run",
       header: "Run ID",
-      width: proportional(0.9),
+      width: proportional(1),
       renderCell: ({ event }) => (
-        <Text type="code" size="sm" color="secondary" hasTabularNumbers>
+        <Link
+          type="code"
+          size="sm"
+          color="secondary"
+          onClick={() => {
+            setQuery(event.runId);
+            setMaxRows(50);
+          }}
+          tooltip="Show events for this run"
+        >
           {event.runId.slice(0, 8)}
-        </Text>
+        </Link>
       ),
     },
     {
       key: "time",
-      header: "Occurred",
-      width: proportional(1.2),
+      header: "Time",
+      width: proportional(1.3),
       renderCell: ({ event }) => (
         <Text size="sm" color="secondary" hasTabularNumbers>
           {fmtDateTime(event.occurredAt)}
@@ -866,40 +1070,269 @@ export function ActivityScreen() {
   return (
     <VStack gap={5}>
       <PageHeader
-        title="Activity"
-        description="Durable lifecycle events from your review worker pipeline."
+        title="Activity logs"
+        description="Trace every review, from the queue to GitHub."
         actions={
-          <DisplayLimitPopover
-            visibleCount={visible.length}
-            maxRows={maxRows}
-            max={200}
-            itemLabel="events"
-            sliderLabel="Visible events"
-            onChangeMaxRows={setMaxRows}
+          <Button
+            id="refresh-activity"
+            variant="secondary"
+            size="sm"
+            icon={<RefreshCw size={14} aria-hidden="true" />}
+            label="Refresh logs"
+            isLoading={loading}
+            onClick={() => void load()}
           />
         }
       />
-
-      <Card padding={5}>
-        {rows.length ? (
-          <ResponsiveTable label="Pipeline activity events">
-            <Table
-              data={rows}
-              columns={columns}
-              idKey="id"
-              aria-label="Pipeline activity events"
-              density="compact"
-              hasHover
+      {!loaded ? (
+        <AsyncPageState
+          loading={loading}
+          error={error}
+          errorTitle="Couldn’t load activity"
+          loadingLabel="Loading activity logs…"
+          onRetry={() => void load()}
+        />
+      ) : (
+        <>
+          {error ? (
+            <Banner status="error" title="Couldn’t refresh logs" description={error} />
+          ) : null}
+          <Grid
+            columns={{ minWidth: 180, max: 3, repeat: "fit" }}
+            gap={3}
+            className="strivon-filter-bar"
+          >
+            <TextInput
+              id="activity-query"
+              type="search"
+              label="Search logs"
+              value={query}
+              onChange={(value) => {
+                setQuery(value);
+                setMaxRows(50);
+              }}
+              placeholder="Repository, PR, event or run ID"
+              size="sm"
             />
-          </ResponsiveTable>
-        ) : (
-          <EmptyState
-            title="No review activity yet"
-            description="Queue, generation, and publication events appear after the first pull request arrives."
-            isCompact
-          />
-        )}
-      </Card>
+            <SelectorField
+              id="activity-repository"
+              label="Repository"
+              value={repository}
+              onChange={(value) => {
+                setRepository(value);
+                setMaxRows(50);
+              }}
+              hasClear
+              hasSearch={repositories.length > 5}
+              placeholder="All repositories"
+              size="sm"
+              options={repositories.map((repo) => ({ value: repo, label: repo }))}
+            />
+            <SelectorField
+              id="activity-event"
+              label="Event"
+              value={eventType}
+              onChange={(value) => {
+                setEventType(value);
+                setMaxRows(50);
+              }}
+              hasClear
+              placeholder="All events"
+              size="sm"
+              options={eventTypes.map((event) => ({
+                value: event,
+                label: eventPresentation(event).label,
+              }))}
+            />
+          </Grid>
+          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+            <HStack gap={3} vAlign="center" wrap="wrap">
+              <Text size="sm" color="secondary" role="status" hasTabularNumbers>
+                {visible.length} of {filtered.length} {hasFilters ? "matching " : ""}events
+              </Text>
+              {hasFilters ? (
+                <Button
+                  label="Clear filters"
+                  variant="ghost"
+                  size="sm"
+                  icon={<X size={14} aria-hidden="true" />}
+                  onClick={resetFilters}
+                />
+              ) : null}
+            </HStack>
+            <Text size="sm" color="secondary">
+              Newest first · Updated{" "}
+              {updatedAt
+                ? new Date(updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                : "—"}
+            </Text>
+          </HStack>
+          <VStack className="strivon-data-section" gap={0}>
+            {rows.length ? (
+              isNarrow ? (
+                <VStack gap={0} className="strivon-row-list">
+                  {visible.map((event) => (
+                    <VStack key={event.id} gap={2} paddingBlock={4}>
+                      <HStack gap={2} vAlign="center">
+                        <StatusDot
+                          variant={eventPresentation(event.event).tone}
+                          label={eventPresentation(event.event).tone}
+                        />
+                        <Link color="primary" weight="medium" onClick={() => inspect(event)}>
+                          {eventPresentation(event.event).label}
+                        </Link>
+                      </HStack>
+                      <Text size="sm" className="strivon-wrap-anywhere">
+                        {event.owner}/{event.repository} #{event.prNumber}
+                      </Text>
+                      <Text size="sm" color="secondary">
+                        {fmtDateTime(event.occurredAt)} · {event.runId.slice(0, 8)}
+                      </Text>
+                    </VStack>
+                  ))}
+                </VStack>
+              ) : (
+                <ResponsiveTable label="Pipeline activity events">
+                  <Table
+                    data={rows}
+                    columns={columns}
+                    idKey="id"
+                    aria-label="Pipeline activity events"
+                    density="compact"
+                    hasHover
+                  />
+                </ResponsiveTable>
+              )
+            ) : (
+              <EmptyState
+                title={
+                  hasFilters ? "No events match these filters" : "Your review history starts here"
+                }
+                description={
+                  hasFilters
+                    ? "Try a different keyword, repository, or event type."
+                    : "Open a pull request in an enabled repository. Its queue, processing, and publication events will appear here."
+                }
+                actions={
+                  hasFilters ? (
+                    <Button
+                      label="Clear filters"
+                      variant="secondary"
+                      size="sm"
+                      onClick={resetFilters}
+                    />
+                  ) : undefined
+                }
+              />
+            )}
+            {visible.length < filtered.length ? (
+              <HStack hAlign="center" paddingBlock={4}>
+                <Button
+                  label={`Show ${Math.min(50, filtered.length - visible.length)} more events`}
+                  variant="secondary"
+                  size="sm"
+                  icon={<ArrowDown size={14} aria-hidden="true" />}
+                  onClick={() => setMaxRows((value) => value + 50)}
+                />
+              </HStack>
+            ) : null}
+          </VStack>
+        </>
+      )}
+      <Drawer
+        isOpen={selected !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelected(null);
+        }}
+        label="Activity event details"
+        side="end"
+        width="min(36rem, 100vw)"
+        padding={5}
+      >
+        {selected ? (
+          <VStack gap={5}>
+            <HStack hAlign="between" vAlign="start" gap={3}>
+              <VStack gap={2}>
+                <Heading level={2}>{eventPresentation(selected.event).label}</Heading>
+                <Text color="secondary">
+                  {selected.owner}/{selected.repository} #{selected.prNumber}
+                </Text>
+              </VStack>
+              <Button label="Close" variant="ghost" size="sm" onClick={() => setSelected(null)} />
+            </HStack>
+            <Text color="secondary">{eventPresentation(selected.event).description}</Text>
+            <Divider />
+            <VStack gap={3}>
+              <KeyValueRow label="Occurred" value={fmtDateTime(selected.occurredAt)} />
+              <KeyValueRow label="Event type" value={selected.event} isCode />
+              <KeyValueRow label="Event ID" value={selected.id} isCode />
+              <KeyValueRow label="Run ID" value={selected.runId} isCode />
+            </VStack>
+            <HStack gap={2} wrap="wrap">
+              <Button
+                label={copyState === "copied" ? "Run ID copied" : "Copy run ID"}
+                icon={
+                  copyState === "copied" ? (
+                    <Check size={14} aria-hidden="true" />
+                  ) : (
+                    <Copy size={14} aria-hidden="true" />
+                  )
+                }
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  void copyToClipboard(selected.runId)
+                    .then(() => setCopyState("copied"))
+                    .catch(() => setCopyState("error"));
+                }}
+              />
+              <Button
+                label="Filter to this run"
+                variant="ghost"
+                size="sm"
+                icon={<Search size={14} aria-hidden="true" />}
+                onClick={() => {
+                  resetFilters();
+                  setQuery(selected.runId);
+                  setSelected(null);
+                }}
+              />
+            </HStack>
+            {copyState === "error" ? (
+              <Banner
+                status="error"
+                title="Couldn’t copy run ID"
+                description="Select and copy the run ID above."
+              />
+            ) : null}
+            <Divider />
+            <VStack gap={3}>
+              <Heading level={3}>Run history</Heading>
+              <Text size="sm" color="secondary">
+                Oldest first · Events available in this log window
+              </Text>
+              <VStack gap={0} className="strivon-row-list">
+                {related.map((event) => (
+                  <HStack key={event.id} gap={3} paddingBlock={3} vAlign="start">
+                    <StatusDot
+                      variant={eventPresentation(event.event).tone}
+                      label={eventPresentation(event.event).tone}
+                    />
+                    <VStack gap={1}>
+                      <Text size="sm" weight="medium">
+                        {eventPresentation(event.event).label}
+                      </Text>
+                      <Text size="sm" color="secondary">
+                        {fmtDateTime(event.occurredAt)}
+                      </Text>
+                    </VStack>
+                  </HStack>
+                ))}
+              </VStack>
+            </VStack>
+          </VStack>
+        ) : null}
+      </Drawer>
     </VStack>
   );
 }
