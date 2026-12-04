@@ -330,3 +330,131 @@ test("generate attaches deterministic mergeSignal on review and compiles /diagra
   ).generate({ ...run, command: "diagram" }, snapshot, AbortSignal.timeout(1000));
   expect(diagOut.diagram?.mermaid).toContain("click mod_a");
 });
+
+test("malformed JSON on turn 1 triggers 1 repair turn with error feedback and sums usage", async () => {
+  const calls: Array<{ messages: unknown[]; opts: Record<string, unknown> }> = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m, ctx, opts) => {
+    calls.push({
+      messages: (ctx as { messages: unknown[] }).messages,
+      opts: opts as Record<string, unknown>,
+    });
+    turn++;
+    if (turn === 1) {
+      return response("{not valid json");
+    }
+    return response(
+      JSON.stringify({
+        summary: "Repaired summary",
+        findings: [{ path: "src/a.ts", line: 1, body: "Missing null check", severity: "high" }],
+      }),
+    );
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    snapshot,
+    AbortSignal.timeout(1000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(output.body).toBe("Repaired summary");
+  expect(output.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Missing null check", severity: "high" },
+  ]);
+  expect(output.usage).toMatchObject({
+    inputTokens: 200,
+    outputTokens: 60,
+    cacheReadTokens: 40,
+    cacheWriteTokens: 0,
+  });
+
+  const repairCall = calls[1]!;
+  expect(repairCall.opts.toolChoice).toBe("none");
+  expect(repairCall.opts.maxTokens).toBe(4096);
+  const serializedMsgs = JSON.stringify(repairCall.messages);
+  expect(serializedMsgs).toContain("{not valid json");
+  expect(serializedMsgs).toContain("malformed JSON");
+  expect(serializedMsgs).toContain("src/a.ts");
+});
+
+test("unanchored line (> 3 away) on turn 1 triggers 1 repair turn and succeeds when re-anchored", async () => {
+  const calls: Array<{ messages: unknown[] }> = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m, ctx) => {
+    calls.push({ messages: (ctx as { messages: unknown[] }).messages });
+    turn++;
+    if (turn === 1) {
+      return response(
+        JSON.stringify({
+          summary: "Initial summary",
+          findings: [{ path: "src/a.ts", line: 10, body: "Bad line", severity: "medium" }],
+        }),
+      );
+    }
+    return response(
+      JSON.stringify({
+        summary: "Anchored summary",
+        findings: [{ path: "src/a.ts", line: 1, body: "Bad line", severity: "medium" }],
+      }),
+    );
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    snapshot,
+    AbortSignal.timeout(1000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(output.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Bad line", severity: "medium" },
+  ]);
+  const repairMsgs = JSON.stringify(calls[1]!.messages);
+  expect(repairMsgs).toContain("anchored");
+  expect(repairMsgs).toContain("src/a.ts:10");
+});
+
+test("mixed findings after repair drop unanchored sibling and preserve valid finding", async () => {
+  let turn = 0;
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return response(
+        JSON.stringify({
+          summary: "Turn 1",
+          findings: [{ path: "src/a.ts", line: 25, body: "Wrong line", severity: "high" }],
+        }),
+      );
+    }
+    return response(
+      JSON.stringify({
+        summary: "Turn 2",
+        findings: [
+          { path: "src/a.ts", line: 1, body: "Real bug", severity: "high" },
+          { path: "src/a.ts", line: 99, body: "Still unanchored", severity: "low" },
+        ],
+      }),
+    );
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    snapshot,
+    AbortSignal.timeout(1000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(output.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Real bug", severity: "high" },
+  ]);
+});
+
+test("repeatedly invalid output stops after 1 repair turn and rejects with invalid_model_output", async () => {
+  const complete = vi.fn(async () => response("not json at all"));
+
+  await expect(
+    createGeneration(config, complete).generate(run, snapshot, AbortSignal.timeout(1000)),
+  ).rejects.toMatchObject({ code: "invalid_model_output" });
+  expect(complete).toHaveBeenCalledTimes(2);
+});
