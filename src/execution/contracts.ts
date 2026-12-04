@@ -62,6 +62,26 @@ export type ModelUsage = {
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
 };
+export type HygienePolicy = {
+  maxLines?: number;
+  maxFiles?: number;
+  minDescriptionChars?: number;
+  requireLockfileSync?: boolean;
+  requireChangelog?: boolean;
+  bypassKeyword?: string;
+};
+export type HygieneCheckResult = {
+  id: "diff_lines" | "diff_files" | "description" | "lockfile_sync" | "changelog" | "bypass";
+  label: string;
+  status: "pass" | "warn" | "fail";
+  detail: string;
+};
+export type HygieneGateReport = {
+  checks: HygieneCheckResult[];
+  failedCount: number;
+  warnCount: number;
+  bypassed: boolean;
+};
 export type GeneratedOutput = {
   body: string;
   findings: Finding[];
@@ -72,6 +92,7 @@ export type GeneratedOutput = {
   riskCategories?: string[];
   renderOptions?: { enableFixLinks?: boolean; enableTriggerButtons?: boolean };
   dryRun?: boolean;
+  hygiene?: HygieneGateReport;
 };
 export type Run = RunInput & {
   id: string;
@@ -123,6 +144,7 @@ export type RepoPolicy = {
   enableFixLinks?: boolean;
   enableTriggerButtons?: boolean;
   allowInlineSuppressions?: boolean;
+  hygiene?: HygienePolicy;
 };
 export type RememberedFinding = {
   fingerprint: string;

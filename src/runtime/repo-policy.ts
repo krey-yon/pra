@@ -1,4 +1,4 @@
-import type { Finding, RepoPolicy } from "../execution/contracts.ts";
+import type { Finding, HygienePolicy, RepoPolicy } from "../execution/contracts.ts";
 
 export const DEFAULT_REPO_POLICY: RepoPolicy = {
   ignorePatterns: [],
@@ -74,6 +74,8 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
   const lines = rawText.slice(0, 16_000).split(/\r?\n/);
   let currentList: ListField | null = null;
   let multilineBlock: "extra_instructions" | null = null;
+  let inHygieneBlock = false;
+  const hygiene: HygienePolicy = {};
   const instructionLines: string[] = [];
 
   for (const rawLine of lines) {
@@ -91,6 +93,17 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
       multilineBlock = null;
     }
 
+    if (inHygieneBlock) {
+      if (/^\s+\S/.test(lineWithoutComment)) {
+        const kv = /^([a-zA-Z0-9_.-]+)\s*:\s*(.*)$/.exec(lineWithoutComment.trim());
+        if (kv) {
+          applyHygieneKey(hygiene, kv[1]!.toLowerCase(), kv[2]!.trim());
+        }
+        continue;
+      }
+      inHygieneBlock = false;
+    }
+
     if (currentList !== null) {
       const item = /^\s*-\s+(.+)$/.exec(lineWithoutComment);
       if (item) {
@@ -105,6 +118,11 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     if (!kv) continue;
     const key = kv[1]!.toLowerCase();
     const val = kv[2]!.trim();
+
+    if (key === "hygiene") {
+      if (!val) inHygieneBlock = true;
+      continue;
+    }
 
     const listField = LIST_KEY_MAP[key];
     if (listField) {
@@ -152,7 +170,40 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
   for (const field of new Set(Object.values(LIST_KEY_MAP))) {
     if (policy[field]) policy[field] = policy[field].slice(0, 50);
   }
+  if (Object.keys(hygiene).length > 0) {
+    policy.hygiene = hygiene;
+  }
   return policy;
+}
+
+function applyHygieneKey(hygiene: HygienePolicy, key: string, val: string): void {
+  if (key === "max_lines") {
+    if (val !== "") {
+      const n = Number(val);
+      if (Number.isInteger(n) && n >= 1 && n <= 100_000) hygiene.maxLines = n;
+    }
+  } else if (key === "max_files") {
+    if (val !== "") {
+      const n = Number(val);
+      if (Number.isInteger(n) && n >= 1 && n <= 1_000) hygiene.maxFiles = n;
+    }
+  } else if (key === "min_description_chars") {
+    if (val !== "") {
+      const n = Number(val);
+      if (Number.isInteger(n) && n >= 0 && n <= 10_000) hygiene.minDescriptionChars = n;
+    }
+  } else if (key === "require_lockfile_sync") {
+    if (val === "true") hygiene.requireLockfileSync = true;
+    else if (val === "false") hygiene.requireLockfileSync = false;
+  } else if (key === "require_changelog") {
+    if (val === "true") hygiene.requireChangelog = true;
+    else if (val === "false") hygiene.requireChangelog = false;
+  } else if (key === "bypass_keyword") {
+    const cleaned = unquote(val).trim();
+    const lower = cleaned.toLowerCase();
+    hygiene.bypassKeyword =
+      lower === "off" || lower === "none" || cleaned === "" ? "" : cleaned.slice(0, 64);
+  }
 }
 
 /** Deterministic glob matcher supporting `*`, `**`, `?` without backtracking blowups. */

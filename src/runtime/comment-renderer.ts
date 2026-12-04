@@ -1,4 +1,11 @@
-import type { Finding, GeneratedOutput, Run, SnapshotFile } from "../execution/contracts.ts";
+import type {
+  Finding,
+  GeneratedOutput,
+  HygieneCheckResult,
+  HygieneGateReport,
+  Run,
+  SnapshotFile,
+} from "../execution/contracts.ts";
 import { buildClaudeFixUrl, buildCodexFixUrl, formatPromptToggleBlock } from "./fix-links.ts";
 import { enforceGitHubCommentBudget } from "./mdxcn/composer.ts";
 import { fence } from "./mdxcn/frame.ts";
@@ -197,6 +204,26 @@ function renderFilesTable(
   return lines.join("\n");
 }
 
+function renderHygieneTable(hygiene: HygieneGateReport | undefined): string {
+  if (!hygiene || hygiene.checks.length === 0) return "";
+  const statusLabel: Record<HygieneCheckResult["status"], string> = {
+    pass: "✅ Pass",
+    warn: "⚠️ Warn",
+    fail: "❌ Fail",
+  };
+  const rows = hygiene.checks.map((check) => {
+    const detail = check.detail.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+    return `| ${check.label} | ${statusLabel[check.status]} | ${detail} |`;
+  });
+  return [
+    "### PR Hygiene Gates",
+    "",
+    "| Gate | Status | Details |",
+    "| :--- | :---: | :--- |",
+    ...rows,
+  ].join("\n");
+}
+
 /** Renders the top-level GitHub comment for `review`, `describe`, `diagram`, or `ask`. */
 export function renderPrComment(ctx: RenderCommentContext): string {
   const { run, output, headSha, marker, publicBaseUrl } = ctx;
@@ -282,6 +309,9 @@ export function renderPrComment(ctx: RenderCommentContext): string {
 
   const filesTable = renderFilesTable(ctx, signal.fileGrades, decision.maxFilesShown);
   if (filesTable) sections.push(filesTable);
+
+  const hygieneTable = renderHygieneTable(output.hygiene);
+  if (hygieneTable) sections.push(hygieneTable);
 
   if (decision.plan.includeVerificationCheck && files.length > 0) {
     const checkItems: CheckLine[] = [

@@ -38,6 +38,7 @@ import {
   formatContextPrompt,
 } from "./prompts.ts";
 import { factories, normalizeModelBaseUrl, withModelCompat } from "./provider-catalog.ts";
+import { evaluateHygieneGates } from "./hygiene-gates.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
@@ -388,6 +389,8 @@ async function generateReview(options: {
     partial,
   });
 
+  const hygiene = evaluateHygieneGates(snapshot, policy);
+
   return {
     body,
     findings,
@@ -395,6 +398,7 @@ async function generateReview(options: {
     usage: totalUsage,
     mergeSignal,
     riskCategories: riskProfile.categories,
+    ...(hygiene.checks.length > 0 ? { hygiene } : {}),
     ...(policy.enableFixLinks === false || policy.enableTriggerButtons === false
       ? {
           renderOptions: {

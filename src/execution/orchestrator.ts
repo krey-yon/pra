@@ -1,5 +1,6 @@
 import { AppError } from "../errors/app-error.ts";
 import { logError, logInfo } from "../log/log.ts";
+import { evaluateHygieneGates, hasHygieneBypassKeyword } from "../runtime/hygiene-gates.ts";
 import { matchGlob, severityAtLeast } from "../runtime/repo-policy.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import type {
@@ -187,9 +188,16 @@ async function performRun(
       }
     }
     if (!run.output) {
-      const output = await deps.generation.generate(run, snapshot, signal);
+      const generated = await deps.generation.generate(run, snapshot, signal);
       signal.throwIfAborted();
-      await store.saveOutput(lease, isDryRun ? { ...output, dryRun: true } : output);
+      let finalOutput = generated;
+      if (run.command === "review" && !finalOutput.hygiene) {
+        const hygiene = evaluateHygieneGates(snapshot, snapshot.repoPolicy);
+        if (hygiene.checks.length > 0) {
+          finalOutput = { ...finalOutput, hygiene };
+        }
+      }
+      await store.saveOutput(lease, isDryRun ? { ...finalOutput, dryRun: true } : finalOutput);
     }
   }
   if (isDryRun || run.output?.dryRun) {
@@ -232,6 +240,11 @@ async function performRun(
 export function policyHoldReason(run: Run, snapshot: Snapshot): string | null {
   if (run.actor !== null) return null;
   const policy = snapshot.repoPolicy;
+
+  if (hasHygieneBypassKeyword(snapshot, policy)) {
+    return "policy_bypass_keyword";
+  }
+
   if (!policy) return null;
 
   if (policy.ignoreAuthors?.length && snapshot.authorLogin) {
@@ -264,20 +277,35 @@ export function buildCheckRunOutcome(
   const failOn = policy?.failOnSeverity ?? "none";
   const blockingFindings =
     failOn === "none" ? [] : output.findings.filter((f) => severityAtLeast(f.severity, failOn));
+  const hygieneFailures = output.hygiene?.checks.filter((c) => c.status === "fail") ?? [];
   const total = output.findings.length;
   const signalTag = output.mergeSignal
     ? ` · Grade ${output.mergeSignal.grade} (${output.mergeSignal.score}/100)`
     : "";
-  const title =
-    (blockingFindings.length > 0
+  const hygieneTag =
+    hygieneFailures.length > 0 && total > 0
+      ? ` · ${hygieneFailures.length} hygiene failure${hygieneFailures.length === 1 ? "" : "s"}`
+      : "";
+  const baseTitle =
+    blockingFindings.length > 0
       ? `${blockingFindings.length} blocking finding${blockingFindings.length === 1 ? "" : "s"} (${total} total)`
       : total > 0
         ? `${total} advisory finding${total === 1 ? "" : "s"}`
-        : "No findings") + signalTag;
+        : hygieneFailures.length > 0
+          ? `${hygieneFailures.length} hygiene gate failure${hygieneFailures.length === 1 ? "" : "s"}`
+          : "No findings";
+  const title = `${baseTitle}${hygieneTag}${signalTag}`;
 
   const conclusion: CheckRunOutcome["conclusion"] =
-    blockingFindings.length > 0 ? "failure" : output.partial ? "neutral" : "success";
+    blockingFindings.length > 0 || hygieneFailures.length > 0
+      ? "failure"
+      : output.partial
+        ? "neutral"
+        : "success";
 
+  const hygieneLines = hygieneFailures.map(
+    (c) => `- **Hygiene failed**: **${c.label}** — ${c.detail}`,
+  );
   const lines = output.findings
     .slice(0, 12)
     .map((f) => `- **${f.severity}** \`${f.path}:${f.line}\` — ${f.body}`);
@@ -285,6 +313,7 @@ export function buildCheckRunOutcome(
     output.partial
       ? "Partial review completed under diff budget limits."
       : "Strivon review completed.",
+    ...(hygieneLines.length ? ["", ...hygieneLines] : []),
     ...(lines.length ? ["", ...lines] : []),
   ];
   return {
