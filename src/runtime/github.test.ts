@@ -406,3 +406,167 @@ test.each([null, "http://localhost:7224", "http://strivon.example.com"])(
     expect(payload.target_url).toBeUndefined();
   },
 );
+
+test("snapshot populates expandedContext from headSha for top code files, preserves anchors, seeds repoTools cache, and degrades cleanly", async () => {
+  const headFileContent = [
+    "export function priorFn() {", // 1
+    "  return 1;", // 2
+    "}", // 3
+    "", // 4
+    "export async function authorizeAndCharge(user: { isAdmin: boolean }, amount: number) {", // 5
+    "  if (!user.isAdmin) {", // 6
+    "    throw new Error('Forbidden');", // 7
+    "  }", // 8
+    "  const fee = 5;", // 9
+    "  const total = amount + fee;", // 10
+    "  return charge(total);", // 11
+    "}", // 12
+  ].join("\n");
+
+  const makeContentsFile = (text: string) => ({
+    type: "file",
+    encoding: "base64",
+    size: Buffer.byteLength(text, "utf8"),
+    content: Buffer.from(text, "utf8").toString("base64"),
+  });
+
+  const extraCodeFiles = Array.from({ length: 10 }, (_, idx) => ({
+    filename: `src/mod${idx}.ts`,
+    status: "modified",
+    patch: `@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;`,
+  }));
+
+  const { gateway, fetcher } = setup((path) => {
+    if (path.includes("/files?")) {
+      return [
+        {
+          filename: "src/auth.ts",
+          status: "modified",
+          patch:
+            "@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;",
+        },
+        {
+          filename: "src/oversized.ts",
+          status: "modified",
+          patch:
+            "@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;",
+        },
+        {
+          filename: "src/missing.ts",
+          status: "modified",
+          patch:
+            "@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;",
+        },
+        {
+          filename: "src/errored.ts",
+          status: "modified",
+          patch:
+            "@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;",
+        },
+        {
+          filename: "src/removed.ts",
+          status: "removed",
+          patch: "@@ -1,2 +0,0 @@\n-old\n-line",
+        },
+        {
+          filename: "README.md",
+          status: "modified",
+          patch: "@@ -9,2 +9,2 @@\n context\n-old\n+new",
+        },
+        ...extraCodeFiles,
+      ];
+    }
+    if (path.includes("contents/src/auth.ts?ref=head")) {
+      return makeContentsFile(headFileContent);
+    }
+    if (path.includes("contents/src/oversized.ts?ref=head")) {
+      return { type: "file", encoding: "base64", size: 256_000, content: "" };
+    }
+    if (path.includes("contents/src/errored.ts?ref=head")) {
+      return new Response("upstream fail", { status: 502 });
+    }
+    if (path.includes("contents/src/mod") && path.includes("?ref=head")) {
+      return makeContentsFile(headFileContent);
+    }
+    if (path.includes("/contents/")) {
+      return new Response("", { status: 404 });
+    }
+    return pr("head", false);
+  });
+
+  const snapshot = await gateway.snapshot(run, AbortSignal.timeout(2_000));
+  const auth = snapshot.files.find((f) => f.path === "src/auth.ts")!;
+  expect(auth).toBeDefined();
+  expect(auth.changedLines).toEqual([10]);
+  expect(auth.hunkRightLines).toEqual([9, 10]);
+  expect(auth.expandedContext).toHaveLength(1);
+  expect(auth.expandedContext?.[0]?.beforeLines.map((l) => l.line)).toEqual([5, 6, 7, 8]);
+  expect(auth.expandedContext?.[0]?.afterLines?.map((l) => l.line)).toEqual([11, 12]);
+
+  // Degrades cleanly on oversized, 404, 502, removed, and non-code files
+  expect(snapshot.files.find((f) => f.path === "src/oversized.ts")?.expandedContext).toBeUndefined();
+  expect(snapshot.files.find((f) => f.path === "src/missing.ts")?.expandedContext).toBeUndefined();
+  expect(snapshot.files.find((f) => f.path === "src/errored.ts")?.expandedContext).toBeUndefined();
+  expect(snapshot.files.find((f) => f.path === "src/removed.ts")?.expandedContext).toBeUndefined();
+  expect(snapshot.files.find((f) => f.path === "README.md")?.expandedContext).toBeUndefined();
+
+  // Caps head fetches to top 8 eligible files
+  const headFetchCount = fetcher.mock.calls.filter(([url]) =>
+    String(url).includes("?ref=head"),
+  ).length;
+  expect(headFetchCount).toBe(8);
+
+  // ReAct readFile on preloaded head file reuses seeded cache without duplicate GET
+  const readRes = await snapshot.repoTools?.readFile("src/auth.ts", "head", 5, 10);
+  expect(readRes?.content).toContain("authorizeAndCharge");
+  expect(
+    fetcher.mock.calls.filter(([url]) => String(url).includes("contents/src/auth.ts?ref=head")),
+  ).toHaveLength(1);
+});
+
+test("snapshot enforces 24_000 byte cap across expanded hunk contexts", async () => {
+  const longLine = "  " + "x".repeat(900) + ";";
+  const bigHeadLines = [
+    "export function hugeFn() {",
+    ...Array.from({ length: 24 }, () => longLine),
+    "  const changed = 1;",
+    "}",
+  ];
+  const bigHead = bigHeadLines.join("\n");
+  const makeContentsFile = (text: string) => ({
+    type: "file",
+    encoding: "base64",
+    size: Buffer.byteLength(text, "utf8"),
+    content: Buffer.from(text, "utf8").toString("base64"),
+  });
+
+  const { gateway } = setup((path) => {
+    if (path.includes("/files?")) {
+      return [
+        {
+          filename: "src/one.ts",
+          status: "modified",
+          patch: "@@ -26,1 +26,1 @@\n-  const changed = 0;\n+  const changed = 1;",
+        },
+        {
+          filename: "src/two.ts",
+          status: "modified",
+          patch: "@@ -26,1 +26,1 @@\n-  const changed = 0;\n+  const changed = 1;",
+        },
+      ];
+    }
+    if (path.includes("contents/src/one.ts?ref=head") || path.includes("contents/src/two.ts?ref=head")) {
+      return makeContentsFile(bigHead);
+    }
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return pr("head", false);
+  });
+
+  const snapshot = await gateway.snapshot(run, AbortSignal.timeout(2_000));
+  const one = snapshot.files.find((f) => f.path === "src/one.ts")!;
+  const two = snapshot.files.find((f) => f.path === "src/two.ts")!;
+  expect(one.expandedContext).toBeDefined();
+  // Second ~22KB expansion would exceed 24_000 byte snapshot cap so it is omitted cleanly
+  expect(two.expandedContext).toBeUndefined();
+});
+

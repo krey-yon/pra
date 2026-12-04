@@ -1081,3 +1081,71 @@ test("filterFindings honors inline suppressions unless allowInlineSuppressions i
   expect(disabledInlineResult.findings).toHaveLength(3);
   expect(disabledInlineResult.findings.map((f) => f.line)).toEqual([2, 3, 3]);
 });
+
+test("formatNumberedPatch renders [ctx] lines and parseAndAnchorReview rejects findings anchored only in [ctx] scope", () => {
+  const patch = "@@ -20,2 +20,2 @@\n-  return save(item);\n+  return saveUnsafe(item);";
+  const expanded = [
+    {
+      hunkStartLine: 20,
+      beforeLines: [
+        { line: 12, text: "export function updateItem(user: User, item: Item) {" },
+        { line: 13, text: "  if (!user.isAdmin) throw new Error('forbidden');" },
+      ],
+      afterLines: [{ line: 21, text: "}" }],
+    },
+  ];
+
+  const rendered = formatNumberedPatch(patch, expanded);
+  expect(rendered).toContain("~  12 [ctx] | export function updateItem(user: User, item: Item) {");
+  expect(rendered).toContain("~  13 [ctx] |   if (!user.isAdmin) throw new Error('forbidden');");
+  expect(rendered).toContain("-  20 |   return save(item);");
+  expect(rendered).toContain("+  20 |   return saveUnsafe(item);");
+  expect(rendered).toContain("~  21 [ctx] | }");
+
+  const files = [
+    {
+      path: "src/items.ts",
+      patch,
+      changedLines: [20],
+      hunkRightLines: [20],
+      expandedContext: expanded,
+    },
+  ];
+
+  // Line 12 is in [ctx] (> 3 lines outside hunkRightLines=[20]), so anchoring must reject it
+  expect(() =>
+    parseAndAnchorReview(
+      JSON.stringify({
+        summary: "Tried to anchor on [ctx] line",
+        findings: [
+          {
+            path: "src/items.ts",
+            line: 12,
+            body: "Function header check",
+            severity: "medium",
+          },
+        ],
+      }),
+      files,
+    ),
+  ).toThrow(/anchored/);
+
+  // Line 20 inside hunkRightLines still anchors cleanly
+  const valid = parseAndAnchorReview(
+    JSON.stringify({
+      summary: "Anchored on changed line",
+      findings: [
+        {
+          path: "src/items.ts",
+          line: 20,
+          body: "Unsafe save path",
+          severity: "high",
+        },
+      ],
+    }),
+    files,
+  );
+  expect(valid.findings).toHaveLength(1);
+  expect(valid.findings[0]?.line).toBe(20);
+});
+
