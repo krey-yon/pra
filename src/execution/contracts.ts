@@ -103,11 +103,18 @@ export type Run = RunInput & {
   attempts: number;
 };
 export type RunLease = { run: Run; token: string; fence: number };
+export type ExpandedContextLine = { line: number; text: string };
+export type ExpandedHunkContext = {
+  hunkStartLine: number;
+  beforeLines: ExpandedContextLine[];
+  afterLines?: ExpandedContextLine[];
+};
 export type SnapshotFile = {
   path: string;
   patch: string;
   changedLines: number[];
   hunkRightLines?: number[];
+  expandedContext?: ExpandedHunkContext[];
   status?: string;
   additions?: number;
   deletions?: number;
