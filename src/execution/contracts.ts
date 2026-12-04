@@ -71,6 +71,7 @@ export type GeneratedOutput = {
   diagram?: DiagramOutput;
   riskCategories?: string[];
   renderOptions?: { enableFixLinks?: boolean; enableTriggerButtons?: boolean };
+  dryRun?: boolean;
 };
 export type Run = RunInput & {
   id: string;
@@ -108,6 +109,11 @@ export type CheckSummary = {
 };
 export type RepoPolicy = {
   ignorePatterns: string[];
+  ignoreAuthors?: string[];
+  ignoreLabels?: string[];
+  targetBranches?: string[];
+  skipDrafts?: boolean;
+  dryRun?: boolean;
   extraInstructions: string;
   maxFindings: number;
   minSeverity: Finding["severity"];
