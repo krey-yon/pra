@@ -1,7 +1,7 @@
 import type { ModelConfig } from "../runtime/config.ts";
 export type Owner = { id: string; orgId: string; email: string };
 export type ConsoleSession = { user: Owner; csrfToken: string };
-export type LoginResult = ConsoleSession & { sessionToken: string };
+export type LoginResult = ConsoleSession & { sessionToken: string; sessionMaxAge: number };
 export type GithubConnection = {
   appId: string;
   privateKey: string;

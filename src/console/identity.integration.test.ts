@@ -94,6 +94,25 @@ describe.skipIf(!databaseUrl)("console identity and encrypted configuration", ()
       auth.login({ email: "other@example.com", password: "wrong" }),
     ).rejects.toMatchObject({ code: "invalid_login", message: "email or password is incorrect" });
   });
+  test("persistent sessions last 30 days and slide on visit while non-remembered stay 12h", async () => {
+    const remembered = await owner();
+    expect(remembered.sessionMaxAge).toBe(30 * 24 * 3600);
+    // Newly created persistent session does not rewrite DB within the first day
+    expect(await auth.refreshPersistentSession(remembered.sessionToken)).toBeNull();
+    // Simulate a session older than 1 day; visiting /api/session extends it back to 30 days
+    await pool.query(
+      "UPDATE strivon.console_session SET created_at=created_at-interval '3 days', expires_at=clock_timestamp()+interval '27 days'",
+    );
+    expect(await auth.refreshPersistentSession(remembered.sessionToken)).toBe(30 * 24 * 3600);
+
+    const shortLived = await auth.login({
+      email: "owner@example.com",
+      password: "fixture-password-123",
+      remember: false,
+    });
+    expect(shortLived.sessionMaxAge).toBe(12 * 3600);
+    expect(await auth.refreshPersistentSession(shortLived.sessionToken)).toBeNull();
+  });
   test("expired bootstrap claims cannot create accounts and repeated guesses are rate limited", async () => {
     const claim = await auth.claimBootstrap(bootstrap);
     await pool.query(

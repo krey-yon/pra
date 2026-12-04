@@ -222,7 +222,14 @@ export class ConsoleServer {
       path = url.pathname;
     const cookie = cookies(req.headers.cookie);
     if (method === "GET" && path === "/api/session") {
-      const session = await this.auth.authenticate(cookie[sessionCookie] ?? "");
+      const token = cookie[sessionCookie] ?? "";
+      const session = await this.auth.authenticate(token);
+      if (session) {
+        const refreshedMaxAge = await this.auth.refreshPersistentSession(token);
+        if (refreshedMaxAge !== null) {
+          this.cookie(res, sessionCookie, token, refreshedMaxAge, origin);
+        }
+      }
       this.json(res, 200, await this.sessionState(session, cookie[claimCookie]));
       return;
     }
@@ -238,15 +245,22 @@ export class ConsoleServer {
     if (method === "POST" && (path === "/api/register" || path === "/api/login")) {
       const data = await body(req),
         email = field(data, "email", 254),
-        password = field(data, "password", 1024);
+        password = field(data, "password", 1024),
+        remember = optionalBoolean(data.remember, true);
       const ip = req.socket?.remoteAddress ?? "unknown";
       if (path === "/api/register" && (await this.auth.hasOwner()))
         throw new AppError("registration_closed", "registration closed");
       const result: LoginResult =
         path === "/api/register"
-          ? await this.auth.register({ email, password, claim: cookie[claimCookie] ?? "", ip })
-          : await this.auth.login({ email, password, ip });
-      this.cookie(res, sessionCookie, result.sessionToken, 12 * 3600, origin);
+          ? await this.auth.register({
+              email,
+              password,
+              claim: cookie[claimCookie] ?? "",
+              remember,
+              ip,
+            })
+          : await this.auth.login({ email, password, remember, ip });
+      this.cookie(res, sessionCookie, result.sessionToken, result.sessionMaxAge, origin);
       if (path === "/api/register") this.cookie(res, claimCookie, "", 0, origin, true);
       this.json(res, 200, await this.sessionState(result));
       return;
@@ -504,7 +518,8 @@ export class ConsoleServer {
     origin: string,
     append = false,
   ) {
-    const cookie = `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${origin.startsWith("https://") ? "; Secure" : ""}`;
+    const sameSite = name === sessionCookie ? "Lax" : "Strict";
+    const cookie = `${name}=${value}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAge}${origin.startsWith("https://") ? "; Secure" : ""}`;
     const old = append ? res.getHeader("set-cookie") : undefined;
     res.setHeader(
       "set-cookie",
@@ -607,6 +622,11 @@ function optionalInteger(value: unknown): number | undefined {
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1)
     throw invalid("Enter a valid positive number.");
   return n;
+}
+function optionalBoolean(value: unknown, fallback: boolean): boolean {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "boolean") throw invalid("Enter valid form data.");
+  return value;
 }
 function same(a: string, b: string): boolean {
   const x = Buffer.from(a),

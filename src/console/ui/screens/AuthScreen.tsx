@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { FormLayout } from "@astryxdesign/core/FormLayout";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
@@ -36,6 +37,7 @@ export function AuthScreen({
   const [resetKind, setResetKind] = useState<"error" | "success">("error");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -103,6 +105,7 @@ export function AuthScreen({
         body: {
           email: domEmail.trim(),
           password: domPassword,
+          remember,
         },
       });
       await onAuthenticated(next);
@@ -284,6 +287,13 @@ export function AuthScreen({
                           : undefined
                       }
                       isRequired
+                    />
+                    <CheckboxInput
+                      htmlName="remember"
+                      label="Keep me signed in"
+                      description="Stay signed in for 30 days on this browser (extends automatically when you visit)."
+                      value={remember}
+                      onChange={setRemember}
                     />
                   </FormLayout>
 
