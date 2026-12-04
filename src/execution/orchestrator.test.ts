@@ -9,7 +9,11 @@ import type {
   Snapshot,
 } from "./contracts.ts";
 import { AppError } from "../errors/app-error.ts";
+import { loadConfig } from "../config/config.ts";
+import { parsePullRequestPayload } from "../github/parse/parse-pull-request.ts";
 import { createGeneration } from "../runtime/generation.ts";
+import { parseRepoPolicyYaml } from "../runtime/repo-policy.ts";
+import { planRuns } from "./admission.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import { buildCheckRunOutcome, executeRun } from "./orchestrator.ts";
 import type { ExecutionStore } from "./store.ts";
@@ -876,4 +880,202 @@ test("dry_run saves output to store without publishing to GitHub, creating check
   expect(publish).not.toHaveBeenCalled();
   expect(publishCheckRun).not.toHaveBeenCalled();
   expect(recordReview).not.toHaveBeenCalled();
+});
+
+test("webhook-to-orchestrator flow skips draft/bot payloads, enforces policy holds, and completes dry_run without GitHub mutations", async () => {
+  const config = loadConfig({
+    DATABASE_URL: "postgres://fixture@localhost/fixture",
+    WEBHOOK_SECRET: "fixture",
+    FEATURE_DESCRIBE: "off",
+  });
+
+  const makeWebhookBody = (overrides: Record<string, unknown> = {}) =>
+    Buffer.from(
+      JSON.stringify({
+        action: "opened",
+        installation: { id: 1 },
+        repository: {
+          full_name: "acme/repo",
+          owner: { login: "acme" },
+          name: "repo",
+        },
+        pull_request: {
+          number: 42,
+          title: "Improve parser",
+          state: "open",
+          draft: false,
+          user: { login: "alice", type: "User" },
+          labels: [],
+          head: { sha: "head-42", ref: "feat/x" },
+          base: { sha: "base-42", ref: "main" },
+          ...overrides,
+        },
+        sender: { login: "alice" },
+      }),
+    );
+
+  // 1. Draft PR and Bot PR are skipped at admission before queueing or fetching snapshots.
+  const draftPayload = parsePullRequestPayload(makeWebhookBody({ draft: true }));
+  expect(planRuns("github.com", { kind: "pull_request", payload: draftPayload }, config)).toEqual(
+    [],
+  );
+
+  const botPayload = parsePullRequestPayload(
+    makeWebhookBody({ user: { login: "dependabot[bot]", type: "Bot" } }),
+  );
+  expect(planRuns("github.com", { kind: "pull_request", payload: botPayload }, config)).toEqual([]);
+
+  // 2. Policy filters hold matching runs without calling generation or GitHub writes.
+  const policyFromYaml = parseRepoPolicyYaml(`
+ignore_authors: [contractor-ci]
+ignore_labels: [skip-review]
+target_branches:
+  - main
+  - release/*
+dry_run: true
+`);
+
+  const eligiblePayload = parsePullRequestPayload(
+    makeWebhookBody({
+      user: { login: "alice", type: "User" },
+      labels: [{ name: "enhancement" }],
+      base: { sha: "base-42", ref: "develop" },
+    }),
+  );
+  const excludedBranchInputs = planRuns(
+    "github.com",
+    { kind: "pull_request", payload: eligiblePayload },
+    config,
+  );
+  expect(excludedBranchInputs).toHaveLength(1);
+
+  const excludedBranchStore = makeStore({
+    ...excludedBranchInputs[0]!,
+    id: "run-e2e-branch",
+    status: "queued",
+    headSha: null,
+    output: null,
+    attempts: 0,
+  });
+  const branchGenerate = vi.fn();
+  await executeRun(excludedBranchStore.store, "run-e2e-branch", {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        headSha: eligiblePayload.headSha,
+        baseSha: eligiblePayload.baseSha,
+        baseBranch: eligiblePayload.baseRef,
+        authorLogin: eligiblePayload.authorLogin,
+        authorType: eligiblePayload.authorType,
+        labels: eligiblePayload.labels,
+        repoPolicy: policyFromYaml,
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-42", open: true, isFork: false })),
+      publish: vi.fn(async () => "never"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate: branchGenerate },
+  });
+  expect(excludedBranchStore.statuses).toContain("held:policy_excluded_branch");
+  expect(branchGenerate).not.toHaveBeenCalled();
+
+  const labeledPayload = parsePullRequestPayload(
+    makeWebhookBody({
+      labels: [{ name: "skip-review" }],
+      base: { sha: "base-42", ref: "main" },
+    }),
+  );
+  const labeledInputs = planRuns(
+    "github.com",
+    { kind: "pull_request", payload: labeledPayload },
+    config,
+  );
+  const labeledStore = makeStore({
+    ...labeledInputs[0]!,
+    id: "run-e2e-label",
+    status: "queued",
+    headSha: null,
+    output: null,
+    attempts: 0,
+  });
+  await executeRun(labeledStore.store, "run-e2e-label", {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        headSha: labeledPayload.headSha,
+        baseSha: labeledPayload.baseSha,
+        baseBranch: labeledPayload.baseRef,
+        authorLogin: labeledPayload.authorLogin,
+        labels: labeledPayload.labels,
+        repoPolicy: policyFromYaml,
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-42", open: true, isFork: false })),
+      publish: vi.fn(async () => "never"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate: branchGenerate },
+  });
+  expect(labeledStore.statuses).toContain("held:policy_ignored_label");
+  expect(branchGenerate).not.toHaveBeenCalled();
+
+  // 3. Eligible PR with dry_run: true generates and persists output with zero GitHub mutations.
+  const dryPayload = parsePullRequestPayload(
+    makeWebhookBody({
+      user: { login: "alice", type: "User" },
+      labels: [{ name: "ready" }],
+      base: { sha: "base-42", ref: "release/v2" },
+    }),
+  );
+  const dryInputs = planRuns("github.com", { kind: "pull_request", payload: dryPayload }, config);
+  expect(dryInputs).toHaveLength(1);
+  const dryStore = makeStore({
+    ...dryInputs[0]!,
+    id: "run-e2e-dry",
+    status: "queued",
+    headSha: null,
+    output: null,
+    attempts: 0,
+  });
+  const publish = vi.fn(async () => "never");
+  const publishCheckRun = vi.fn(async () => {});
+
+  await executeRun(dryStore.store, "run-e2e-dry", {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        headSha: dryPayload.headSha,
+        baseSha: dryPayload.baseSha,
+        baseBranch: dryPayload.baseRef,
+        authorLogin: dryPayload.authorLogin,
+        authorType: dryPayload.authorType,
+        labels: dryPayload.labels,
+        repoPolicy: policyFromYaml,
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-42", open: true, isFork: false })),
+      publish,
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      publishCheckRun,
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "E2E dry run review",
+        findings: [{ path: "src/a.ts", line: 1, body: "Note", severity: "low" as const }],
+        partial: false,
+        usage: null,
+      })),
+    },
+  });
+
+  expect(dryStore.run.status).toBe("completed");
+  expect(dryStore.run.output).toMatchObject({
+    dryRun: true,
+    body: "E2E dry run review",
+  });
+  expect(dryStore.statuses).toContain("completed:dry_run");
+  expect(dryStore.store.preparePublication).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
+  expect(publishCheckRun).not.toHaveBeenCalled();
 });
