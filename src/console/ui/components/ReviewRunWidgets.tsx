@@ -4,7 +4,7 @@ import { Drawer } from "@astryxdesign/core/Drawer";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Link } from "@astryxdesign/core/Link";
 import { Popover } from "@astryxdesign/core/Popover";
-import { Slider } from "@astryxdesign/core/Slider";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Table, proportional, type TableColumn } from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
@@ -27,9 +27,11 @@ export function ReviewRunsTable({
   runs,
   label = "Pull request runs",
   onSelectRun,
+  isSummary = false,
 }: {
   readonly runs: readonly ReviewRun[];
   readonly label?: string;
+  readonly isSummary?: boolean;
   readonly onSelectRun: (run: ReviewRun) => void;
 }) {
   const isCompact = useIsNarrowViewport(640);
@@ -55,7 +57,7 @@ export function ReviewRunsTable({
                 {run.mergeGrade ? ` · Grade ${run.mergeGrade}` : ""}
               </Text>
             </VStack>
-            <StatusToken value={run.status} size="sm" showDot />
+            <StatusToken value={run.status} size="sm" showDot appearance="soft" />
           </HStack>
         ))}
       </VStack>
@@ -66,22 +68,24 @@ export function ReviewRunsTable({
     {
       key: "pr",
       header: "Pull request",
-      width: proportional(2.4),
+      width: proportional(2.1, { minWidth: isSummary ? 150 : 120 }),
       renderCell: ({ run }) => (
         <VStack gap={0.5} hAlign="start">
           <Link color="primary" weight="semibold" isStandalone onClick={() => onSelectRun(run)}>
             {run.owner}/{run.repository} #{run.prNumber}
           </Link>
-          <Text type="code" size="sm" color="secondary" hasTabularNumbers>
-            {run.headSha ? run.headSha.slice(0, 10) : "Head pending"}
-          </Text>
+          {!isSummary ? (
+            <Text type="code" size="sm" color="secondary" hasTabularNumbers>
+              {run.headSha ? run.headSha.slice(0, 10) : "Head pending"}
+            </Text>
+          ) : null}
         </VStack>
       ),
     },
     {
       key: "command",
       header: "Command",
-      width: proportional(1.2),
+      width: proportional(1, { minWidth: isSummary ? 80 : 120 }),
       renderCell: ({ run }) => (
         <HStack gap={1.5} vAlign="center">
           <Token size="sm" label={`/${run.command}`} />
@@ -92,13 +96,13 @@ export function ReviewRunsTable({
     {
       key: "status",
       header: "Status",
-      width: proportional(1.2),
-      renderCell: ({ run }) => <StatusToken value={run.status} showDot />,
+      width: proportional(1.1, { minWidth: isSummary ? 100 : 120 }),
+      renderCell: ({ run }) => <StatusToken value={run.status} showDot appearance="soft" />,
     },
     {
       key: "findings",
       header: "Findings",
-      width: proportional(0.75),
+      width: proportional(0.65, { minWidth: isSummary ? 62 : 120 }),
       renderCell: ({ run }) => (
         <Text type="code" hasTabularNumbers>
           {fmtNumber(run.findings)}
@@ -108,10 +112,12 @@ export function ReviewRunsTable({
     {
       key: "queued",
       header: "Received",
-      width: proportional(1.35),
+      width: proportional(1, { minWidth: isSummary ? 80 : 120 }),
       renderCell: ({ run }) => (
         <Text size="sm" color="secondary" hasTabularNumbers>
-          {fmtDateTime(run.queuedAt)}
+          {isSummary && run.queuedAt
+            ? new Date(run.queuedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            : fmtDateTime(run.queuedAt)}
         </Text>
       ),
     },
@@ -147,7 +153,7 @@ export function ReviewRunDrawer({
         if (!open) onClose();
       }}
       side="end"
-      width="min(460px, 100vw)"
+      width="min(32rem, 100vw)"
       padding={5}
       label="Review run details"
     >
@@ -174,7 +180,13 @@ export function ReviewRunDrawer({
             <KeyValueRow label="Received" value={fmtDateTime(run.queuedAt)} />
             <KeyValueRow
               label="Published"
-              value={run.publishedAt ? fmtDateTime(run.publishedAt) : "In progress"}
+              value={
+                run.publishedAt
+                  ? fmtDateTime(run.publishedAt)
+                  : ["failed", "held", "superseded"].includes(run.status)
+                    ? "Not published"
+                    : "Awaiting publication"
+              }
             />
             <KeyValueRow label="Findings" value={fmtNumber(run.findings)} />
           </VStack>
@@ -225,14 +237,24 @@ export function DisplayLimitPopover({
       padding={4}
       content={
         <VStack gap={3}>
-          <Slider
+          <Text size="sm" color="secondary">
+            Show up to
+          </Text>
+          <SegmentedControl
             label={sliderLabel}
-            min={10}
-            max={max}
-            step={10}
-            value={maxRows}
-            onChange={(v: number) => onChangeMaxRows(v)}
-          />
+            size="sm"
+            value={String(maxRows)}
+            onChange={(value) => onChangeMaxRows(Number(value))}
+          >
+            {[...new Set([10, 25, 50, max])]
+              .filter((value) => value <= max)
+              .map((value) => (
+                <SegmentedControlItem key={value} value={String(value)} label={String(value)} />
+              ))}
+          </SegmentedControl>
+          <Text size="sm" color="secondary">
+            {visibleCount} {itemLabel} currently visible
+          </Text>
           {onResetFilters ? (
             <Button
               id="clear-filters"
@@ -245,7 +267,7 @@ export function DisplayLimitPopover({
         </VStack>
       }
     >
-      <Button variant="secondary" size="sm" label={`Showing ${visibleCount} ${itemLabel}`} />
+      <Button variant="secondary" size="sm" label={`Up to ${maxRows} ${itemLabel}`} />
     </Popover>
   );
 }

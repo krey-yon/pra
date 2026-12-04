@@ -1,14 +1,15 @@
+import { useEffect, useRef, useState } from "react";
+import { BarChart3, Layers, ShieldCheck } from "lucide-react";
 import { Card } from "@astryxdesign/core/Card";
-import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Heading, Text } from "@astryxdesign/core/Text";
-import { Token } from "@astryxdesign/core/Token";
+import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { fmtNumber } from "../api.ts";
 import type { DailyReviewPoint, QueueCount, SeverityCount } from "../types.ts";
 import { StatusToken } from "./ConsoleLayout.tsx";
+import { PanelTitle } from "./DashboardPanels.tsx";
 
 export function DailyVolumeCard({
   dailyReviews,
@@ -19,45 +20,59 @@ export function DailyVolumeCard({
   readonly daysCount: number;
   readonly asOf: string;
 }) {
-  const byDay = new Map(dailyReviews.map((d) => [d.day, d]));
+  const chartRef = useRef<SVGSVGElement>(null);
+  const [chartWidth, setChartWidth] = useState(620);
+  const [activeDay, setActiveDay] = useState<number | null>(null);
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width > 0) setChartWidth(entry.contentRect.width);
+    });
+    observer.observe(chart);
+    return () => observer.disconnect();
+  }, [dailyReviews.length]);
+  useEffect(() => setActiveDay(null), [daysCount, asOf]);
+  const byDay = new Map(dailyReviews.map((point) => [point.day, point]));
   const anchor = new Date(asOf || Date.now());
-  const series = Array.from({ length: daysCount }, (_, i) => {
-    const d = new Date(anchor);
-    d.setUTCDate(d.getUTCDate() - daysCount + 1 + i);
-    const day = d.toISOString().slice(0, 10);
+  const series = Array.from({ length: daysCount }, (_, index) => {
+    const date = new Date(anchor);
+    date.setUTCDate(date.getUTCDate() - daysCount + 1 + index);
+    const day = date.toISOString().slice(0, 10);
     return { day, received: 0, completed: 0, ...byDay.get(day) };
   });
-
-  const totalReceived = series.reduce((sum, p) => sum + p.received, 0);
-  const totalCompleted = series.reduce((sum, p) => sum + p.completed, 0);
-  const maxVal = Math.max(1, ...series.map((p) => Math.max(p.received, p.completed)));
-  const yTop = Math.ceil(maxVal / 5) * 5 || 5;
-  const chartW = 620;
-  const chartH = 168;
-  const plotLeft = 28;
-  const plotRight = 608;
-  const plotTop = 12;
-  const plotBottom = 140;
-  const plotH = plotBottom - plotTop;
-  const slotW = (plotRight - plotLeft) / series.length;
-  const barW = Math.max(4, Math.min(16, (slotW - 6) / 2));
-
+  const totalReceived = series.reduce((sum, point) => sum + point.received, 0);
+  const totalCompleted = series.reduce((sum, point) => sum + point.completed, 0);
+  const maxValue = Math.max(1, ...series.map((point) => Math.max(point.received, point.completed)));
+  const yTop = Math.ceil(maxValue / 5) * 5 || 5;
+  const width = Math.max(260, chartWidth),
+    height = 260;
+  const left = 32,
+    right = width - 12,
+    top = 16,
+    bottom = height - 32;
+  const slot = (right - left) / series.length;
+  const barWidth = Math.max(2, Math.min(24, (slot - 8) / 2));
+  const dateLabel = (day: string) =>
+    new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, {
+      month: "short",
+      day: "2-digit",
+      timeZone: "UTC",
+    });
+  const selected = activeDay === null ? null : series[activeDay];
+  const selectedX = activeDay === null ? 0 : left + activeDay * slot + slot / 2;
+  const tooltipWidth = 150,
+    tooltipX = Math.min(right - tooltipWidth, Math.max(left, selectedX - tooltipWidth / 2));
   return (
-    <Card padding={5}>
+    <Card padding={5} className="strivon-volume-card">
       <VStack gap={4}>
         <HStack hAlign="between" vAlign="start" wrap="wrap" gap={3}>
-          <VStack gap={0.5}>
-            <HStack gap={2} vAlign="center">
-              <Heading level={2}>
-                Daily review volume
-              </Heading>
-              <Token label={`UTC · ${daysCount}d`} size="sm" />
-            </HStack>
-            <Text size="sm" color="secondary">
-              Incoming webhook review triggers vs completed reviews.
-            </Text>
-          </VStack>
-          <HStack gap={4} vAlign="center">
+          <PanelTitle
+            title="Daily review volume"
+            description="Received and completed reviews over time."
+            icon={BarChart3}
+          />
+          <HStack gap={3} vAlign="center" wrap="wrap" className="strivon-chart-legend">
             <HStack gap={1.5} vAlign="center">
               <Text className="strivon-swatch strivon-swatch-received" aria-hidden="true">
                 {" "}
@@ -76,80 +91,158 @@ export function DailyVolumeCard({
             </HStack>
           </HStack>
         </HStack>
-
         {dailyReviews.length ? (
           <svg
-            viewBox={`0 0 ${chartW} ${chartH}`}
+            ref={chartRef}
+            viewBox={`0 0 ${width} ${height}`}
             className="strivon-volume-svg"
-            role="img"
-            aria-label={`Daily received and completed reviews for the last ${daysCount} days`}
+            role="group"
+            aria-label={`Daily received and completed reviews for the last ${daysCount} days. Focus a day for details.`}
+            onPointerLeave={(event) => {
+              if (!event.currentTarget.contains(document.activeElement)) setActiveDay(null);
+            }}
           >
-            <title>Daily review volume</title>
-            {[0, 0.5, 1].map((tick) => {
-              const y = plotBottom - tick * plotH;
-              const val = Math.round(tick * yTop);
+            <title>Daily review volume · UTC</title>
+            {Array.from(
+              { length: Math.floor(yTop / (yTop <= 10 ? 1 : Math.ceil(yTop / 30) * 5)) + 1 },
+              (_, index) => (index * (yTop <= 10 ? 1 : Math.ceil(yTop / 30) * 5)) / yTop,
+            ).map((tick) => {
+              const y = bottom - tick * (bottom - top);
               return (
                 <g key={tick}>
                   <line
-                    x1={plotLeft}
+                    x1={left}
                     y1={y}
-                    x2={plotRight}
+                    x2={right}
                     y2={y}
                     className={tick === 0 ? "strivon-axis-line" : "strivon-grid-line"}
                   />
                   <text x={0} y={y + 4} className="strivon-axis-label">
-                    {val}
+                    {Math.round(tick * yTop)}
                   </text>
                 </g>
               );
             })}
-
-            {series.map((point, idx) => {
-              const groupX = plotLeft + idx * slotW + Math.max(1, (slotW - barW * 2 - 2) / 2);
-              const hRec = (point.received / yTop) * plotH;
-              const hComp = (point.completed / yTop) * plotH;
+            {series.map((point, index) => {
+              const x = left + index * slot + Math.max(1, (slot - barWidth * 2 - 3) / 2);
+              const receivedHeight = (point.received / yTop) * (bottom - top),
+                completedHeight = (point.completed / yTop) * (bottom - top);
               const showLabel =
                 series.length <= 7 ||
-                idx === 0 ||
-                idx === series.length - 1 ||
-                idx % 5 === 0;
+                index === 0 ||
+                index === series.length - 1 ||
+                index % (width < 400 ? 10 : 5) === 0;
               return (
-                <g key={point.day}>
-                  <title>{`${point.day}: ${point.received} received, ${point.completed} completed`}</title>
+                <g
+                  key={point.day}
+                  tabIndex={0}
+                  role="img"
+                  aria-label={`${dateLabel(point.day)}: ${point.received} received, ${point.completed} completed`}
+                  onFocus={() => setActiveDay(index)}
+                  onBlur={() => setActiveDay(null)}
+                  onPointerEnter={() => setActiveDay(index)}
+                  onClick={() => setActiveDay(index)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setActiveDay(null);
+                    if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
+                      event.preventDefault();
+                      const next = Math.max(
+                        0,
+                        Math.min(series.length - 1, index + (event.key === "ArrowRight" ? 1 : -1)),
+                      );
+                      chartRef.current
+                        ?.querySelectorAll<SVGGElement>('[tabindex="0"]')
+                        [next]?.focus();
+                    }
+                  }}
+                >
                   <rect
-                    x={groupX}
-                    y={plotBottom - hRec}
-                    width={barW}
-                    height={Math.max(point.received > 0 ? 2 : 0, hRec)}
-                    rx={2}
+                    x={left + index * slot}
+                    y={top}
+                    width={slot}
+                    height={bottom - top + 24}
+                    className="strivon-chart-hit"
+                  />
+                  <rect
+                    x={x}
+                    y={bottom - receivedHeight}
+                    width={barWidth}
+                    height={receivedHeight}
+                    rx={3}
                     className="strivon-bar-received"
                   />
                   <rect
-                    x={groupX + barW + 2}
-                    y={plotBottom - hComp}
-                    width={barW}
-                    height={Math.max(point.completed > 0 ? 2 : 0, hComp)}
-                    rx={2}
+                    x={x + barWidth + 3}
+                    y={bottom - completedHeight}
+                    width={barWidth}
+                    height={completedHeight}
+                    rx={3}
                     className="strivon-bar-completed"
                   />
                   {showLabel ? (
                     <text
-                      x={groupX + barW}
-                      y={160}
+                      x={left + index * slot + slot / 2}
+                      y={height - 8}
                       textAnchor="middle"
-                      className="strivon-axis-label"
+                      className={`strivon-axis-label ${activeDay === index ? "strivon-axis-label-active" : ""}`}
                     >
-                      {point.day.slice(5)}
+                      {width < 400 ? point.day.slice(8) : dateLabel(point.day)}
                     </text>
                   ) : null}
                 </g>
               );
             })}
+            {selected ? (
+              <g className="strivon-chart-tooltip" aria-hidden="true" pointerEvents="none">
+                <line
+                  x1={selectedX}
+                  y1={top}
+                  x2={selectedX}
+                  y2={bottom}
+                  className="strivon-chart-guide"
+                />
+                <rect
+                  x={tooltipX}
+                  y={top}
+                  width={tooltipWidth}
+                  height={87}
+                  rx={10}
+                  className="strivon-chart-tooltip-bg"
+                />
+                <text x={tooltipX + 12} y={top + 21} className="strivon-tooltip-title">
+                  {dateLabel(selected.day)}
+                </text>
+                <circle cx={tooltipX + 15} cy={top + 43} r={4} className="strivon-bar-received" />
+                <text x={tooltipX + 26} y={top + 47} className="strivon-tooltip-text">
+                  Received
+                </text>
+                <text
+                  x={tooltipX + tooltipWidth - 12}
+                  y={top + 47}
+                  textAnchor="end"
+                  className="strivon-tooltip-text"
+                >
+                  {selected.received}
+                </text>
+                <circle cx={tooltipX + 15} cy={top + 65} r={4} className="strivon-bar-completed" />
+                <text x={tooltipX + 26} y={top + 69} className="strivon-tooltip-text">
+                  Completed
+                </text>
+                <text
+                  x={tooltipX + tooltipWidth - 12}
+                  y={top + 69}
+                  textAnchor="end"
+                  className="strivon-tooltip-text"
+                >
+                  {selected.completed}
+                </text>
+              </g>
+            ) : null}
           </svg>
         ) : (
           <EmptyState
             title="No reviews in this window"
-            description="Daily review volume appears once the first pull request run finishes."
+            description="Daily review volume appears once a pull request is received."
             isCompact
           />
         )}
@@ -158,28 +251,10 @@ export function DailyVolumeCard({
   );
 }
 
-const SEVERITY_META = [
-  {
-    key: "high",
-    label: "High severity",
-    hint: "Security & correctness risks",
-    variant: "error" as const,
-    barClass: "strivon-sev-high",
-  },
-  {
-    key: "medium",
-    label: "Medium severity",
-    hint: "Logic & edge cases",
-    variant: "warning" as const,
-    barClass: "strivon-sev-medium",
-  },
-  {
-    key: "low",
-    label: "Low severity",
-    hint: "Maintainability & clarity",
-    variant: "neutral" as const,
-    barClass: "strivon-sev-low",
-  },
+const SEVERITIES = [
+  { key: "high", label: "High severity", className: "strivon-sev-high" },
+  { key: "medium", label: "Medium severity", className: "strivon-sev-medium" },
+  { key: "low", label: "Low severity", className: "strivon-sev-low" },
 ] as const;
 
 export function SeverityAndQueueStack({
@@ -189,112 +264,122 @@ export function SeverityAndQueueStack({
   readonly severityDistribution: readonly SeverityCount[];
   readonly queue: readonly QueueCount[];
 }) {
-  const counts = new Map(severityDistribution.map((s) => [s.severity, s.count]));
-  const totalFindings = SEVERITY_META.reduce((sum, m) => sum + (counts.get(m.key) ?? 0), 0);
-
+  const counts = new Map(
+    severityDistribution.map((severity) => [severity.severity, severity.count]),
+  );
+  const total = SEVERITIES.reduce((sum, item) => sum + (counts.get(item.key) ?? 0), 0);
+  const circumference = 2 * Math.PI * 60;
+  let offset = 0;
+  const segments = SEVERITIES.map((item) => {
+    const count = counts.get(item.key) ?? 0,
+      length = total ? (count / total) * circumference : 0;
+    const segment = { ...item, count, length, offset };
+    offset += length;
+    return segment;
+  });
   const countQueue = (keys: readonly string[]) =>
-    queue.filter((q) => keys.includes(q.status)).reduce((sum, q) => sum + q.count, 0);
-
+    queue.filter((item) => keys.includes(item.status)).reduce((sum, item) => sum + item.count, 0);
   const queueItems = [
-    { label: "Queued", count: countQueue(["queued"]), accent: false },
-    { label: "Running", count: countQueue(["running"]), accent: true },
-    { label: "Publishing", count: countQueue(["prepared", "publishing", "reconciling"]), accent: false },
-    { label: "Held", count: countQueue(["held"]), accent: false },
-  ] as const;
-
-  const activeTotal = queueItems.reduce((sum, q) => sum + q.count, 0);
-
+    { label: "Queued", count: countQueue(["queued"]) },
+    { label: "Running", count: countQueue(["running", "in_progress"]) },
+    { label: "Publishing", count: countQueue(["prepared", "publishing", "reconciling"]) },
+    { label: "Held", count: countQueue(["held"]) },
+  ];
+  const activeTotal = queueItems.reduce((sum, item) => sum + item.count, 0);
   return (
-    <VStack gap={4}>
-      <Card padding={5}>
-        <VStack gap={4}>
-          <HStack hAlign="between" vAlign="center">
-            <VStack gap={0.5}>
-              <Heading level={2}>
-                Finding severity
-              </Heading>
-              <Text size="sm" color="secondary" hasTabularNumbers>
-                {fmtNumber(totalFindings)} published in window
-              </Text>
-            </VStack>
-          </HStack>
-
-          <HStack gap={0.5} className="strivon-sev-track" aria-hidden="true">
-            {totalFindings > 0 ? (
-              SEVERITY_META.map((item) => {
-                const n = counts.get(item.key) ?? 0;
-                if (!n) return null;
-                return (
-                  <Text
-                    key={item.key}
-                    className={`strivon-sev-segment ${item.barClass}`}
-                    style={{ width: `${(n / totalFindings) * 100}%` }}
+    <VStack gap={4} className="strivon-dashboard-side">
+      <Card padding={5} className="strivon-severity-panel">
+        <VStack gap={3}>
+          <PanelTitle
+            title="Finding severity"
+            description={`${fmtNumber(total)} published in window`}
+            icon={ShieldCheck}
+          />
+          <HStack gap={4} vAlign="center" className="strivon-severity-body">
+            <svg
+              viewBox="0 0 160 160"
+              className="strivon-donut"
+              role="img"
+              aria-label={`${total} findings: ${segments.map((segment) => `${segment.count} ${segment.key}`).join(", ")}`}
+            >
+              <circle
+                cx={80}
+                cy={80}
+                r={60}
+                fill="none"
+                strokeWidth={20}
+                className="strivon-donut-track"
+              />
+              {segments
+                .filter((segment) => segment.count > 0)
+                .map((segment) => (
+                  <circle
+                    key={segment.key}
+                    cx={80}
+                    cy={80}
+                    r={60}
+                    fill="none"
+                    strokeWidth={20}
+                    strokeDasharray={`${Math.max(0, segment.length - 2)} ${circumference}`}
+                    strokeDashoffset={-segment.offset}
+                    transform="rotate(-90 80 80)"
+                    className={segment.className}
                   >
-                    {" "}
+                    <title>
+                      {segment.label}: {segment.count}
+                    </title>
+                  </circle>
+                ))}
+              <text x={80} y={78} textAnchor="middle" className="strivon-donut-number">
+                {fmtNumber(total)}
+              </text>
+              <text x={80} y={100} textAnchor="middle" className="strivon-donut-label">
+                findings
+              </text>
+            </svg>
+            <VStack gap={0} className="strivon-severity-legend">
+              {segments.map((item) => (
+                <HStack key={item.key} gap={2} vAlign="center" className="strivon-severity-row">
+                  <StatusToken value={item.key} label={item.label} />
+                  <Text size="sm" color="secondary" hasTabularNumbers>
+                    {total ? Math.round((item.count / total) * 100) : 0}%
                   </Text>
-                );
-              })
-            ) : (
-              <Text className="strivon-sev-segment strivon-sev-empty" style={{ width: "100%" }}>
-                {" "}
-              </Text>
-            )}
-          </HStack>
-
-          <VStack gap={2}>
-            {SEVERITY_META.map((item) => {
-              const count = counts.get(item.key) ?? 0;
-              const pct = totalFindings > 0 ? Math.round((count / totalFindings) * 100) : 0;
-              return (
-                <HStack key={item.key} hAlign="between" vAlign="center" paddingBlock={1}>
-                  <VStack gap={0.5}>
-                    <HStack gap={2} vAlign="center">
-                      <StatusToken value={item.key} label={item.label} size="sm" />
-                      <Text size="sm" color="secondary" hasTabularNumbers>
-                        {pct}%
-                      </Text>
-                    </HStack>
-                    <Text size="sm" color="secondary">
-                      {item.hint}
-                    </Text>
-                  </VStack>
-                  <Text type="code" weight="semibold" hasTabularNumbers>
-                    {fmtNumber(count)}
+                  <Text size="sm" weight="semibold" hasTabularNumbers>
+                    {fmtNumber(item.count)}
                   </Text>
                 </HStack>
-              );
-            })}
-          </VStack>
+              ))}
+            </VStack>
+          </HStack>
         </VStack>
       </Card>
-
-      <Card padding={5} aria-label="Active review queue">
+      <Card padding={3} aria-label="Active review queue" className="strivon-queue-panel">
         <VStack gap={3}>
-          <HStack hAlign="between" vAlign="center">
-            <Heading level={2}>
-              Active queue
-            </Heading>
+          <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
+            <PanelTitle title="Active queue" icon={Layers} />
             <StatusToken
               value={activeTotal > 0 ? "warning" : "success"}
               label={activeTotal > 0 ? `${activeTotal} in flight` : "Idle"}
-              size="sm"
             />
           </HStack>
-          <Divider />
-          <Grid columns={{ minWidth: 72, max: 4, repeat: "fit" }} gap={2}>
-            {queueItems.map((q) => (
-              <VStack key={q.label} gap={0.5} padding={2} className="strivon-queue-cell">
+          <Grid columns={{ minWidth: 56, max: 4 }} gap={2}>
+            {queueItems.map((item) => (
+              <VStack
+                key={item.label}
+                gap={1}
+                padding={2}
+                className={`strivon-queue-cell ${item.label === "Running" && item.count > 0 ? "strivon-queue-cell-active" : ""}`}
+              >
                 <Text size="sm" color="secondary">
-                  {q.label}
+                  {item.label}
                 </Text>
                 <Text
-                  type="code"
-                  size="lg"
+                  size="xl"
                   weight="semibold"
-                  color={q.accent && q.count > 0 ? "accent" : "primary"}
                   hasTabularNumbers
+                  color={item.label === "Running" && item.count > 0 ? "accent" : "primary"}
                 >
-                  {fmtNumber(q.count)}
+                  {fmtNumber(item.count)}
                 </Text>
               </VStack>
             ))}

@@ -1,22 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Banner } from "@astryxdesign/core/Banner";
+import { ArrowRight, CalendarDays, GitPullRequest, RefreshCw } from "lucide-react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
-import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
+import { Icon } from "@astryxdesign/core/Icon";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
-import { Heading, Text } from "@astryxdesign/core/Text";
+import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import {
-  apiFetch,
-  fmtCompactTokens,
-  fmtDurationSeconds,
-  fmtNumber,
-  fmtPercent,
-} from "../api.ts";
+import { apiFetch } from "../api.ts";
 import { DailyVolumeCard, SeverityAndQueueStack } from "../components/Charts.tsx";
+import { ActivityFeed, PanelTitle, ReviewSummary } from "../components/DashboardPanels.tsx";
 import { AsyncPageState, PageHeader } from "../components/ConsoleLayout.tsx";
 import { ReviewRunDrawer, ReviewRunsTable } from "../components/ReviewRunWidgets.tsx";
 import type { ConsoleRoute, DashboardData, ReviewRun } from "../types.ts";
@@ -30,18 +27,21 @@ export function DashboardScreen({
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const requestId = useRef(0);
   const [selectedRun, setSelectedRun] = useState<ReviewRun | null>(null);
 
   const load = useCallback(async (windowDays: 7 | 30) => {
+    const currentRequest = ++requestId.current;
     setLoading(true);
     setError("");
     try {
       const next = await apiFetch<DashboardData>(`/api/dashboard?days=${windowDays}`);
-      setData(next);
+      if (currentRequest === requestId.current) setData(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load dashboard telemetry.");
+      if (currentRequest === requestId.current)
+        setError(err instanceof Error ? err.message : "Could not load dashboard telemetry.");
     } finally {
-      setLoading(false);
+      if (currentRequest === requestId.current) setLoading(false);
     }
   }, []);
 
@@ -63,46 +63,21 @@ export function DashboardScreen({
 
   if (!data) return null;
 
-  const k = data.kpis;
-
-  const kpiCards = [
-    {
-      label: "Published reviews",
-      value: fmtNumber(k.publishedReviews),
-      note: "Completed review runs",
-    },
-    {
-      label: "Completion rate",
-      value: fmtPercent(k.completionRate),
-      note: k.completionRate !== null ? "Published vs terminal runs" : "No terminal runs yet",
-    },
-    {
-      label: "P95 latency",
-      value: fmtDurationSeconds(k.p95LatencySeconds),
-      note: k.p95LatencySeconds !== null ? "Queued to published" : "No completed samples",
-    },
-    {
-      label: "Published findings",
-      value: fmtNumber(k.publishedFindings),
-      note: "Inline PR comments",
-    },
-    {
-      label: "Active repositories",
-      value: `${fmtNumber(k.activeRepositories)} / ${fmtNumber(k.enabledRepositories)}`,
-      note: "Active vs enabled",
-    },
-    {
-      label: "Token usage",
-      value: `${fmtCompactTokens(k.inputTokens)} in / ${fmtCompactTokens(k.outputTokens)} out`,
-      note: `Total ${fmtCompactTokens(k.inputTokens + k.outputTokens)} tokens · Coverage ${fmtPercent(k.usageCoverage)}`,
-    },
-  ] as const;
+  const rangeEnd = new Date(data.asOf);
+  const rangeStart = new Date(rangeEnd);
+  rangeStart.setUTCDate(rangeStart.getUTCDate() - data.days + 1);
+  const dateFormat = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "2-digit",
+    timeZone: "UTC",
+  });
+  const dateLabel = `${dateFormat.format(rangeStart)} – ${dateFormat.format(rangeEnd)}`;
 
   return (
-    <VStack gap={5}>
+    <VStack gap={4} className="strivon-dashboard">
       <PageHeader
         title="Dashboard"
-        description="Live review throughput, completion rate, latency, and token usage across repositories."
+        description="A clear view of your reviews, findings, and what needs attention."
         actions={
           <HStack gap={2} vAlign="center" wrap="wrap">
             <SegmentedControl
@@ -119,88 +94,102 @@ export function DashboardScreen({
               variant="secondary"
               size="sm"
               isLoading={loading}
+              icon={<RefreshCw size={14} aria-hidden="true" />}
               label="Refresh"
               onClick={() => void load(days)}
             />
-            <DropdownMenu
-              button={{ label: "Jump to", variant: "ghost", size: "sm" }}
-              items={[
-                { label: "Repositories", onClick: () => onNavigate("repositories") },
-              { label: "All reviews", onClick: () => onNavigate("reviews") },
-              { label: "Published findings", onClick: () => onNavigate("findings") },
-              { type: "divider" },
-              { label: "Models & settings", onClick: () => onNavigate("settings") },
-            ]}
-          />
-        </HStack>
+            <HStack
+              gap={2}
+              vAlign="center"
+              className="strivon-date-range"
+              aria-label="Reporting period in UTC"
+            >
+              <Icon icon={CalendarDays} size="sm" />
+              <Text size="sm" hasTabularNumbers>
+                {dateLabel}
+              </Text>
+            </HStack>
+          </HStack>
         }
       />
 
-      <Grid columns={{ minWidth: 210, max: 3, repeat: "fit" }} gap={3} aria-label="Review KPIs">
-        {kpiCards.map((tile) => (
-          <Card key={tile.label} padding={4}>
-            <VStack gap={1}>
-              <Text size="sm" color="secondary" weight="medium">
-                {tile.label}
-              </Text>
-              <Text type="code" size="xl" weight="semibold" hasTabularNumbers>
-                {tile.value}
-              </Text>
-              <Text size="sm" color="secondary">
-                {tile.note}
-              </Text>
-            </VStack>
-          </Card>
-        ))}
-      </Grid>
+      {error ? (
+        <Banner
+          status="error"
+          title="Refresh failed"
+          description={error}
+          endContent={
+            <Button
+              label="Try again"
+              variant="secondary"
+              size="sm"
+              onClick={() => void load(days)}
+            />
+          }
+        />
+      ) : null}
+      <ReviewSummary data={data} />
 
-      <Grid columns={{ minWidth: 320, max: 2, repeat: "fit" }} gap={4}>
-        <DailyVolumeCard dailyReviews={data.dailyReviews} daysCount={days} asOf={data.asOf} />
+      <Grid
+        columns={{ minWidth: 300, max: 2, repeat: "fit" }}
+        gap={4}
+        className="strivon-dashboard-charts"
+      >
+        <DailyVolumeCard dailyReviews={data.dailyReviews} daysCount={data.days} asOf={data.asOf} />
         <SeverityAndQueueStack
           severityDistribution={data.severityDistribution}
           queue={data.queue}
         />
       </Grid>
 
-      <Card padding={5}>
-        <VStack gap={3}>
-          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-            <HStack gap={2} vAlign="center">
-              <Heading level={2}>Recent reviews</Heading>
-              <Badge variant="neutral" label={`${data.recentRuns.length}`} />
+      <Grid columns={{ minWidth: 300, max: 2 }} gap={4} className="strivon-dashboard-bottom">
+        <Card padding={5} className="strivon-recent-panel">
+          <VStack gap={4}>
+            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+              <HStack gap={2} vAlign="center">
+                <PanelTitle title="Recent reviews" icon={GitPullRequest} />
+                <Badge variant="neutral" label={`${data.recentRuns.length}`} />
+              </HStack>
+              <Button
+                id="all-reviews"
+                variant="ghost"
+                size="sm"
+                label="All reviews"
+                endContent={<Icon icon={ArrowRight} size="sm" />}
+                onClick={() => onNavigate("reviews")}
+              />
             </HStack>
-            <Button
-              id="all-reviews"
-              variant="ghost"
-              size="sm"
-              label="View all →"
-              onClick={() => onNavigate("reviews")}
-            />
-          </HStack>
-
-          {data.recentRuns.length ? (
-            <ReviewRunsTable
-              runs={data.recentRuns}
-              label="Recent pull request reviews"
-              onSelectRun={setSelectedRun}
-            />
-          ) : (
-            <EmptyState
-              title="No pull request activity yet"
-              description="Enable a repository, open a pull request, or comment /review to queue your first run."
-              actions={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  label="Browse repositories"
-                  onClick={() => onNavigate("repositories")}
-                />
-              }
-              isCompact
-            />
-          )}
-        </VStack>
-      </Card>
+            {data.recentRuns.length ? (
+              <ReviewRunsTable
+                runs={data.recentRuns.slice(0, 3)}
+                label="Recent pull request reviews"
+                onSelectRun={setSelectedRun}
+                isSummary
+              />
+            ) : (
+              <EmptyState
+                title="No pull request activity yet"
+                description="Enable a repository, open a pull request, or comment /review to queue your first run."
+                actions={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label="Browse repositories"
+                    onClick={() => onNavigate("repositories")}
+                  />
+                }
+                isCompact
+              />
+            )}
+          </VStack>
+        </Card>
+        <ActivityFeed refreshKey={data.asOf} onNavigate={onNavigate} />
+      </Grid>
+      <Text size="sm" color="secondary" role="status" className="strivon-dashboard-updated">
+        {loading
+          ? `Updating ${days}-day view…`
+          : `Updated ${new Date(data.asOf).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · Times shown in your local timezone; chart dates in UTC`}
+      </Text>
 
       <ReviewRunDrawer
         run={selectedRun}
