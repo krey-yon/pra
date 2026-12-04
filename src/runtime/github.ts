@@ -4,6 +4,7 @@ import { PublicationNotSent } from "../execution/publication-error.ts";
 import type {
   CheckRunOutcome,
   CheckSummary,
+  ExpandedHunkContext,
   PriorComment,
   Reconciliation,
   RepoPolicy,
@@ -14,6 +15,13 @@ import type {
   Snapshot,
 } from "../execution/contracts.ts";
 import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "./diff-context.ts";
+import {
+  DEFAULT_MAX_HUNK_AFTER,
+  DEFAULT_MAX_HUNK_BEFORE,
+  expandPatchHunks,
+  hasExpandableHunk,
+  isExpandableCodeFile,
+} from "./hunk-expansion.ts";
 import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
 import { isPublicCamoReachableUrl } from "./visuals/badges.ts";
@@ -31,6 +39,8 @@ const maxResponseBytes = 2_097_152;
 const maxPatchCharsPerFile = 40_000;
 const maxTotalPatchBytes = 420_000;
 const maxRepoFileReadBytes = 128_000;
+const maxHunkExpansionFiles = 8;
+const maxHunkExpansionBytes = 24_000;
 
 export function createGithub(config: GithubConfig, request: Fetch = globalThis.fetch): ScmGateway {
   const tokens = new Map<string, { token: string; expires: number }>();
@@ -226,8 +236,14 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     headSha: string,
     baseSha: string,
     cachedFiles: Snapshot["files"],
+    preloadedHeadFiles?: ReadonlyMap<string, string>,
   ): RepoToolGateway {
     const fileCache = new Map<string, string | null>();
+    if (preloadedHeadFiles) {
+      for (const [filePath, content] of preloadedHeadFiles) {
+        fileCache.set(`head:${filePath}`, content);
+      }
+    }
     const searchCache = new Map<string, { path: string; fragment: string }[]>();
 
     async function fetchFullFile(
@@ -560,6 +576,54 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         });
       }
 
+      const preloadedHeadFiles = new Map<string, string>();
+      const expansionCandidates = files
+        .filter(
+          (f) => f.status !== "removed" && isExpandableCodeFile(f.path) && hasExpandableHunk(f.patch),
+        )
+        .slice(0, maxHunkExpansionFiles);
+
+      if (expansionCandidates.length > 0) {
+        const fetched = await Promise.all(
+          expansionCandidates.map(async (file) => {
+            try {
+              const res = await readBaseTextFile(
+                run,
+                file.path,
+                current.headSha,
+                signal,
+                maxRepoFileReadBytes,
+              );
+              return { file, res };
+            } catch {
+              return { file, res: null };
+            }
+          }),
+        );
+
+        let expandedBytesUsed = 0;
+        for (const { file, res } of fetched) {
+          if (!res || res.oversized || !res.content) continue;
+          preloadedHeadFiles.set(file.path, res.content);
+          if (expandedBytesUsed >= maxHunkExpansionBytes) continue;
+
+          const hunks = expandPatchHunks(file.patch, res.content, {
+            maxBefore: DEFAULT_MAX_HUNK_BEFORE,
+            maxAfter: DEFAULT_MAX_HUNK_AFTER,
+          });
+          const accepted: ExpandedHunkContext[] = [];
+          for (const hunk of hunks) {
+            const hunkBytes = expandedHunkByteLength(hunk);
+            if (expandedBytesUsed + hunkBytes > maxHunkExpansionBytes) break;
+            expandedBytesUsed += hunkBytes;
+            accepted.push(hunk);
+          }
+          if (accepted.length > 0) {
+            file.expandedContext = accepted;
+          }
+        }
+      }
+
       const after = await pr(run, signal);
       if (after.headSha !== current.headSha || after.baseSha !== current.baseSha)
         throw new AppError("scm_stale_head", "PR changed during context retrieval");
@@ -575,7 +639,13 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         priorReviewComments,
         checkRuns,
         repoPolicy,
-        repoTools: buildRepoTools(run, current.headSha, current.baseSha, files),
+        repoTools: buildRepoTools(
+          run,
+          current.headSha,
+          current.baseSha,
+          files,
+          preloadedHeadFiles,
+        ),
       };
     },
 
@@ -901,6 +971,17 @@ function encodeRepoPath(value: string): string {
 
 export function addedLines(patch: string): number[] {
   return parsePatchHunks(patch).changedLines;
+}
+
+function expandedHunkByteLength(hunk: ExpandedHunkContext): number {
+  let bytes = 0;
+  for (const entry of hunk.beforeLines) {
+    bytes += Buffer.byteLength(entry.text, "utf8") + 16;
+  }
+  for (const entry of hunk.afterLines ?? []) {
+    bytes += Buffer.byteLength(entry.text, "utf8") + 16;
+  }
+  return bytes;
 }
 
 function record(value: unknown): Record<string, unknown> {
