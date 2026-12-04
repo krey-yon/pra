@@ -15,7 +15,12 @@ import { fingerprintFinding, parseLearningIntent } from "./memory.ts";
 import { reviewBudget } from "./model-budget.ts";
 import { formatContextPrompt } from "./prompts.ts";
 import { matchGlob, parseRepoPolicyYaml } from "./repo-policy.ts";
-import { filterFindings, reflectOnFindings } from "./verifier.ts";
+import {
+  filterFindings,
+  hasInlineSuppression,
+  parsePatchRightLineText,
+  reflectOnFindings,
+} from "./verifier.ts";
 
 function msg(
   content: AssistantMessage["content"],
@@ -918,4 +923,160 @@ test("runBoundedAgentLoop defaults cacheRetention to short when omitted", async 
 
   expect(capturedOpts?.cacheRetention).toBe("short");
   expect(capturedOpts?.sessionId).toBeUndefined();
+});
+
+test("parsePatchRightLineText and hasInlineSuppression handle unscoped and scoped inline directives", () => {
+  const patch = [
+    "@@ -10,2 +10,9 @@",
+    " // nostrivon",
+    "+const rawSql = buildQuery(input);",
+    "-const deleted = oldCall();",
+    "+const safe = runTask(); // strivon-ignore[concurrency]",
+    "+# strivon-ignore",
+    "+const pythonExec = evalExpr();",
+    "+/* nostrivon -- intentional fallback */",
+    "+const fallback = true;",
+    "+const secOnly = check(); // nostrivon: security, reliability",
+  ].join("\n");
+
+  const lineMap = parsePatchRightLineText(patch);
+  expect(lineMap.get(10)).toBe("// nostrivon");
+  expect(lineMap.get(11)).toBe("const rawSql = buildQuery(input);");
+  expect(lineMap.get(12)).toBe("const safe = runTask(); // strivon-ignore[concurrency]");
+
+  // Unscoped directive on preceding line (10 -> 11) and same line (14 -> 14)
+  expect(hasInlineSuppression(lineMap, 11, "security")).toBe(true);
+  expect(hasInlineSuppression(lineMap, 14, "reliability")).toBe(true);
+  expect(hasInlineSuppression(lineMap, 16)).toBe(true);
+
+  // Scoped directives match listed categories case-insensitively and ignore others
+  expect(hasInlineSuppression(lineMap, 12, "Concurrency")).toBe(true);
+  expect(hasInlineSuppression(lineMap, 12, "security")).toBe(false);
+  expect(hasInlineSuppression(lineMap, 17, "reliability")).toBe(true);
+  expect(hasInlineSuppression(lineMap, 17, "contract")).toBe(false);
+  expect(hasInlineSuppression(lineMap, 17, undefined)).toBe(false);
+});
+
+test("filterFindings honors inline suppressions unless allowInlineSuppressions is false and blocks false_positive/wontfix memory", () => {
+  const fpFalsePositive = fingerprintFinding("src/api.ts", "False positive SSRF warning");
+  const fpWontfix = fingerprintFinding("src/api.ts", "Intentional synchronous fallback");
+
+  const snapshot: Snapshot = {
+    headSha: "head",
+    baseSha: "base",
+    title: "Inline suppressions",
+    body: "",
+    state: "open",
+    isFork: false,
+    draft: false,
+    files: [
+      {
+        path: "src/api.ts",
+        patch: [
+          "@@ -1,1 +1,6 @@",
+          "+// nostrivon",
+          "+const a = riskyOne();",
+          "+const b = riskyTwo(); // strivon-ignore: security",
+          "+const c = normalOne();",
+          "+const d = normalTwo();",
+          "+const e = normalThree();",
+        ].join("\n"),
+        changedLines: [1, 2, 3, 4, 5, 6],
+      },
+    ],
+    partial: false,
+    trustedInstructions: "",
+    memory: {
+      prFindings: [
+        {
+          fingerprint: fpFalsePositive,
+          path: "src/api.ts",
+          line: 5,
+          severity: "high",
+          body: "False positive SSRF warning",
+          status: "false_positive",
+          headSha: "prev",
+        },
+        {
+          fingerprint: fpWontfix,
+          path: "src/api.ts",
+          line: 6,
+          severity: "medium",
+          body: "Intentional synchronous fallback",
+          status: "wontfix",
+          headSha: "prev",
+        },
+      ],
+      repoRules: [],
+    },
+  };
+
+  const candidates = [
+    {
+      path: "src/api.ts",
+      line: 2,
+      category: "reliability",
+      body: "Suppressed by preceding line nostrivon",
+      severity: "high" as const,
+    },
+    {
+      path: "src/api.ts",
+      line: 3,
+      category: "security",
+      body: "Suppressed by same-line security directive",
+      severity: "high" as const,
+    },
+    {
+      path: "src/api.ts",
+      line: 3,
+      category: "reliability",
+      body: "Different category not suppressed by security-scoped directive",
+      severity: "medium" as const,
+    },
+    {
+      path: "src/api.ts",
+      line: 5,
+      body: "False positive SSRF warning",
+      severity: "high" as const,
+    },
+    {
+      path: "src/api.ts",
+      line: 6,
+      body: "Intentional synchronous fallback",
+      severity: "medium" as const,
+    },
+  ];
+
+  const defaultResult = filterFindings(candidates, snapshot, {
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 10,
+    minSeverity: "low",
+    verifyFindings: true,
+    enableSuggestions: true,
+  });
+  expect(defaultResult.suppressedCount).toBe(4);
+  expect(defaultResult.findings).toEqual([
+    {
+      path: "src/api.ts",
+      line: 3,
+      category: "reliability",
+      body: "Different category not suppressed by security-scoped directive",
+      severity: "medium",
+    },
+  ]);
+
+  const disabledInlineResult = filterFindings(candidates, snapshot, {
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 10,
+    minSeverity: "low",
+    verifyFindings: true,
+    enableSuggestions: true,
+    allowInlineSuppressions: false,
+  });
+  // Memory entries (false_positive, wontfix) still suppressed; inline directives bypassed
+  expect(disabledInlineResult.suppressedCount).toBe(2);
+  expect(disabledInlineResult.findings).toHaveLength(3);
+  expect(disabledInlineResult.findings.map((f) => f.line)).toEqual([2, 3, 3]);
 });
