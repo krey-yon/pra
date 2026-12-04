@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { expect, test, vi } from "vitest";
-import { addedLines, createGithub, type Fetch } from "./github.ts";
+import { addedLines, createGithub, type Fetch, type GithubConfig } from "./github.ts";
 import { PublicationNotSent } from "../execution/publication-error.ts";
 import type { Run } from "../execution/contracts.ts";
 const key = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -43,7 +43,10 @@ function pr(head = "head", fork = false) {
     changed_files: 1,
   };
 }
-function setup(handler: (path: string, init: RequestInit) => unknown = () => pr()) {
+function setup(
+  handler: (path: string, init: RequestInit) => unknown = () => pr(),
+  overrides: Partial<GithubConfig> = {},
+) {
   const fetcher = vi.fn(async (url: string | URL | Request, init: RequestInit = {}) => {
     const path = new URL(String(url)).pathname;
     const value =
@@ -62,7 +65,7 @@ function setup(handler: (path: string, init: RequestInit) => unknown = () => pr(
           headers: { "content-type": "application/json" },
         });
   });
-  return { gateway: createGithub(config, fetcher as Fetch), fetcher };
+  return { gateway: createGithub({ ...config, ...overrides }, fetcher as Fetch), fetcher };
 }
 test("added-line anchors exclude removed and context lines", () =>
   expect(addedLines("@@ -1,3 +1,4 @@\n unchanged\n-old\n+new\n+newer\n context")).toEqual([2, 3]));
@@ -292,4 +295,94 @@ test("publishCheckRun posts check run status and degrades gracefully on 403 perm
       AbortSignal.timeout(1000),
     ),
   ).resolves.toBeUndefined();
+  expect(
+    denied.fetcher.mock.calls.some(([url]) => String(url).endsWith("/statuses/head")),
+  ).toBe(true);
 });
+
+test.each([
+  { statusCode: 403, status: "in_progress" as const, outcome: undefined, expectedState: "pending" },
+  {
+    statusCode: 403,
+    status: "completed" as const,
+    outcome: { conclusion: "success" as const, title: "No findings", summary: "Clean." },
+    expectedState: "success",
+  },
+  {
+    statusCode: 403,
+    status: "completed" as const,
+    outcome: { conclusion: "neutral" as const, title: "Partial review", summary: "Partial." },
+    expectedState: "success",
+  },
+  {
+    statusCode: 403,
+    status: "completed" as const,
+    outcome: {
+      conclusion: "failure" as const,
+      title: "x".repeat(180),
+      summary: "Blocking defect.",
+    },
+    expectedState: "failure",
+  },
+  {
+    statusCode: 404,
+    status: "completed" as const,
+    outcome: { conclusion: "cancelled" as const, title: "Review cancelled", summary: "Stopped." },
+    expectedState: "error",
+  },
+])(
+  "publishCheckRun falls back to commit status ($expectedState) when /check-runs returns $statusCode",
+  async ({ statusCode, status, outcome, expectedState }) => {
+    const { gateway, fetcher } = setup(
+      (path) => {
+        if (path.endsWith("/check-runs")) return new Response("", { status: statusCode });
+        if (path.endsWith("/statuses/head")) return { id: 501 };
+        return pr();
+      },
+      { publicBaseUrl: "https://strivon.example.com" },
+    );
+
+    await gateway.publishCheckRun?.(run, status, outcome, AbortSignal.timeout(1000));
+
+    const statusCall = fetcher.mock.calls.find(([url]) => String(url).endsWith("/statuses/head"));
+    expect(statusCall).toBeDefined();
+    expect(statusCall?.[1]?.method).toBe("POST");
+    const payload = JSON.parse(String(statusCall?.[1]?.body)) as {
+      state: string;
+      context: string;
+      description: string;
+      target_url?: string;
+    };
+    expect(payload.state).toBe(expectedState);
+    expect(payload.context).toBe("strivon/review");
+    expect(payload.description.length).toBeGreaterThan(0);
+    expect(payload.description.length).toBeLessThanOrEqual(140);
+    expect(payload.target_url?.startsWith("https://strivon.example.com")).toBe(true);
+  },
+);
+
+test.each([null, "http://localhost:7224", "http://strivon.example.com"])(
+  "publishCheckRun omits target_url on commit status fallback when publicBaseUrl is %s",
+  async (publicBaseUrl) => {
+    const { gateway, fetcher } = setup(
+      (path) => {
+        if (path.endsWith("/check-runs")) return new Response("", { status: 403 });
+        if (path.endsWith("/statuses/head")) return { id: 502 };
+        return pr();
+      },
+      { publicBaseUrl },
+    );
+
+    await gateway.publishCheckRun?.(
+      run,
+      "completed",
+      { conclusion: "success", title: "No findings", summary: "Clean." },
+      AbortSignal.timeout(1000),
+    );
+
+    const statusCall = fetcher.mock.calls.find(([url]) => String(url).endsWith("/statuses/head"));
+    expect(statusCall).toBeDefined();
+    const payload = JSON.parse(String(statusCall?.[1]?.body)) as Record<string, unknown>;
+    expect(payload.target_url).toBeUndefined();
+  },
+);
