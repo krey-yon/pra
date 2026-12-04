@@ -41,6 +41,10 @@ function makeStore(initialRun: Run) {
       run.status = status;
       statuses.push(`${status}:${code}`);
     }),
+    completeDryRun: vi.fn(async () => {
+      run.status = "completed";
+      statuses.push("completed:dry_run");
+    }),
     preparePublication: vi.fn(async () => {
       publicationState = {
         id: "pub-1",
@@ -687,4 +691,189 @@ test("executeRun recovers from malformed JSON via 1-turn repair and snaps off-by
     },
   ]);
   expect(run.status).toBe("completed");
+});
+
+test("enforces policy admission filters on automatic runs and respects skipDrafts=false", async () => {
+  const autoRunBase: Run = {
+    id: "run-policy",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 11,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  };
+  const basePolicy = {
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 20,
+    minSeverity: "low" as const,
+    verifyFindings: true,
+    enableSuggestions: true,
+  };
+
+  for (const scenario of [
+    {
+      name: "ignored author",
+      snapshot: {
+        ...baseSnapshot,
+        authorLogin: "Renovate[bot]",
+        repoPolicy: { ...basePolicy, ignoreAuthors: ["renovate[bot]"] },
+      },
+      expectedStatus: "held:policy_ignored_author",
+    },
+    {
+      name: "ignored label",
+      snapshot: {
+        ...baseSnapshot,
+        labels: ["bug", "Skip-Review"],
+        repoPolicy: { ...basePolicy, ignoreLabels: ["skip-review"] },
+      },
+      expectedStatus: "held:policy_ignored_label",
+    },
+    {
+      name: "excluded branch",
+      snapshot: {
+        ...baseSnapshot,
+        baseBranch: "develop",
+        repoPolicy: { ...basePolicy, targetBranches: ["main", "release/*"] },
+      },
+      expectedStatus: "held:policy_excluded_branch",
+    },
+  ]) {
+    const state = makeStore({ ...autoRunBase, id: `run-${scenario.name}` });
+    const generate = vi.fn();
+    await executeRun(state.store, state.run.id, {
+      scm: {
+        snapshot: vi.fn(async () => scenario.snapshot),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+        publish: vi.fn(async () => "never"),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: { generate },
+    });
+    expect(state.statuses).toContain(scenario.expectedStatus);
+    expect(generate).not.toHaveBeenCalled();
+  }
+
+  // Manual runs bypass automatic admission filters and skipDrafts: false allows drafts.
+  const manualOnDraft = makeStore({
+    ...autoRunBase,
+    id: "run-manual-draft",
+    actor: "maintainer",
+    dedupeKey: "comment:100:review",
+  });
+  const publish = vi.fn(async () => "rev-manual");
+  await executeRun(manualOnDraft.store, manualOnDraft.run.id, {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        draft: true,
+        authorLogin: "renovate[bot]",
+        labels: ["skip-review"],
+        baseBranch: "develop",
+        repoPolicy: {
+          ...basePolicy,
+          skipDrafts: false,
+          ignoreAuthors: ["renovate[bot]"],
+          ignoreLabels: ["skip-review"],
+          targetBranches: ["main"],
+        },
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish,
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "Manual review",
+        findings: [],
+        partial: false,
+        usage: null,
+      })),
+    },
+  });
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(manualOnDraft.run.status).toBe("completed");
+});
+
+test("dry_run saves output to store without publishing to GitHub, creating check runs, or recording memory", async () => {
+  const { store, run, statuses } = makeStore({
+    id: "run-dry",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 12,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+
+  const publish = vi.fn(async () => "never");
+  const publishCheckRun = vi.fn(async () => {});
+  const recordReview = vi.fn(async () => ({ resolvedCount: 0 }));
+
+  await executeRun(store, "run-dry", {
+    memory: {
+      loadContext: vi.fn(async () => ({ prFindings: [], repoRules: [] })),
+      recordReview,
+      applyFeedback: vi.fn(async () => ({ handled: false })),
+    },
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        baseBranch: "main",
+        repoPolicy: {
+          ignorePatterns: [],
+          targetBranches: ["main"],
+          dryRun: true,
+          extraInstructions: "",
+          maxFindings: 20,
+          minSeverity: "low" as const,
+          verifyFindings: true,
+          enableSuggestions: true,
+        },
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish,
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      publishCheckRun,
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "Dry run summary",
+        findings: [{ path: "src/a.ts", line: 1, body: "Potential issue", severity: "medium" as const }],
+        partial: false,
+        usage: null,
+      })),
+    },
+  });
+
+  expect(run.status).toBe("completed");
+  expect(run.output?.dryRun).toBe(true);
+  expect(run.output?.findings).toHaveLength(1);
+  expect(statuses).toContain("completed:dry_run");
+  expect(store.completeDryRun).toHaveBeenCalledTimes(1);
+  expect(store.preparePublication).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
+  expect(publishCheckRun).not.toHaveBeenCalled();
+  expect(recordReview).not.toHaveBeenCalled();
 });

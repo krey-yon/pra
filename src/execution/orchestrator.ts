@@ -1,11 +1,12 @@
 import { AppError } from "../errors/app-error.ts";
 import { logError, logInfo } from "../log/log.ts";
-import { severityAtLeast } from "../runtime/repo-policy.ts";
+import { matchGlob, severityAtLeast } from "../runtime/repo-policy.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import type {
   CheckRunOutcome,
   GeneratedOutput,
   RepoPolicy,
+  Run,
   RuntimeDependencies,
   RunLease,
   Snapshot,
@@ -122,8 +123,13 @@ async function performRun(
     return;
   }
   // Fork approval needs its own durable policy. Until then all fork work is held.
-  if (snapshot.isFork || snapshot.draft) {
+  if (snapshot.isFork || (snapshot.draft && snapshot.repoPolicy?.skipDrafts !== false)) {
     await store.finish(lease, "held", "untrusted_fork_or_draft");
+    return;
+  }
+  const holdReason = policyHoldReason(run, snapshot);
+  if (holdReason) {
+    await store.finish(lease, "held", holdReason);
     return;
   }
   if (!(await deps.scm.canExecute(run, signal))) {
@@ -142,6 +148,7 @@ async function performRun(
     await store.finish(lease, "superseded", "prepared_head_changed");
     return;
   }
+  const isDryRun = snapshot.repoPolicy?.dryRun === true;
   if (!run.output) {
     await store.setHead(lease, snapshot.headSha);
     if (run.reviewMode === "cancel") {
@@ -154,8 +161,9 @@ async function performRun(
         findings: [],
         partial: false,
         usage: null,
+        ...(isDryRun ? { dryRun: true } : {}),
       });
-    } else if (run.command === "review") {
+    } else if (run.command === "review" && !isDryRun) {
       await deps.scm.publishCheckRun?.(run, "in_progress", undefined, signal);
     }
     if (!run.output && deps.memory) {
@@ -169,6 +177,7 @@ async function performRun(
           findings: [],
           partial: false,
           usage: null,
+          ...(isDryRun ? { dryRun: true } : {}),
         });
       } else {
         snapshot.memory = await deps.memory.loadContext(run).catch(() => ({
@@ -180,8 +189,13 @@ async function performRun(
     if (!run.output) {
       const output = await deps.generation.generate(run, snapshot, signal);
       signal.throwIfAborted();
-      await store.saveOutput(lease, output);
+      await store.saveOutput(lease, isDryRun ? { ...output, dryRun: true } : output);
     }
+  }
+  if (isDryRun || run.output?.dryRun) {
+    await store.completeDryRun(lease);
+    logInfo(`run_dry_run_completed:${runTag(run)}:findings=${run.output?.findings.length ?? 0}`);
+    return;
   }
   const head = await deps.scm.currentHead(run, signal);
   if (!head.open || head.headSha !== run.headSha || head.isFork) {
@@ -213,6 +227,34 @@ async function performRun(
       .recordReview(run, run.headSha, run.output.findings, snapshot.files)
       .catch(() => {});
   }
+}
+
+export function policyHoldReason(run: Run, snapshot: Snapshot): string | null {
+  if (run.actor !== null) return null;
+  const policy = snapshot.repoPolicy;
+  if (!policy) return null;
+
+  if (policy.ignoreAuthors?.length && snapshot.authorLogin) {
+    const author = snapshot.authorLogin.trim().toLowerCase();
+    if (policy.ignoreAuthors.some((entry) => entry.trim().toLowerCase() === author)) {
+      return "policy_ignored_author";
+    }
+  }
+
+  if (policy.ignoreLabels?.length && snapshot.labels?.length) {
+    const ignored = new Set(policy.ignoreLabels.map((l) => l.trim().toLowerCase()).filter(Boolean));
+    if (snapshot.labels.some((label) => ignored.has(label.trim().toLowerCase()))) {
+      return "policy_ignored_label";
+    }
+  }
+
+  if (policy.targetBranches?.length && snapshot.baseBranch) {
+    if (!policy.targetBranches.some((pattern) => matchGlob(pattern, snapshot.baseBranch!))) {
+      return "policy_excluded_branch";
+    }
+  }
+
+  return null;
 }
 
 export function buildCheckRunOutcome(

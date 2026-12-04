@@ -255,6 +255,18 @@ export class ExecutionStore {
     lease.run.status = status;
   }
 
+  async completeDryRun(lease: RunLease): Promise<void> {
+    await this.change(
+      lease,
+      "UPDATE strivon.review_run SET status='completed',terminal_at=clock_timestamp(),last_error_code='dry_run',owner_token=NULL,lease_expires_at=NULL",
+      [],
+      "dry_run_completed",
+      {},
+      "AND status='prepared' AND output IS NOT NULL",
+    );
+    lease.run.status = "completed";
+  }
+
   async releaseRun(lease: RunLease, code: string): Promise<void> {
     await this.change(
       lease,
