@@ -662,3 +662,63 @@ test("createGeneration enforces inline nostrivon suppressions (gated by allow_in
     "3:reliability",
   ]);
 });
+
+test("createGeneration review evaluates hygiene gates using snapshot files and skippedFiles", async () => {
+  const complete = vi.fn(async () =>
+    response(JSON.stringify({ summary: "Dependency bump looks good.", findings: [] })),
+  );
+  const policy = parseRepoPolicyYaml(`
+hygiene:
+  max_files: 3
+  require_lockfile_sync: true
+`);
+
+  const synced = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        { path: "package.json", patch: "@@ -1 +1 @@\n-1.0.0\n+1.0.1", changedLines: [1] },
+      ],
+      skippedFiles: [{ path: "package-lock.json", reason: "lockfile" }],
+      repoPolicy: policy,
+    },
+    AbortSignal.timeout(1000),
+  );
+  expect(synced.hygiene).toEqual({
+    checks: [
+      { id: "diff_files", label: "Changed files", status: "pass", detail: "2 / 3 max files" },
+      {
+        id: "lockfile_sync",
+        label: "Lockfile sync",
+        status: "pass",
+        detail: "Manifests and lockfiles are in sync",
+      },
+    ],
+    failedCount: 0,
+    warnCount: 0,
+    bypassed: false,
+  });
+
+  const unsynced = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        { path: "package.json", patch: "@@ -1 +1 @@\n-1.0.0\n+1.0.1", changedLines: [1] },
+      ],
+      skippedFiles: [],
+      repoPolicy: policy,
+    },
+    AbortSignal.timeout(1000),
+  );
+  expect(unsynced.hygiene?.failedCount).toBe(1);
+  expect(unsynced.hygiene?.checks.find((c) => c.id === "lockfile_sync")?.status).toBe("fail");
+
+  const noHygiene = await createGeneration(config, complete).generate(
+    run,
+    snapshot,
+    AbortSignal.timeout(1000),
+  );
+  expect(noHygiene.hygiene).toBeUndefined();
+});

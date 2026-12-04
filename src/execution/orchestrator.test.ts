@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
+  CheckRunOutcome,
   GeneratedOutput,
   MemoryGateway,
   Run,
@@ -831,7 +832,14 @@ test("dry_run saves output to store without publishing to GitHub, creating check
   });
 
   const publish = vi.fn(async () => "never");
-  const publishCheckRun = vi.fn(async () => {});
+  const publishCheckRun = vi.fn<
+    (
+      run: Run,
+      status: "in_progress" | "completed",
+      outcome?: CheckRunOutcome,
+      signal?: AbortSignal,
+    ) => Promise<void>
+  >(async () => {});
   const recordReview = vi.fn(async () => ({ resolvedCount: 0 }));
 
   await executeRun(store, "run-dry", {
@@ -1039,7 +1047,14 @@ dry_run: true
     attempts: 0,
   });
   const publish = vi.fn(async () => "never");
-  const publishCheckRun = vi.fn(async () => {});
+  const publishCheckRun = vi.fn<
+    (
+      run: Run,
+      status: "in_progress" | "completed",
+      outcome?: CheckRunOutcome,
+      signal?: AbortSignal,
+    ) => Promise<void>
+  >(async () => {});
 
   await executeRun(dryStore.store, "run-e2e-dry", {
     scm: {
@@ -1078,4 +1093,192 @@ dry_run: true
   expect(dryStore.store.preparePublication).not.toHaveBeenCalled();
   expect(publish).not.toHaveBeenCalled();
   expect(publishCheckRun).not.toHaveBeenCalled();
+});
+
+test("hygiene bypass keyword #trivial holds automated review at zero tokens while manual /review and bypass_keyword: none execute", async () => {
+  const autoRun: Run = {
+    id: "run-trivial-auto",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 20,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  };
+
+  // 1. Automated run with #trivial in title holds before generation or check run
+  const autoBypass = makeStore(autoRun);
+  const bypassGenerate = vi.fn();
+  const bypassCheckRun = vi.fn(async () => {});
+  await executeRun(autoBypass.store, autoRun.id, {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        title: "docs: #trivial typo fix",
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "never"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      publishCheckRun: bypassCheckRun,
+    },
+    generation: { generate: bypassGenerate },
+  });
+  expect(autoBypass.statuses).toContain("held:policy_bypass_keyword");
+  expect(bypassGenerate).not.toHaveBeenCalled();
+  expect(bypassCheckRun).not.toHaveBeenCalled();
+
+  // 2. Manual /review (actor !== null) still runs despite #trivial
+  const manualBypass = makeStore({
+    ...autoRun,
+    id: "run-trivial-manual",
+    actor: "alice",
+    dedupeKey: "manual:review:head-1",
+  });
+  const manualGenerate = vi.fn(async () => ({
+    body: "Manual review ran",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
+  await executeRun(manualBypass.store, "run-trivial-manual", {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        title: "docs: #trivial typo fix",
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-manual"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate: manualGenerate },
+  });
+  expect(manualGenerate).toHaveBeenCalledTimes(1);
+  expect(manualBypass.statuses).toContain("completed");
+
+  // 3. bypass_keyword: none disables #trivial hold for automated runs
+  const disabledBypass = makeStore({
+    ...autoRun,
+    id: "run-trivial-disabled",
+  });
+  const disabledGenerate = vi.fn(async () => ({
+    body: "Reviewed despite #trivial",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
+  await executeRun(disabledBypass.store, "run-trivial-disabled", {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        title: "docs: #trivial typo fix",
+        repoPolicy: parseRepoPolicyYaml("hygiene:\n  bypass_keyword: none"),
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-disabled"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate: disabledGenerate },
+  });
+  expect(disabledGenerate).toHaveBeenCalledTimes(1);
+  expect(disabledBypass.statuses).toContain("completed");
+});
+
+test("failed hygiene gates force Check Run conclusion to failure even with zero findings and failOnSeverity none", async () => {
+  const policy = parseRepoPolicyYaml(`
+fail_on: none
+hygiene:
+  require_lockfile_sync: true
+`);
+
+  const failingStore = makeStore({
+    id: "run-hygiene-fail",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 21,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+  const publishCheckRun = vi.fn<
+    (
+      run: Run,
+      status: "in_progress" | "completed",
+      outcome?: CheckRunOutcome,
+      signal?: AbortSignal,
+    ) => Promise<void>
+  >(async () => {});
+
+  await executeRun(failingStore.store, "run-hygiene-fail", {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        files: [{ path: "package.json", patch: '+  "zod": "^3.0.0"', changedLines: [5] }],
+        skippedFiles: [],
+        repoPolicy: policy,
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-hygiene-fail"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      publishCheckRun,
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "Looks clean otherwise.",
+        findings: [],
+        partial: false,
+        usage: null,
+      })),
+    },
+  });
+
+  expect(failingStore.run.output?.hygiene?.failedCount).toBe(1);
+  expect(publishCheckRun).toHaveBeenCalledTimes(2);
+  const outcome = publishCheckRun.mock.calls[1]?.[2];
+  expect(outcome).toMatchObject({ conclusion: "failure" });
+  expect(outcome?.title).toContain("1 hygiene gate failure");
+  expect(outcome?.summary).toContain("package.json");
+
+  const passingOutcome = buildCheckRunOutcome(
+    {
+      body: "Clean",
+      findings: [],
+      partial: false,
+      usage: null,
+      hygiene: {
+        checks: [
+          {
+            id: "lockfile_sync",
+            label: "Lockfile sync",
+            status: "pass",
+            detail: "Manifests and lockfiles are in sync",
+          },
+        ],
+        failedCount: 0,
+        warnCount: 0,
+        bypassed: false,
+      },
+    },
+    policy,
+  );
+  expect(passingOutcome.conclusion).toBe("success");
 });
