@@ -6,6 +6,9 @@ import { Button } from "@astryxdesign/core/Button";
 import { ClickableCard } from "@astryxdesign/core/ClickableCard";
 import { Divider } from "@astryxdesign/core/Divider";
 import { HStack } from "@astryxdesign/core/HStack";
+import { ArrowRight, LockKeyhole, LogOut } from "lucide-react";
+import { Icon } from "@astryxdesign/core/Icon";
+import { Link } from "@astryxdesign/core/Link";
 import { Layout, LayoutContent, LayoutHeader } from "@astryxdesign/core/Layout";
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
 import { Text } from "@astryxdesign/core/Text";
@@ -37,7 +40,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: "repositories", label: "Repositories", icon: "GitBranch", section: "workspace" },
   { id: "reviews", label: "Reviews", icon: "GitPullRequest", section: "workspace" },
   { id: "findings", label: "Findings", icon: "ShieldCheck", section: "workspace" },
-  { id: "activity", label: "Activity", icon: "Terminal", section: "operations" },
+  { id: "activity", label: "Activity logs", icon: "Terminal", section: "operations" },
   { id: "settings", label: "Settings", icon: "KeyRound", section: "operations" },
 ];
 
@@ -145,16 +148,39 @@ export function App() {
 
   function navigate(nextRoute: ConsoleRoute) {
     setRoute(nextRoute);
-    window.history.replaceState(null, "", `${window.location.pathname}#${nextRoute}`);
+    window.history.pushState(
+      null,
+      "",
+      `${window.location.pathname}${window.location.search}#${nextRoute}`,
+    );
+    requestAnimationFrame(() =>
+      document.getElementById("page-title")?.focus({ preventScroll: true }),
+    );
   }
 
+  useEffect(() => {
+    const label = NAV_ITEMS.find((item) => item.id === route)?.label ?? "Dashboard";
+    document.title = `${label} · Strivon`;
+  }, [route]);
+
   const activeNav = NAV_ITEMS.find((item) => item.id === route) ?? NAV_ITEMS[0]!;
-  const activeConnection = setup?.connections.find((c) => c.active) ?? setup?.connections[0] ?? null;
+  const activeConnection =
+    setup?.connections.find((c) => c.active) ?? setup?.connections[0] ?? null;
   const workspaceItems = NAV_ITEMS.filter((item) => item.section === "workspace");
   const operationsItems = NAV_ITEMS.filter((item) => item.section === "operations");
 
   return (
     <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "light"}>
+      <Link
+        href="#page-content"
+        className="strivon-skip-link"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("page-content")?.focus();
+        }}
+      >
+        Skip to content
+      </Link>
       {phase === "booting" ? (
         <VStack hAlign="start" vAlign="center" padding={8} maxWidth={720} className="strivon-boot">
           <VStack gap={4}>
@@ -173,7 +199,12 @@ export function App() {
               title="Couldn’t open your instance"
               description={bootError}
               endContent={
-                <Button variant="secondary" size="sm" label="Try again" onClick={() => void boot()} />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  label="Try again"
+                  onClick={() => void boot()}
+                />
               }
             />
           </VStack>
@@ -217,6 +248,7 @@ export function App() {
         <AppShell
           variant="section"
           height="fill"
+          className="strivon-shell"
           mobileNav={{ hasToggle: true, breakpoint: "md" }}
           sideNav={
             <SideNav
@@ -226,18 +258,23 @@ export function App() {
                 hasButton: true,
                 buttonLabel: "Toggle sidebar",
               }}
-              resizable={{ defaultWidth: 256, minWidth: 216, maxWidth: 320, autoSaveId: "strivon-sidenav" }}
+              resizable={{
+                defaultWidth: 256,
+                minWidth: 216,
+                maxWidth: 320,
+                autoSaveId: "strivon-sidenav",
+              }}
               header={
                 <SideNavHeading
                   heading="Strivon"
-                  subheading="Self-hosted"
+                  subheading="Review workspace"
                   headingHref="/"
                   icon={
                     <img
                       src="/assets/logo-owl.webp"
                       alt=""
-                      width={28}
-                      height={28}
+                      width={34}
+                      height={34}
                       className="strivon-owl-img"
                     />
                   }
@@ -292,6 +329,7 @@ export function App() {
                       size="sm"
                       width="100%"
                       label="Sign out"
+                      icon={<Icon icon={LogOut} size="sm" />}
                       onClick={() => void handleLogout()}
                     />
                   </VStack>
@@ -331,23 +369,55 @@ export function App() {
             height="fill"
             padding={0}
             header={
-              <LayoutHeader hasDivider>
-                <HStack hAlign="between" vAlign="center" paddingInline={6} paddingBlock={3} width="100%">
-                  <Text size="sm" color="secondary" weight="medium">
-                    Instance / {activeNav.label}
-                  </Text>
-                  <StatusToken
-                    value={setup.setup.githubConfigured ? "verified" : "unverified"}
-                    label={setup.setup.githubConfigured ? "GitHub connected" : "GitHub unverified"}
-                    size="sm"
-                    showDot
-                  />
+              <LayoutHeader hasDivider padding={0}>
+                <HStack
+                  hAlign="between"
+                  vAlign="center"
+                  paddingInline={6}
+                  paddingBlock={3}
+                  width="100%"
+                >
+                  <HStack gap={2} vAlign="center" className="strivon-breadcrumb">
+                    <LockKeyhole size={14} aria-hidden="true" />
+                    <Text size="sm" color="secondary">
+                      Your instance
+                    </Text>
+                    <Text size="sm" color="secondary" aria-hidden="true">
+                      /
+                    </Text>
+                    <Text size="sm" weight="medium">
+                      {activeNav.label}
+                    </Text>
+                  </HStack>
+                  <HStack gap={3} vAlign="center" className="strivon-header-actions">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      label="View logs"
+                      className="strivon-header-logs"
+                      endContent={<ArrowRight size={14} aria-hidden="true" />}
+                      onClick={() => navigate("activity")}
+                    />
+                    <StatusToken
+                      value={setup.setup.githubConfigured ? "verified" : "unverified"}
+                      label={
+                        setup.setup.githubConfigured ? "GitHub connected" : "GitHub unverified"
+                      }
+                      size="sm"
+                      showDot
+                    />
+                  </HStack>
                 </HStack>
               </LayoutHeader>
             }
             content={
-              <LayoutContent id="page-content" padding={6} role="main">
-                <VStack gap={5} maxWidth={1200} className="strivon-center-column">
+              <LayoutContent id="page-content" padding={6} role="main" tabIndex={-1}>
+                <VStack
+                  key={route}
+                  gap={5}
+                  maxWidth={1440}
+                  className="strivon-center-column"
+                >
                   {notice ? (
                     <Banner
                       status="warning"

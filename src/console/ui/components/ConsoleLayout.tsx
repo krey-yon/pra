@@ -7,7 +7,6 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 
 export function PageHeader({
@@ -20,9 +19,9 @@ export function PageHeader({
   readonly actions?: ReactNode;
 }) {
   return (
-    <HStack hAlign="between" vAlign="end" wrap="wrap" gap={4}>
-      <VStack gap={0.5}>
-        <Heading level={1} type="display-3">
+    <HStack hAlign="between" vAlign="end" wrap="wrap" gap={4} className="strivon-page-header">
+      <VStack gap={2} className="strivon-page-intro">
+        <Heading level={1} type="display-3" tabIndex={-1} id="page-title">
           {title}
         </Heading>
         <Text color="secondary">{description}</Text>
@@ -77,64 +76,56 @@ export function AsyncPageState({
   return null;
 }
 
-type TokenColor =
-  | "default"
-  | "red"
-  | "orange"
-  | "yellow"
-  | "green"
-  | "teal"
-  | "cyan"
-  | "blue"
-  | "purple"
-  | "pink"
-  | "gray";
-
-const STATUS_COLORS: Record<
-  string,
-  { color: TokenColor; dot?: "success" | "warning" | "error" | "accent" | "neutral" }
-> = {
-  completed: { color: "green", dot: "success" },
-  acknowledged: { color: "green", dot: "success" },
-  published: { color: "green", dot: "success" },
-  enabled: { color: "green", dot: "success" },
-  verified: { color: "green", dot: "success" },
-  active: { color: "green", dot: "success" },
-  failed: { color: "red", dot: "error" },
-  high: { color: "red", dot: "error" },
-  running: { color: "orange", dot: "accent" },
-  in_progress: { color: "orange", dot: "accent" },
-  medium: { color: "yellow", dot: "warning" },
-  held: { color: "yellow", dot: "warning" },
-  unknown: { color: "yellow", dot: "warning" },
-  queued: { color: "gray", dot: "neutral" },
-  pending: { color: "gray", dot: "neutral" },
-  superseded: { color: "gray" },
-  disabled: { color: "gray" },
-  low: { color: "gray" },
+type StatusVariant = "success" | "warning" | "error" | "accent" | "neutral";
+const STATUS_VARIANTS: Record<string, StatusVariant> = {
+  success: "success",
+  completed: "success",
+  acknowledged: "success",
+  published: "success",
+  enabled: "success",
+  verified: "success",
+  active: "success",
+  failed: "error",
+  high: "error",
+  running: "accent",
+  in_progress: "accent",
+  prepared: "accent",
+  publishing: "accent",
+  warning: "warning",
+  unverified: "warning",
+  reconciling: "warning",
+  medium: "warning",
+  held: "warning",
+  unknown: "warning",
 };
 
 export function StatusToken({
   value,
   label,
   size = "sm",
-  showDot = false,
+  showDot: _showDot = false,
+  appearance = "plain",
 }: {
   readonly value: string;
   readonly label?: string;
   readonly size?: "sm" | "md";
   readonly showDot?: boolean;
+  readonly appearance?: "plain" | "soft";
 }) {
   const key = value.toLowerCase();
-  const meta = STATUS_COLORS[key] ?? { color: "default" as TokenColor };
+  const variant = STATUS_VARIANTS[key] ?? "neutral";
   const text = label ?? value.replaceAll("_", " ");
   return (
-    <Token
-      size={size}
-      color={meta.color}
-      label={text}
-      icon={showDot && meta.dot ? <StatusDot variant={meta.dot} label={text} /> : undefined}
-    />
+    <HStack
+      gap={1.5}
+      vAlign="center"
+      className={`strivon-status strivon-status-${variant} strivon-status-${appearance}`}
+    >
+      <StatusDot variant={variant} label={text} />
+      <Text size={size === "md" ? "base" : "sm"} weight="medium" className="strivon-status-label">
+        {text.charAt(0).toUpperCase() + text.slice(1)}
+      </Text>
+    </HStack>
   );
 }
 
@@ -192,7 +183,13 @@ export function ResponsiveTable({
   readonly children: ReactNode;
 }) {
   return (
-    <VStack width="100%" role="region" aria-label={label}>
+    <VStack
+      width="100%"
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+      className="strivon-table-region"
+    >
       {children}
     </VStack>
   );

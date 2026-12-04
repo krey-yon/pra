@@ -6,13 +6,12 @@ import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { ClickableCard } from "@astryxdesign/core/ClickableCard";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
-import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
+import { Dialog } from "@astryxdesign/core/Dialog";
 import { Divider } from "@astryxdesign/core/Divider";
 import { DropdownMenu } from "@astryxdesign/core/DropdownMenu";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Grid } from "@astryxdesign/core/Grid";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { ScrollableArea } from "@astryxdesign/core/ScrollableArea";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Heading, Text } from "@astryxdesign/core/Text";
@@ -56,6 +55,8 @@ export function SettingsScreen({
 
   const [repositories, setRepositories] = useState<RepositoryItem[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [retry, setRetry] = useState(0);
   const [installations, setInstallations] = useState<InstallationOption[]>([]);
   const [installUrl, setInstallUrl] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -101,16 +102,24 @@ export function SettingsScreen({
   }, [onSetupUpdated]);
 
   useEffect(() => {
-    void reloadSetup();
-  }, [reloadSetup]);
+    setLoadError("");
+    void reloadSetup().catch((err) =>
+      setLoadError(err instanceof Error ? err.message : "Could not refresh settings."),
+    );
+  }, [reloadSetup, retry]);
 
   useEffect(() => {
     if (tab !== "repositories") return;
     let cancelled = false;
     setReposLoading(true);
+    setLoadError("");
     void apiFetch<{ repositories: RepositoryItem[] }>("/api/repositories")
       .then((res) => {
         if (!cancelled) setRepositories(Array.isArray(res.repositories) ? res.repositories : []);
+      })
+      .catch((err) => {
+        if (!cancelled)
+          setLoadError(err instanceof Error ? err.message : "Could not load repositories.");
       })
       .finally(() => {
         if (!cancelled) setReposLoading(false);
@@ -118,7 +127,7 @@ export function SettingsScreen({
     return () => {
       cancelled = true;
     };
-  }, [tab]);
+  }, [tab, retry]);
 
   function openNewProvider(providerId: string) {
     setEditingConnectionId(null);
@@ -164,11 +173,11 @@ export function SettingsScreen({
     <VStack gap={5}>
       <PageHeader
         title="Settings"
-        description="Manage encrypted model connections, GitHub App credentials, enabled repositories, and HTTPS domains."
+        description="Manage the connections and preferences behind your reviews."
         actions={
           tab === "models" && setup.providers.length ? (
             <DropdownMenu
-              button={{ label: "+ Add model connection", variant: "primary", size: "sm" }}
+              button={{ label: "Add model connection", variant: "primary", size: "sm" }}
               items={[
                 ...quickMenuProviders,
                 { type: "divider" },
@@ -182,7 +191,28 @@ export function SettingsScreen({
         }
       />
 
-      <TabList value={tab} onChange={(next) => setTab(next as SettingsTab)} hasDivider>
+      {loadError ? (
+        <Banner
+          status="error"
+          title="Couldn’t refresh settings"
+          description={loadError}
+          endContent={
+            <Button
+              label="Try again"
+              variant="secondary"
+              size="sm"
+              onClick={() => setRetry((value) => value + 1)}
+            />
+          }
+        />
+      ) : null}
+
+      <TabList
+        className="strivon-settings-tabs"
+        value={tab}
+        onChange={(next) => setTab(next as SettingsTab)}
+        hasDivider
+      >
         <Tab value="models" label="Models & keys" data-settings-tab="models" />
         <Tab value="github" label="GitHub" data-settings-tab="github" />
         <Tab value="repositories" label="Repositories" data-settings-tab="repositories" />
@@ -192,11 +222,11 @@ export function SettingsScreen({
 
       {tab === "models" ? (
         <VStack gap={4}>
-          <Card padding={5}>
+          <VStack className="strivon-data-section">
             <VStack gap={3}>
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
                 <Heading level={2}>Saved connections</Heading>
-                <Badge variant="neutral" label={`${setup.connections.length} connected`} />
+                <Badge variant="neutral" label={`${setup.connections.length}`} />
               </HStack>
 
               {setup.connections.length ? (
@@ -290,9 +320,9 @@ export function SettingsScreen({
                 kind={connectionMsg.kind}
               />
             </VStack>
-          </Card>
+          </VStack>
 
-          <Card padding={4}>
+          <VStack className="strivon-data-section">
             <Collapsible
               defaultIsOpen
               trigger={
@@ -304,7 +334,7 @@ export function SettingsScreen({
                       HTTPS endpoints.
                     </Text>
                   </VStack>
-                  <Badge variant="neutral" label={`${setup.providers.length} available`} />
+                  <Badge variant="neutral" label={`${setup.providers.length}`} />
                 </HStack>
               }
             >
@@ -367,7 +397,7 @@ export function SettingsScreen({
                 )}
               </VStack>
             </Collapsible>
-          </Card>
+          </VStack>
 
           <Dialog
             isOpen={dialogOpen}
@@ -435,7 +465,7 @@ export function SettingsScreen({
       ) : null}
 
       {tab === "github" ? (
-        <VStack maxWidth={720}>
+        <VStack maxWidth={720} className="strivon-form-column">
           <GithubConnectionForm
             setup={setup}
             installations={installations}
@@ -452,7 +482,7 @@ export function SettingsScreen({
       ) : null}
 
       {tab === "repositories" ? (
-        <VStack maxWidth={720}>
+        <VStack maxWidth={720} className="strivon-form-column">
           {reposLoading ? (
             <Text color="secondary" role="status">
               Loading repositories…
@@ -468,7 +498,7 @@ export function SettingsScreen({
       ) : null}
 
       {tab === "domains" ? (
-        <VStack maxWidth={720}>
+        <VStack maxWidth={720} className="strivon-form-column">
           <NetworkSettingsForm
             network={setup.network}
             onSaved={(nextNet: NetworkSettings) => onSetupUpdated({ ...setup, network: nextNet })}
