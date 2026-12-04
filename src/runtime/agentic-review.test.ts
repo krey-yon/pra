@@ -235,10 +235,10 @@ test("agent loop executes repo tools across multiple turns, compacts stale outpu
       id: "fixture-model",
       name: "fixture-model",
       provider: "custom",
-      api: "openai-completions",
+      api: "openai-completions" as const,
       baseUrl: "http://127.0.0.1:8000/v1",
       reasoning: false,
-      input: ["text"],
+      input: ["text"] as ("text" | "image")[],
       contextWindow: 32_000,
       maxTokens: 4096,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -392,10 +392,10 @@ test("filterFindings deduplicates prior memory/bot comments and reflectOnFinding
       id: "fixture-model",
       name: "fixture-model",
       provider: "custom",
-      api: "openai-completions",
+      api: "openai-completions" as const,
       baseUrl: "http://127.0.0.1:8000/v1",
       reasoning: false,
-      input: ["text"],
+      input: ["text"] as ("text" | "image")[],
       contextWindow: 32_000,
       maxTokens: 4096,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -625,10 +625,10 @@ test("evidence verification drops refuted and unverified findings lacking trigge
       id: "fixture-model",
       name: "fixture-model",
       provider: "custom",
-      api: "openai-completions",
+      api: "openai-completions" as const,
       baseUrl: "http://127.0.0.1:8000/v1",
       reasoning: false,
-      input: ["text"],
+      input: ["text"] as ("text" | "image")[],
       contextWindow: 32_000,
       maxTokens: 4096,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -736,4 +736,186 @@ test("deterministic citation verifier drops phantom symbols and broken suggestio
   expect(res.droppedCount).toBe(2);
   expect(res.findings).toHaveLength(1);
   expect(res.findings[0]?.body).toContain("settingsMap");
+});
+
+test("compactMessages preserves structural code highlights and skips already-compacted tool results", () => {
+  const longRead = [
+    "File: src/auth/session.ts (ref=head, totalLines=120)",
+    "  1 | // Tenant session validation helpers",
+    "  2 | // Copyright header line",
+    " 15 | export async function verifySession(token: string) {",
+    ` 16 |   const padding = "${"x".repeat(400)}";`,
+    " 42 |   return { ok: true, padding };",
+    " 43 | }",
+  ].join("\n");
+
+  const history = [
+    { role: "user" as const, content: "initial prompt", timestamp: 1 },
+    msg([{ type: "toolCall", id: "1", name: "read_file", arguments: { path: "src/auth/session.ts" } }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "1",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: longRead }],
+      isError: false,
+      timestamp: 2,
+    },
+    msg([{ type: "toolCall", id: "2", name: "read_file", arguments: {} }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "2",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: "middle read" }],
+      isError: false,
+      timestamp: 3,
+    },
+    msg([{ type: "toolCall", id: "3", name: "read_file", arguments: {} }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "3",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: "latest read" }],
+      isError: false,
+      timestamp: 4,
+    },
+    msg([{ type: "text", text: "ok" }], "stop"),
+  ];
+
+  const compacted = compactMessages(history, 200);
+  const firstCompacted = compacted[2] as Extract<(typeof compacted)[number], { role: "toolResult" }>;
+  const summaryText = (firstCompacted.content[0] as { text: string }).text;
+  expect(summaryText).toContain("Compacted earlier read_file output");
+  expect(summaryText).toContain("File: src/auth/session.ts");
+  expect(summaryText).toContain("verifySession");
+  expect(summaryText.length).toBeLessThanOrEqual(320);
+
+  // Re-running compaction must leave already-compacted messages untouched (no re-wrapping or mutation).
+  const compactedTwice = compactMessages(compacted, 50);
+  expect(compactedTwice[2]).toBe(firstCompacted);
+  expect(((compactedTwice[2] as typeof firstCompacted).content[0] as { text: string }).text).toBe(
+    summaryText,
+  );
+});
+
+test("runBoundedAgentLoop batches compaction to avoid single-turn prefix churn and forwards cache options", async () => {
+  const seenContexts: Array<{ messages: unknown[] }> = [];
+  const seenOptions: Array<Record<string, unknown>> = [];
+
+  const repoTools: RepoToolGateway = {
+    readFile: vi.fn(async (path) => ({
+      path,
+      ref: "head" as const,
+      totalLines: 40,
+      content: [
+        "  1 | export function inspectTarget() {",
+        `  2 |   const filler = "${"y".repeat(420)}";`,
+        "  3 |   return filler;",
+        "  4 | }",
+      ].join("\n"),
+    })),
+    searchCode: vi.fn(async () => []),
+    listDirectory: vi.fn(async () => []),
+  };
+
+  let turn = 0;
+  const complete = vi.fn(async (_m: unknown, ctx: unknown, opts: unknown) => {
+    seenContexts.push(structuredClone(ctx) as { messages: unknown[] });
+    seenOptions.push({ ...(opts as Record<string, unknown>) });
+    turn++;
+    if (turn <= 5) {
+      return msg(
+        [
+          {
+            type: "toolCall",
+            id: `tc-${turn}`,
+            name: "read_file",
+            arguments: { path: `src/f${turn}.ts` },
+          },
+        ],
+        "toolUse",
+      );
+    }
+    return msg([{ type: "text", text: "done" }], "stop");
+  });
+
+  const loopOptions = {
+    model: {
+      id: "fixture-model",
+      name: "fixture-model",
+      provider: "custom",
+      api: "openai-completions" as const,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      reasoning: false,
+      input: ["text"] as ("text" | "image")[],
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 900,
+    maxTurns: 7,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools,
+    sessionId: "acme/app#7:head-sha",
+    cacheRetention: "long" as const,
+    signal: AbortSignal.timeout(2_000),
+  };
+
+  await runBoundedAgentLoop(loopOptions);
+
+  expect(turn).toBe(6);
+  // Turn 3 (index 3) has only 1 oversized toolResult outside the 4-message tail, so prefix from turn 2 stays unmutated.
+  expect(seenContexts[3]!.messages.slice(0, 5)).toEqual(seenContexts[2]!.messages.slice(0, 5));
+
+  // Turn 4 (index 4) has 2 oversized toolResults outside the tail and compacts them in one batch.
+  const turn4Tool1 = JSON.stringify(seenContexts[4]!.messages[2]);
+  const turn4Tool2 = JSON.stringify(seenContexts[4]!.messages[4]);
+  expect(turn4Tool1).toContain("Compacted earlier read_file output");
+  expect(turn4Tool2).toContain("Compacted earlier read_file output");
+
+  // Turn 5 (index 5) has only 1 new uncompacted oversized result outside the tail, so turn 4 prefix stays stable.
+  expect(seenContexts[5]!.messages.slice(0, 9)).toEqual(seenContexts[4]!.messages.slice(0, 9));
+
+  // Cache options forwarded to every complete() call.
+  for (const opts of seenOptions) {
+    expect(opts.sessionId).toBe("acme/app#7:head-sha");
+    expect(opts.cacheRetention).toBe("long");
+  }
+});
+
+test("runBoundedAgentLoop defaults cacheRetention to short when omitted", async () => {
+  let capturedOpts: Record<string, unknown> | undefined;
+  await runBoundedAgentLoop({
+    model: {
+      id: "fixture-model",
+      name: "fixture-model",
+      provider: "custom",
+      api: "openai-completions" as const,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      reasoning: false,
+      input: ["text"] as ("text" | "image")[],
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    complete: async (_m, _ctx, opts) => {
+      capturedOpts = opts as Record<string, unknown>;
+      return msg([{ type: "text", text: "ok" }], "stop");
+    },
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 512,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 2,
+    provider: "custom",
+    modelId: "fixture-model",
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(capturedOpts?.cacheRetention).toBe("short");
+  expect(capturedOpts?.sessionId).toBeUndefined();
 });
