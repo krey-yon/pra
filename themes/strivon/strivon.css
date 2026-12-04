@@ -112,10 +112,10 @@
     --text-heading-1-size: var(--font-size-2xl);
     --text-heading-1-weight: var(--font-weight-semibold);
     --text-heading-1-leading: 1.3333;
-    --text-heading-2-size: var(--font-size-xl);
-    --text-heading-2-weight: var(--font-weight-semibold);
+    --text-heading-2-size: calc(1.125rem * var(--_dynamic-type-title2, 1));
+    --text-heading-2-weight: 600;
     --text-heading-2-leading: 1.4;
-    --text-heading-3-size: var(--font-size-lg);
+    --text-heading-3-size: calc(1rem * var(--_dynamic-type-title3, 1));
     --text-heading-3-weight: var(--font-weight-bold);
     --text-heading-3-leading: 1.4118;
     --text-heading-4-size: var(--font-size-base);
@@ -148,9 +148,9 @@
     --text-display-2-size: var(--font-size-4xl);
     --text-display-2-weight: var(--font-weight-normal);
     --text-display-2-leading: 1.2571;
-    --text-display-3-size: var(--font-size-3xl);
-    --text-display-3-weight: var(--font-weight-normal);
-    --text-display-3-leading: 1.3793;
+    --text-display-3-size: calc(2.125rem * var(--_dynamic-type-title1, 1));
+    --text-display-3-weight: 600;
+    --text-display-3-leading: 1.2;
     --duration-fast-min: 95ms;
     --duration-fast: 125ms;
     --duration-fast-max: 165ms;
@@ -281,12 +281,12 @@
     --color-text-gray: light-dark(#1b1b1b, #d4d4d4);
     --radius-none: 0px;
     --radius-inner: 5px;
-    --radius-element: 8px;
-    --radius-container: 10px;
+    --radius-element: 0.625rem;
+    --radius-container: 1rem;
     --radius-page: 22px;
     --radius-chat: var(--radius-container);
     --radius-full: 9999px;
-    --shadow-low: 0 2px 4px light-dark(oklch(0 0 0 / 5%), oklch(0 0 0 / 25%)), 0 4px 8px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 40%)), inset 0 0 0 1px light-dark(transparent, oklch(1 0 0 / 8%));
+    --shadow-low: 0 var(--spacing-1) var(--spacing-4) color-mix(in srgb, var(--color-text-primary) 5%, transparent), 0 var(--border-width) var(--spacing-1) color-mix(in srgb, var(--color-text-accent) 4%, transparent);
     --shadow-med: 0 2px 4px light-dark(oklch(0 0 0 / 5%), oklch(0 0 0 / 35%)), 0 4px 12px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 50%)), inset 0 0 0 1px light-dark(transparent, oklch(1 0 0 / 12%));
     --shadow-high: 0 4px 6px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 50%)), 0 12px 24px light-dark(oklch(0 0 0 / 15%), oklch(0 0 0 / 70%)), inset 0 0 0 1px light-dark(transparent, oklch(1 0 0 / 15%));
     --shadow-inset-hover: inset 0px 0px 0px 2px #0074e24D;
@@ -372,6 +372,10 @@
     line-height: var(--text-display-3-leading);
   }
 
+  .astryx-heading {
+    letter-spacing: -0.025em;
+  }
+
   .astryx-text[data-type="body"] {
     font-family: var(--font-family-body);
     font-size: var(--text-body-size);
@@ -439,6 +443,17 @@
   .astryx-button[data-variant="destructive"] {
     background-color: var(--color-error-muted);
     color: var(--color-on-error-muted);
+  }
+
+  .astryx-button {
+    font-weight: 500;
+  }
+
+  .astryx-button[data-variant="secondary"] {
+    background-color: var(--color-background-surface);
+    background-image: linear-gradient(180deg, var(--color-background-surface), var(--color-background-body));
+    border: var(--border-width) solid var(--color-border);
+    box-shadow: 0 var(--border-width) var(--spacing-1) color-mix(in srgb, var(--color-text-primary) 6%, transparent);
   }
 
   .astryx-badge[data-variant="neutral"] {
@@ -519,6 +534,8 @@
 
   .astryx-segmented-control-item[data-selected="selected"] {
     box-shadow: none;
+    background-color: var(--color-background-surface);
+    color: var(--color-text-primary);
   }
 
   .astryx-switch {
@@ -538,6 +555,8 @@
   }
 
   .astryx-card {
+    box-shadow: var(--shadow-low);
+    background-image: linear-gradient(145deg, var(--color-background-surface), color-mix(in srgb, var(--color-background-body) 68%, var(--color-background-surface)));
     --astryx-card-padding: var(--spacing-3);
   }
 
@@ -581,49 +600,97 @@
     --astryx-section-padding: var(--spacing-3);
   }
 
+  .astryx-side-nav-item[data-selected="selected"] {
+    font-weight: 600;
+  }
+
   :is(.astryx-side-nav-item[data-selected="selected"]):where(:scope[data-theme="light"] *):where(:not(:scope [data-astryx-media] *)) {
-    background-color: #fbf5ec;
-    color: #a43b1d;
+    background-color: var(--color-accent-muted);
+    color: var(--color-text-accent);
+    background-image: linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-background-body)), color-mix(in srgb, var(--color-accent) 5%, var(--color-background-body)));
   }
 
   :is(.astryx-side-nav-item[data-selected="selected"]):where(:scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *) *):where(:not(:scope [data-astryx-media] *)):where(html[data-astryx-scheme="light"] *) {
-    background-color: #fbf5ec;
-    color: #a43b1d;
+    background-color: var(--color-accent-muted);
+    color: var(--color-text-accent);
+    background-image: linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-background-body)), color-mix(in srgb, var(--color-accent) 5%, var(--color-background-body)));
   }
 
   @media (prefers-color-scheme: light) {
   :is(.astryx-side-nav-item[data-selected="selected"]):where(:scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *) *):where(:not(:scope [data-astryx-media] *)):where(html:not([data-astryx-scheme]) *) {
-    background-color: #fbf5ec;
-    color: #a43b1d;
+    background-color: var(--color-accent-muted);
+    color: var(--color-text-accent);
+    background-image: linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-background-body)), color-mix(in srgb, var(--color-accent) 5%, var(--color-background-body)));
   }
   }
 
   @media (prefers-color-scheme: light) {
   :is(.astryx-side-nav-item[data-selected="selected"]):where(:is([data-theme="light"], [data-theme="dark"]) :scope:not([data-theme="light"], [data-theme="dark"]) *):where(:not(:scope [data-astryx-media] *)) {
-    background-color: #fbf5ec;
-    color: #a43b1d;
+    background-color: var(--color-accent-muted);
+    color: var(--color-text-accent);
+    background-image: linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-background-body)), color-mix(in srgb, var(--color-accent) 5%, var(--color-background-body)));
   }
   }
 
   :is(.astryx-side-nav-item[data-selected="selected"]):where(:scope [data-astryx-media="light"] *:not(:scope [data-astryx-media="light"] [data-astryx-media="dark"] *), :scope [data-astryx-media="dark"] [data-astryx-media="light"] *:not(:scope [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] *), :scope [data-astryx-media="light"] [data-astryx-media="dark"] [data-astryx-media="light"] *:not(:scope [data-astryx-media="light"] [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] *), :scope [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] [data-astryx-media="light"] *:not(:scope [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] *)) {
-    background-color: #fbf5ec;
-    color: #a43b1d;
+    background-color: var(--color-accent-muted);
+    color: var(--color-text-accent);
+    background-image: linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-background-body)), color-mix(in srgb, var(--color-accent) 5%, var(--color-background-body)));
   }
 
   :is(.astryx-side-nav-item[data-selected="selected"]):where(:scope[data-theme="dark"] [data-astryx-media-dark-page="light"] *:not(:scope[data-theme="dark"] [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] *), :scope[data-theme="dark"] [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] [data-astryx-media="light"] *:not(:scope[data-theme="dark"] [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] *), :scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *):where(html[data-astryx-scheme="dark"] *) [data-astryx-media-dark-page="light"] *:not(:scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *):where(html[data-astryx-scheme="dark"] *) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] *), :scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *):where(html[data-astryx-scheme="dark"] *) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] [data-astryx-media="light"] *:not(:scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *):where(html[data-astryx-scheme="dark"] *) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] *)) {
-    background-color: #fbf5ec;
-    color: #a43b1d;
+    background-color: var(--color-accent-muted);
+    color: var(--color-text-accent);
+    background-image: linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-background-body)), color-mix(in srgb, var(--color-accent) 5%, var(--color-background-body)));
   }
 
   @media (prefers-color-scheme: dark) {
   :is(.astryx-side-nav-item[data-selected="selected"]):where(:scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *):where(html:not([data-astryx-scheme]) *) [data-astryx-media-dark-page="light"] *:not(:scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *):where(html:not([data-astryx-scheme]) *) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] *), :scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *):where(html:not([data-astryx-scheme]) *) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] [data-astryx-media="light"] *:not(:scope:not([data-theme="light"], [data-theme="dark"]):not(:is([data-theme="light"], [data-theme="dark"]) *):where(html:not([data-astryx-scheme]) *) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] *), :is([data-theme="light"], [data-theme="dark"]) :scope:not([data-theme="light"], [data-theme="dark"]) [data-astryx-media-dark-page="light"] *:not(:is([data-theme="light"], [data-theme="dark"]) :scope:not([data-theme="light"], [data-theme="dark"]) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] *), :is([data-theme="light"], [data-theme="dark"]) :scope:not([data-theme="light"], [data-theme="dark"]) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] [data-astryx-media="light"] *:not(:is([data-theme="light"], [data-theme="dark"]) :scope:not([data-theme="light"], [data-theme="dark"]) [data-astryx-media-dark-page="light"] [data-astryx-media="dark"] [data-astryx-media="light"] [data-astryx-media="dark"] *)) {
-    background-color: #fbf5ec;
-    color: #a43b1d;
+    background-color: var(--color-accent-muted);
+    color: var(--color-text-accent);
+    background-image: linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-background-body)), color-mix(in srgb, var(--color-accent) 5%, var(--color-background-body)));
   }
+  }
+
+  .astryx-side-nav-item {
+    padding-block: var(--spacing-3);
   }
 
   .astryx-pagination-item[data-selected="selected"] {
     background-color: var(--color-accent-muted);
+  }
+
+  .astryx-table-cell {
+    padding-block: var(--spacing-3);
+  }
+
+  .astryx-layout-content {
+    background-color: var(--color-background-body);
+  }
+
+  .astryx-table-header-cell {
+    background-color: transparent;
+    color: var(--color-text-secondary);
+    font-weight: 500;
+    padding-block: var(--spacing-3);
+  }
+
+  .astryx-side-nav {
+    background-color: var(--color-background-body);
+    background-image: linear-gradient(180deg, var(--color-background-body), var(--color-background-surface));
+  }
+
+  .astryx-layout-header {
+    background-color: var(--color-background-body);
+  }
+
+  .astryx-clickable-card {
+    background-color: var(--color-background-surface);
+    box-shadow: var(--shadow-low);
+  }
+
+  .astryx-text-input {
+    background-color: var(--color-background-surface);
   }
 
   .astryx-text[data-color="primary"] { color: var(--color-text-primary); }
@@ -755,6 +822,15 @@
     --font-family-body: Geist, system-ui, sans-serif;
     --font-family-heading: Geist, system-ui, sans-serif;
     --font-family-code: "Geist Mono", ui-monospace, monospace;
+  }
+  }
+}
+
+@media (width < 1024px) and (pointer: coarse) {
+  @scope ([data-astryx-theme="strivon"]) to ([data-astryx-theme]) {
+    :scope {
+    --text-display-3-weight: 600;
+    --text-heading-2-weight: 600;
   }
   }
 }

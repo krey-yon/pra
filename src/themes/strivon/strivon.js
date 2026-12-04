@@ -34,10 +34,10 @@ export const strivonTheme = {
     "--text-heading-1-size": "var(--font-size-2xl)",
     "--text-heading-1-weight": "var(--font-weight-semibold)",
     "--text-heading-1-leading": "1.3333",
-    "--text-heading-2-size": "var(--font-size-xl)",
-    "--text-heading-2-weight": "var(--font-weight-semibold)",
+    "--text-heading-2-size": "1.125rem",
+    "--text-heading-2-weight": "600",
     "--text-heading-2-leading": "1.4",
-    "--text-heading-3-size": "var(--font-size-lg)",
+    "--text-heading-3-size": "1rem",
     "--text-heading-3-weight": "var(--font-weight-bold)",
     "--text-heading-3-leading": "1.4118",
     "--text-heading-4-size": "var(--font-size-base)",
@@ -70,9 +70,9 @@ export const strivonTheme = {
     "--text-display-2-size": "var(--font-size-4xl)",
     "--text-display-2-weight": "var(--font-weight-normal)",
     "--text-display-2-leading": "1.2571",
-    "--text-display-3-size": "var(--font-size-3xl)",
-    "--text-display-3-weight": "var(--font-weight-normal)",
-    "--text-display-3-leading": "1.3793",
+    "--text-display-3-size": "2.125rem",
+    "--text-display-3-weight": "600",
+    "--text-display-3-leading": "1.2",
     "--duration-fast-min": "95ms",
     "--duration-fast": "125ms",
     "--duration-fast-max": "165ms",
@@ -203,12 +203,12 @@ export const strivonTheme = {
     "--color-text-gray": "light-dark(#1b1b1b, #d4d4d4)",
     "--radius-none": "0px",
     "--radius-inner": "5px",
-    "--radius-element": "8px",
-    "--radius-container": "10px",
+    "--radius-element": "0.625rem",
+    "--radius-container": "1rem",
     "--radius-page": "22px",
     "--radius-chat": "var(--radius-container)",
     "--radius-full": "9999px",
-    "--shadow-low": "0 2px 4px light-dark(oklch(0 0 0 / 5%), oklch(0 0 0 / 25%)), 0 4px 8px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 40%)), inset 0 0 0 1px light-dark(transparent, oklch(1 0 0 / 8%))",
+    "--shadow-low": "0 var(--spacing-1) var(--spacing-4) color-mix(in srgb, var(--color-text-primary) 5%, transparent), 0 var(--border-width) var(--spacing-1) color-mix(in srgb, var(--color-text-accent) 4%, transparent)",
     "--shadow-med": "0 2px 4px light-dark(oklch(0 0 0 / 5%), oklch(0 0 0 / 35%)), 0 4px 12px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 50%)), inset 0 0 0 1px light-dark(transparent, oklch(1 0 0 / 12%))",
     "--shadow-high": "0 4px 6px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 50%)), 0 12px 24px light-dark(oklch(0 0 0 / 15%), oklch(0 0 0 / 70%)), inset 0 0 0 1px light-dark(transparent, oklch(1 0 0 / 15%))",
     "--shadow-inset-hover": "inset 0px 0px 0px 2px #0074e24D",
@@ -286,6 +286,9 @@ export const strivonTheme = {
         "fontFamily": "var(--font-family-heading)",
         "fontSize": "var(--text-display-3-size)",
         "lineHeight": "var(--text-display-3-leading)"
+      },
+      "base": {
+        "letterSpacing": "-0.025em"
       }
     },
     "text": {
@@ -354,6 +357,15 @@ export const strivonTheme = {
       "variant:destructive": {
         "backgroundColor": "var(--color-error-muted)",
         "color": "var(--color-on-error-muted)"
+      },
+      "base": {
+        "fontWeight": "500"
+      },
+      "variant:secondary": {
+        "backgroundColor": "var(--color-background-surface)",
+        "backgroundImage": "linear-gradient(180deg, var(--color-background-surface), var(--color-background-body))",
+        "border": "var(--border-width) solid var(--color-border)",
+        "boxShadow": "0 var(--border-width) var(--spacing-1) color-mix(in srgb, var(--color-text-primary) 6%, transparent)"
       }
     },
     "badge": {
@@ -421,7 +433,9 @@ export const strivonTheme = {
         "height": "calc(var(--size-element-lg) - 8px)"
       },
       "selected": {
-        "boxShadow": "none"
+        "boxShadow": "none",
+        "backgroundColor": "var(--color-background-surface)",
+        "color": "var(--color-text-primary)"
       }
     },
     "switch": {
@@ -444,7 +458,9 @@ export const strivonTheme = {
     },
     "card": {
       "base": {
-        "padding": "var(--spacing-3)"
+        "padding": "var(--spacing-3)",
+        "boxShadow": "var(--shadow-low)",
+        "backgroundImage": "linear-gradient(145deg, var(--color-background-surface), color-mix(in srgb, var(--color-background-body) 68%, var(--color-background-surface)))"
       },
       "variant:blue": {
         "--color-text-secondary": "light-dark(#4e473c, #bdb8b0)"
@@ -482,14 +498,59 @@ export const strivonTheme = {
     "side-nav-item": {
       "selected": {
         "@light": {
-          "backgroundColor": "#fbf5ec",
-          "color": "#a43b1d"
-        }
+          "backgroundColor": "var(--color-accent-muted)",
+          "color": "var(--color-text-accent)",
+          "backgroundImage": "linear-gradient(110deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-background-body)), color-mix(in srgb, var(--color-accent) 5%, var(--color-background-body)))"
+        },
+        "fontWeight": "600"
+      },
+      "base": {
+        "paddingBlock": "var(--spacing-3)"
       }
     },
     "pagination-item": {
       "selected": {
         "backgroundColor": "var(--color-accent-muted)"
+      }
+    },
+    "table-cell": {
+      "base": {
+        "paddingBlock": "var(--spacing-3)"
+      }
+    },
+    "layout-content": {
+      "base": {
+        "backgroundColor": "var(--color-background-body)"
+      }
+    },
+    "table-header-cell": {
+      "base": {
+        "backgroundColor": "transparent",
+        "color": "var(--color-text-secondary)",
+        "fontWeight": "500",
+        "paddingBlock": "var(--spacing-3)"
+      }
+    },
+    "side-nav": {
+      "base": {
+        "backgroundColor": "var(--color-background-body)",
+        "backgroundImage": "linear-gradient(180deg, var(--color-background-body), var(--color-background-surface))"
+      }
+    },
+    "layout-header": {
+      "base": {
+        "backgroundColor": "var(--color-background-body)"
+      }
+    },
+    "clickable-card": {
+      "base": {
+        "backgroundColor": "var(--color-background-surface)",
+        "boxShadow": "var(--shadow-low)"
+      }
+    },
+    "text-input": {
+      "base": {
+        "backgroundColor": "var(--color-background-surface)"
       }
     }
   },
@@ -531,6 +592,20 @@ export const strivonTheme = {
               "base": 16,
               "ratio": 1.1736
             }
+          }
+        }
+      },
+      {
+        "when": {
+          "pointer": "coarse",
+          "width": {
+            "below": "lg"
+          }
+        },
+        "value": {
+          "tokens": {
+            "--text-display-3-weight": "600",
+            "--text-heading-2-weight": "600"
           }
         }
       }
