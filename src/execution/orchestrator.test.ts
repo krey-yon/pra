@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type {
   GeneratedOutput,
   MemoryGateway,
@@ -8,6 +9,7 @@ import type {
   Snapshot,
 } from "./contracts.ts";
 import { AppError } from "../errors/app-error.ts";
+import { createGeneration } from "../runtime/generation.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import { buildCheckRunOutcome, executeRun } from "./orchestrator.ts";
 import type { ExecutionStore } from "./store.ts";
@@ -575,4 +577,114 @@ test("fault injection: preflight PublicationNotSent, stale head move, permanent 
     expect.anything(),
     "model_request_failed",
   );
+});
+
+test("executeRun recovers from malformed JSON via 1-turn repair and snaps off-by-2 line before publishing", async () => {
+  const { store, run } = makeStore({
+    id: "run-repair",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 10,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+
+  const makeAssistant = (text: string): AssistantMessage =>
+    ({
+      role: "assistant",
+      api: "openai-completions",
+      provider: "custom",
+      model: "fixture-model",
+      responseModel: "fixture-model",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      timestamp: Date.now(),
+      usage: {
+        input: 40,
+        output: 15,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 55,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    }) as AssistantMessage;
+
+  let turn = 0;
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return makeAssistant("Here is my review: {malformed");
+    }
+    return makeAssistant(
+      JSON.stringify({
+        summary: "Repaired review",
+        findings: [
+          {
+            path: "src/a.ts",
+            line: 13,
+            body: "Token check skips signature validation",
+            severity: "high",
+          },
+        ],
+      }),
+    );
+  });
+
+  const generation = createGeneration(
+    {
+      provider: "custom",
+      modelId: "fixture-model",
+      apiKey: "fixture-key",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      contextWindow: 32_000,
+      maxTokens: 4096,
+    },
+    complete,
+  );
+
+  const publish = vi.fn(async () => "remote-101");
+  await executeRun(store, "run-repair", {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        files: [
+          {
+            path: "src/a.ts",
+            patch: "@@ -10,2 +10,2 @@\n context()\n+verifyToken()",
+            changedLines: [11],
+            hunkRightLines: [10, 11],
+          },
+        ],
+        priorReviewComments: [],
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish,
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation,
+  });
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(publish).toHaveBeenCalledTimes(1);
+  const publishedOutput = (publish.mock.calls[0] as unknown as [Run, GeneratedOutput])[1];
+  expect(publishedOutput.findings).toEqual([
+    {
+      path: "src/a.ts",
+      line: 11,
+      body: "Token check skips signature validation",
+      severity: "high",
+    },
+  ]);
+  expect(run.status).toBe("completed");
 });
