@@ -8,6 +8,7 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { HStack } from "@astryxdesign/core/HStack";
 import { ArrowRight, LockKeyhole, LogOut } from "lucide-react";
 import { Icon } from "@astryxdesign/core/Icon";
+import { WorkspaceSearch } from "./components/WorkspaceSearch.tsx";
 import { Link } from "@astryxdesign/core/Link";
 import { Layout, LayoutContent, LayoutHeader } from "@astryxdesign/core/Layout";
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
@@ -65,6 +66,7 @@ export function App() {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [route, setRoute] = useState<ConsoleRoute>(() => routeFromHash());
   const [notice, setNotice] = useState("");
+  const [navigationVersion, setNavigationVersion] = useState(0);
   const [sideNavCollapsed, setSideNavCollapsed] = useState(false);
 
   const handleUnauthorized = useCallback(() => {
@@ -148,6 +150,7 @@ export function App() {
 
   function navigate(nextRoute: ConsoleRoute) {
     setRoute(nextRoute);
+    setNavigationVersion((value) => value + 1);
     window.history.pushState(
       null,
       "",
@@ -390,6 +393,7 @@ export function App() {
                     </Text>
                   </HStack>
                   <HStack gap={3} vAlign="center" className="strivon-header-actions">
+                    <WorkspaceSearch onNavigate={navigate} />
                     <Button
                       variant="ghost"
                       size="sm"
@@ -413,7 +417,7 @@ export function App() {
             content={
               <LayoutContent id="page-content" padding={6} role="main" tabIndex={-1}>
                 <VStack
-                  key={route}
+                  key={`${route}-${navigationVersion}`}
                   gap={5}
                   maxWidth={1440}
                   className="strivon-center-column"
