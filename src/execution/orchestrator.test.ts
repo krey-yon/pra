@@ -742,3 +742,88 @@ test("orchestrator wires snapshot trace sink into recordRunEvent for stage event
   expect(events[2]?.payload).toMatchObject({ stage: "generation" });
   expect(events[3]?.payload).toMatchObject({ stage: "publication" });
 });
+
+test("fork PRs stay held until approval policy allows them", async () => {
+  async function runFork(overrides: {
+    approvedBy?: string;
+    actor?: string;
+    policyMode?: "forks" | "none" | "all";
+    isFork?: boolean;
+    dedupeKey?: string;
+  }) {
+    const { store, statuses } = makeStore({
+      id: "run-fork",
+      sourceHost: "github.com",
+      installationId: 1,
+      owner: "acme",
+      repository: "repo",
+      prNumber: 15,
+      command: "review",
+      requestedHead: "head-1",
+      headSha: null,
+      actor: overrides.actor ?? null,
+      question: null,
+      dedupeKey: overrides.dedupeKey ?? "auto:review:head-1",
+      status: "queued",
+      output: null,
+      attempts: 0,
+      ...(overrides.approvedBy ? { approvedBy: overrides.approvedBy } : {}),
+    });
+    const forkMode = vi.fn(async () => "forks" as const);
+    (store as unknown as Record<string, unknown>).repositoryApprovalMode = forkMode;
+    const recordForkApproval = vi.fn(async () => {});
+    (store as unknown as Record<string, unknown>).recordForkApproval = recordForkApproval;
+    const generate = vi.fn(async () => ({
+      body: "Review",
+      findings: [],
+      partial: false,
+      usage: null,
+    }));
+    const publish = vi.fn(async () => "rev-1");
+    await executeRun(store, "run-fork", {
+      scm: {
+        snapshot: vi.fn(async () => ({
+          ...baseSnapshot,
+          headSha: "head-1",
+          isFork: overrides.isFork ?? true,
+          ...(overrides.policyMode
+            ? { repoPolicy: { approvalMode: overrides.policyMode } as never }
+            : {}),
+        })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({
+          headSha: "head-1",
+          open: true,
+          isFork: overrides.isFork ?? true,
+        })),
+        publish,
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: { generate },
+    });
+    return { statuses, generate, publish, forkMode, recordForkApproval };
+  }
+
+  const held = await runFork({});
+  expect(held.statuses).toContain("held:approval_required");
+  expect(held.generate).not.toHaveBeenCalled();
+
+  const approved = await runFork({ approvedBy: "alice" });
+  expect(approved.publish).toHaveBeenCalledTimes(1);
+  expect(approved.generate).toHaveBeenCalledTimes(1);
+
+  const openForks = await runFork({ policyMode: "none" });
+  expect(openForks.publish).toHaveBeenCalledTimes(1);
+  expect(openForks.forkMode).not.toHaveBeenCalled();
+
+  const allMode = await runFork({ policyMode: "all", isFork: false });
+  expect(allMode.statuses).toContain("held:approval_required");
+  expect(allMode.generate).not.toHaveBeenCalled();
+
+  const collaborator = await runFork({
+    actor: "alice",
+    dedupeKey: "comment:55:review",
+  });
+  expect(collaborator.recordForkApproval).toHaveBeenCalledWith("run-fork", "alice");
+  expect(collaborator.publish).toHaveBeenCalledTimes(1);
+});

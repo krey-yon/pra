@@ -135,6 +135,9 @@ async function performRun(
         ? await store.repositoryApprovalMode(run).catch(() => "forks" as const)
         : "forks");
     const needsApproval = snapshot.isFork ? configuredMode !== "none" : configuredMode === "all";
+    if (snapshot.isFork && !needsApproval && !run.approvedBy) {
+      run.approvedBy = "policy:approval_mode_none";
+    }
     if (needsApproval && !run.approvedBy) {
       // Collaborator `/review` comments act as durable approval for fork PRs.
       if (run.command === "review" && run.actor && run.dedupeKey.startsWith("comment:")) {

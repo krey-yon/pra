@@ -475,3 +475,32 @@ test("review comments include start_line and start_side for multi-line suggestio
   });
   expect(body.comments[1]).not.toHaveProperty("start_line");
 });
+
+test("fork PR publication is allowed only when approvedBy is recorded", async () => {
+  const { gateway, fetcher } = setup((path, init) =>
+    init.method === "POST" && path.endsWith("/reviews") ? { id: 47 } : pr("head", true),
+  );
+  await expect(
+    gateway.publish(run, output, marker, AbortSignal.timeout(1000)),
+  ).rejects.toMatchObject({ code: "publication_not_sent", reason: "scm_stale_head" });
+  expect(
+    fetcher.mock.calls.some(
+      ([, init]) =>
+        init?.method === "POST" &&
+        init?.body !== undefined &&
+        String(init.body).includes("COMMENT"),
+    ),
+  ).toBe(false);
+
+  const approved = setup((path, init) =>
+    init.method === "POST" && path.endsWith("/reviews") ? { id: 47 } : pr("head", true),
+  );
+  expect(
+    await approved.gateway.publish(
+      { ...run, approvedBy: "alice" },
+      output,
+      marker,
+      AbortSignal.timeout(1000),
+    ),
+  ).toBe("47");
+});
