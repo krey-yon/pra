@@ -1,6 +1,6 @@
 import { AppError } from "../errors/app-error.ts";
 import { logError, logInfo } from "../log/log.ts";
-import { confidenceAtLeast, severityAtLeast } from "../runtime/repo-policy.ts";
+import { confidenceAtLeast, matchGlob, severityAtLeast } from "../runtime/repo-policy.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import type {
   CheckAnnotation,
@@ -127,6 +127,23 @@ async function performRun(
   if (snapshot.isFork || snapshot.draft) {
     await store.finish(lease, "held", "untrusted_fork_or_draft");
     return;
+  }
+  if (run.command === "checks" && run.dedupeKey.startsWith("auto:checks:")) {
+    const policy = snapshot.repoPolicy;
+    if (!policy?.autoDiagnoseCi) {
+      await store.finish(lease, "held", "ci_diagnosis_disabled");
+      return;
+    }
+    const workflowName = (run.question ?? "").replace(/^CI workflow failure:\s*/, "").trim();
+    const excluded = (policy.excludedChecks ?? []).some(
+      (pattern) =>
+        workflowName.length > 0 &&
+        (pattern.toLowerCase() === workflowName.toLowerCase() || matchGlob(pattern, workflowName)),
+    );
+    if (excluded) {
+      await store.finish(lease, "held", "ci_check_excluded");
+      return;
+    }
   }
   if (!(await deps.scm.canExecute(run, signal))) {
     await store.finish(lease, "held", "actor_permission_denied");

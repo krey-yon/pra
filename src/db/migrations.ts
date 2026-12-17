@@ -15,6 +15,7 @@ const migrationFiles = [
   "0008_thread_resolution.sql",
   "0009_path_scoped_memory.sql",
   "0010_repo_index.sql",
+  "0011_checks_command.sql",
 ] as const;
 const migrationLock = "736498237401";
 

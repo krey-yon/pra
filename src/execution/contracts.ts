@@ -1,4 +1,4 @@
-export type Command = "review" | "describe" | "ask" | "diagram";
+export type Command = "review" | "describe" | "ask" | "diagram" | "checks";
 export type RunStatus =
   | "queued"
   | "running"
@@ -119,6 +119,15 @@ export type CheckSummary = {
   conclusion: string | null;
   title?: string;
 };
+export type CiFailureContext = {
+  name: string;
+  conclusion: string;
+  title?: string;
+  summary?: string;
+  annotations?: string[];
+  logTail?: string;
+  jobUrl?: string;
+};
 export type RepoPolicy = {
   ignorePatterns: string[];
   extraInstructions: string;
@@ -132,6 +141,8 @@ export type RepoPolicy = {
   enableTriggerButtons?: boolean;
   commentMode?: "sticky" | "append";
   describeMode?: "comment" | "fenced_pr_body";
+  autoDiagnoseCi?: boolean;
+  excludedChecks?: string[];
 };
 export type RememberedFinding = {
   fingerprint: string;
@@ -195,6 +206,7 @@ export type Snapshot = {
   commitMessages?: string[];
   priorReviewComments?: PriorComment[];
   checkRuns?: CheckSummary[];
+  ciFailures?: CiFailureContext[];
   repoPolicy?: RepoPolicy;
   memory?: PrMemoryContext;
   repoTools?: RepoToolGateway;

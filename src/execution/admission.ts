@@ -67,7 +67,7 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
     if (!actor || actor.endsWith("[bot]") || actor !== sender || !body) return [];
 
     const match =
-      /^\/(review|improve|describe|diagram|ask|remember|forget|cancel)(?:\s+([\s\S]*))?$/.exec(
+      /^\/(review|improve|describe|diagram|ask|remember|forget|cancel|checks)(?:\s+([\s\S]*))?$/.exec(
         body.trim(),
       );
     if (!match) return [];
@@ -107,7 +107,7 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
 
     const trimmed = body.trim();
     const slash =
-      /^\/(review|improve|describe|diagram|ask|remember|forget|cancel)(?:\s+([\s\S]*))?$/.exec(
+      /^\/(review|improve|describe|diagram|ask|remember|forget|cancel|checks)(?:\s+([\s\S]*))?$/.exec(
         trimmed,
       );
     const inReplyToId = positive(p.inReplyToId) ? p.inReplyToId : null;
@@ -151,6 +151,28 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
         commentLine,
       },
     ];
+  }
+
+  if (dispatch.kind === "workflow_run") {
+    if (p.action !== "completed") return [];
+    const conclusion = text(p.workflowRunConclusion);
+    if (!["failure", "timed_out", "action_required"].includes(String(conclusion))) return [];
+    const workflowRunId = p.workflowRunId;
+    const head = text(p.headSha);
+    const workflowName = text(p.workflowRunName, 200);
+    if (!positive(workflowRunId) || !head || !workflowName) return [];
+    const prNumbers = Array.isArray(p.pullRequestNumbers)
+      ? p.pullRequestNumbers.filter(positive).slice(0, 3)
+      : [];
+    return prNumbers.map((prNumber) => ({
+      ...common,
+      prNumber,
+      command: "checks" as const,
+      requestedHead: head,
+      actor: null,
+      question: `CI workflow failure: ${workflowName}`,
+      dedupeKey: `auto:checks:${workflowRunId}:${prNumber}`,
+    }));
   }
 
   if (dispatch.kind === "signed_trigger") {
@@ -253,6 +275,13 @@ function mapSlashCommand(
     (policy.featureAsk === "off" || !arg)
   ) {
     return null;
+  }
+  if (rawCommand === "checks") {
+    return {
+      command: "checks",
+      question: arg || null,
+      dedupeSuffix: "checks",
+    };
   }
   if (rawCommand === "cancel") {
     return {

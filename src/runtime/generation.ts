@@ -33,6 +33,7 @@ import { computeMergeSignal } from "./merge-signal.ts";
 import { reviewBudget } from "./model-budget.ts";
 import {
   buildAskSystemPrompt,
+  buildChecksSystemPrompt,
   buildDescribeSystemPrompt,
   buildReviewSystemPrompt,
   formatContextPrompt,
@@ -216,7 +217,9 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
       const systemPrompt =
         run.command === "describe"
           ? buildDescribeSystemPrompt(hasTools)
-          : buildAskSystemPrompt(hasTools, Boolean(run.replyToCommentId));
+          : run.command === "checks"
+            ? buildChecksSystemPrompt(hasTools)
+            : buildAskSystemPrompt(hasTools, Boolean(run.replyToCommentId));
 
       const loopResult = await runBoundedAgentLoop({
         model,
@@ -225,7 +228,7 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
         userPrompt: packed.text,
         maxTokens,
         compactionThresholdBytes,
-        maxTurns: run.command === "describe" ? 3 : 4,
+        maxTurns: run.command === "describe" ? 3 : run.command === "checks" ? 4 : 4,
         provider: config.provider,
         modelId: config.modelId,
         repoTools: snapshot.repoTools,

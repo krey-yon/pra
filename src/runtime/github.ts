@@ -4,6 +4,7 @@ import { PublicationNotSent } from "../execution/publication-error.ts";
 import type {
   BotReviewThread,
   CheckSummary,
+  CiFailureContext,
   PriorComment,
   Reconciliation,
   RememberedFinding,
@@ -24,6 +25,8 @@ import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
 import { parseRuleMarkdown, ruleAppliesToPaths } from "./rules.ts";
 import { isPublicCamoReachableUrl } from "./visuals/badges.ts";
+import { actionsLogMaxBytes, readActionsLog } from "../github/surface/actions-log.ts";
+import { redactSecrets } from "../log/redact.ts";
 
 export type GithubConfig = {
   appId: string;
@@ -472,6 +475,61 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     };
   }
 
+  async function fetchActionsLogTail(
+    run: Run,
+    jobId: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    try {
+      const auth = await token(run, signal);
+      const response = await request(
+        `${origin}/repos/${encodeURIComponent(run.owner)}/${encodeURIComponent(run.repository)}/actions/jobs/${encodeURIComponent(jobId)}/logs`,
+        {
+          method: "GET",
+          redirect: "follow",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          headers: {
+            authorization: `Bearer ${auth}`,
+            accept: "application/vnd.github+json",
+            "x-github-api-version": "2022-11-28",
+          },
+        },
+      );
+      if (!response.ok) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      const reader = response.body?.getReader();
+      if (!reader) return undefined;
+      const maxFetch = 250_000;
+      let total = 0;
+      const chunks: Uint8Array[] = [];
+      try {
+        while (true) {
+          const part = await reader.read();
+          if (part.done) break;
+          total += part.value.byteLength;
+          if (total > maxFetch) {
+            chunks.push(part.value);
+            await reader.cancel();
+            break;
+          }
+          chunks.push(part.value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      let buffer = Buffer.concat(chunks);
+      if (buffer.byteLength > maxFetch) buffer = buffer.subarray(buffer.byteLength - maxFetch);
+      if (buffer.byteLength > actionsLogMaxBytes) {
+        buffer = buffer.subarray(buffer.byteLength - actionsLogMaxBytes);
+      }
+      return redactSecrets(readActionsLog(buffer));
+    } catch {
+      return undefined;
+    }
+  }
+
   async function findSlotCommentId(
     run: Run,
     auth: string,
@@ -818,6 +876,78 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         });
       }
 
+      const ciFailures: CiFailureContext[] = [];
+      if (run.command === "checks") {
+        for (const cr of runsList.slice(0, 20)) {
+          if (!cr || typeof cr !== "object") continue;
+          const r = cr as Record<string, unknown>;
+          const conclusion = typeof r.conclusion === "string" ? r.conclusion : null;
+          if (
+            !conclusion ||
+            !["failure", "timed_out", "action_required"].includes(conclusion) ||
+            typeof r.name !== "string"
+          ) {
+            continue;
+          }
+          const output =
+            r.output && typeof r.output === "object" ? (r.output as Record<string, unknown>) : null;
+          const title = typeof output?.title === "string" ? output.title.slice(0, 300) : undefined;
+          const summary =
+            typeof output?.summary === "string" ? output.summary.slice(0, 1_500) : undefined;
+          let annotations: string[] | undefined;
+          const checkId = typeof r.id === "number" ? r.id : null;
+          if (checkId !== null) {
+            try {
+              const rawAnnotations = await api(
+                run,
+                `${base(run)}/check-runs/${checkId}/annotations?per_page=50`,
+                signal,
+                "GET",
+                undefined,
+                true,
+              );
+              if (Array.isArray(rawAnnotations)) {
+                const collected: string[] = [];
+                for (const entry of rawAnnotations.slice(0, 20)) {
+                  if (!entry || typeof entry !== "object") continue;
+                  const annotation = entry as Record<string, unknown>;
+                  if (typeof annotation.message !== "string") continue;
+                  const location =
+                    typeof annotation.path === "string"
+                      ? `${annotation.path}${
+                          typeof annotation.start_line === "number"
+                            ? `:${annotation.start_line}`
+                            : ""
+                        }`
+                      : "";
+                  collected.push(
+                    `${location ? `[${location}] ` : ""}${annotation.message.slice(0, 300)}`,
+                  );
+                }
+                if (collected.length > 0) annotations = collected;
+              }
+            } catch {
+              // Annotations are optional context for diagnosis.
+            }
+          }
+          const detailsUrl = typeof r.details_url === "string" ? r.details_url : undefined;
+          const jobMatch = detailsUrl ? /\/job\/(\d+)/.exec(detailsUrl) : null;
+          const logTail = jobMatch?.[1]
+            ? await fetchActionsLogTail(run, jobMatch[1], signal)
+            : undefined;
+          ciFailures.push({
+            name: r.name,
+            conclusion,
+            ...(title ? { title } : {}),
+            ...(summary ? { summary } : {}),
+            ...(annotations ? { annotations } : {}),
+            ...(logTail ? { logTail } : {}),
+            ...(detailsUrl ? { jobUrl: detailsUrl } : {}),
+          });
+          if (ciFailures.length >= 4) break;
+        }
+      }
+
       const after = await pr(run, signal);
       if (after.headSha !== current.headSha || after.baseSha !== current.baseSha)
         throw new AppError("scm_stale_head", "PR changed during context retrieval");
@@ -832,6 +962,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         commitMessages,
         priorReviewComments,
         checkRuns,
+        ...(ciFailures.length ? { ciFailures } : {}),
         repoPolicy,
         repoTools: buildRepoTools(run, current.headSha, current.baseSha, files),
       };

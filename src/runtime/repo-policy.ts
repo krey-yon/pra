@@ -50,7 +50,7 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     ignorePatterns: [],
   };
   const lines = rawText.slice(0, 16_000).split(/\r?\n/);
-  let currentList: "ignore" | null = null;
+  let currentList: "ignore" | "excluded_checks" | null = null;
   let multilineBlock: "extra_instructions" | null = null;
   const instructionLines: string[] = [];
 
@@ -69,11 +69,17 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
       multilineBlock = null;
     }
 
-    if (currentList === "ignore") {
+    if (currentList === "ignore" || currentList === "excluded_checks") {
       const item = /^\s*-\s+(.+)$/.exec(lineWithoutComment);
       if (item) {
         const cleaned = unquote(item[1]!.trim());
-        if (cleaned && cleaned.length <= 200) policy.ignorePatterns.push(cleaned);
+        if (cleaned && cleaned.length <= 200) {
+          if (currentList === "ignore") policy.ignorePatterns.push(cleaned);
+          else {
+            policy.excludedChecks ??= [];
+            policy.excludedChecks.push(cleaned);
+          }
+        }
         continue;
       }
       currentList = null;
@@ -128,6 +134,25 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     } else if (key === "trigger_buttons" || key === "enable_trigger_buttons") {
       if (val === "false") policy.enableTriggerButtons = false;
       else if (val === "true") policy.enableTriggerButtons = true;
+    } else if (key === "excluded_checks") {
+      if (!val) {
+        currentList = "excluded_checks";
+      } else if (val.startsWith("[") && val.endsWith("]")) {
+        policy.excludedChecks ??= [];
+        for (const entry of val.slice(1, -1).split(",")) {
+          const cleaned = unquote(entry.trim());
+          if (cleaned && cleaned.length <= 200) policy.excludedChecks.push(cleaned);
+        }
+      } else {
+        const cleaned = unquote(val);
+        if (cleaned && cleaned.length <= 200) {
+          policy.excludedChecks ??= [];
+          policy.excludedChecks.push(cleaned);
+        }
+      }
+    } else if (key === "auto_diagnose_ci") {
+      if (val === "true") policy.autoDiagnoseCi = true;
+      else if (val === "false") policy.autoDiagnoseCi = false;
     } else if (key === "comment_mode") {
       const lower = unquote(val).toLowerCase();
       if (lower === "sticky" || lower === "append") policy.commentMode = lower;
@@ -139,6 +164,7 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
 
   policy.extraInstructions = instructionLines.join("\n").trim().slice(0, 6_000);
   policy.ignorePatterns = policy.ignorePatterns.slice(0, 50);
+  if (policy.excludedChecks) policy.excludedChecks = policy.excludedChecks.slice(0, 50);
   return policy;
 }
 
