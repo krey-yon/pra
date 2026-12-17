@@ -53,6 +53,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           data-website-id="0b9d6921-90f3-41c6-bdc6-aabf8c41c645"
           strategy="afterInteractive"
         />
+        <script
+          defer
+          crossOrigin="anonymous"
+          referrerPolicy="origin"
+          src="https://aira.kreyon.in/visit.js"
+        />
       </body>
     </html>
   );
