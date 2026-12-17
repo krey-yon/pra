@@ -95,6 +95,7 @@ export type SnapshotFile = {
   status?: string;
   additions?: number;
   deletions?: number;
+  previousPath?: string;
 };
 export type SkippedFile = { path: string; reason: string };
 export type PriorComment = {
@@ -133,6 +134,10 @@ export type RememberedFinding = {
   status: "open" | "resolved" | "dismissed";
   headSha: string;
   resolutionNote?: string | null;
+  codeLineHash?: string | null;
+  ruleKey?: string | null;
+  externalCommentId?: string | null;
+  threadNodeId?: string | null;
 };
 export type RepoRule = {
   kind: "convention" | "suppression";
@@ -226,7 +231,10 @@ export interface MemoryGateway {
     run: Run,
     headSha: string,
     findings: Finding[],
-    changedFiles: Pick<SnapshotFile, "path" | "changedLines" | "hunkRightLines">[],
+    changedFiles: Pick<
+      SnapshotFile,
+      "path" | "changedLines" | "hunkRightLines" | "patch" | "previousPath"
+    >[],
   ): Promise<{ resolvedCount: number }>;
   applyFeedback(run: Run): Promise<{ handled: boolean; responseBody?: string }>;
 }

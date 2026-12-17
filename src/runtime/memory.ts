@@ -9,6 +9,7 @@ import type {
   Run,
   SnapshotFile,
 } from "../execution/contracts.ts";
+import { extractRightLineContents } from "./diff-context.ts";
 
 const stopWords = new Set([
   "the",
@@ -62,6 +63,40 @@ export function fingerprintFinding(path: string, body: string): string {
     .digest("hex")
     .slice(0, 16);
   return `${path.trim().toLowerCase()}#${digest}`;
+}
+
+/** Stable rule bucket derived from the finding category (used with content hashes). */
+export function findingRuleKey(category?: string): string {
+  return (
+    (category ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "")
+      .slice(0, 32) || "general"
+  );
+}
+
+export function codeLineHashFromContents(
+  contents: ReadonlyMap<number, string>,
+  line: number,
+): string | null {
+  const target = contents.get(line);
+  if (target === undefined) return null;
+  const previous = contents.get(line - 1) ?? "";
+  const next = contents.get(line + 1) ?? "";
+  return createHash("sha256").update(`${previous}\0${target}\0${next}`).digest("hex").slice(0, 24);
+}
+
+/** Content-anchored identity: target line +/-1 normalized context hash plus category. */
+export function computeFindingContentIdentity(
+  finding: Pick<Finding, "path" | "line" | "category">,
+  files: readonly Pick<SnapshotFile, "path" | "previousPath" | "patch">[],
+): { codeLineHash: string | null; ruleKey: string } {
+  const file = files.find((f) => f.path === finding.path || f.previousPath === finding.path);
+  const contents = file ? extractRightLineContents(file.patch) : new Map<number, string>();
+  return {
+    codeLineHash: codeLineHashFromContents(contents, finding.line),
+    ruleKey: findingRuleKey(finding.category),
+  };
 }
 
 export function normalizePatternKey(text: string): string {
@@ -135,8 +170,10 @@ export class PostgresAgentMemory implements MemoryGateway {
         status: RememberedFinding["status"];
         head_sha: string;
         resolution_note: string | null;
+        code_line_hash: string | null;
+        rule_key: string | null;
       }>(
-        `SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note
+        `SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key
          FROM strivon.pr_finding_memory
          WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
          ORDER BY updated_at DESC LIMIT 40`,
@@ -165,6 +202,8 @@ export class PostgresAgentMemory implements MemoryGateway {
         status: row.status,
         headSha: row.head_sha,
         resolutionNote: row.resolution_note,
+        codeLineHash: row.code_line_hash,
+        ruleKey: row.rule_key,
       })),
       repoRules: ruleRows.rows.map((row) => ({
         kind: row.kind,
@@ -179,45 +218,136 @@ export class PostgresAgentMemory implements MemoryGateway {
     run: Run,
     headSha: string,
     findings: Finding[],
-    changedFiles: Pick<SnapshotFile, "path" | "changedLines" | "hunkRightLines">[],
+    changedFiles: Pick<
+      SnapshotFile,
+      "path" | "changedLines" | "hunkRightLines" | "patch" | "previousPath"
+    >[],
   ): Promise<{ resolvedCount: number }> {
     const scope = [run.sourceHost, run.installationId, run.owner, run.repository, run.prNumber];
     const existing = await this.pool.query<{
+      id: string;
       fingerprint: string;
       file_path: string;
       line: number;
+      status: RememberedFinding["status"];
+      body: string;
+      code_line_hash: string | null;
+      rule_key: string | null;
     }>(
-      `SELECT fingerprint,file_path,line FROM strivon.pr_finding_memory
-       WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5 AND status='open'`,
+      `SELECT id,fingerprint,file_path,line,status,body,code_line_hash,rule_key FROM strivon.pr_finding_memory
+       WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
+       ORDER BY updated_at DESC LIMIT 250`,
       scope,
     );
+    const activeIds = new Set<string>();
     const activeFingerprints = new Set<string>();
     for (const f of findings) {
+      const file = changedFiles.find((candidate) => candidate.path === f.path);
+      const identity = file
+        ? {
+            codeLineHash:
+              codeLineHashFromContents(extractRightLineContents(file.patch), f.line) ?? null,
+            ruleKey: findingRuleKey(f.category),
+          }
+        : computeFindingContentIdentity(f, changedFiles);
       const fingerprint = fingerprintFinding(f.path, f.body);
+      const aliases = new Set<string>([f.path]);
+      if (file?.previousPath) aliases.add(file.previousPath);
+
+      const matched =
+        existing.rows.find((row) => row.fingerprint === fingerprint) ??
+        existing.rows.find(
+          (row) =>
+            identity.codeLineHash !== null &&
+            row.code_line_hash === identity.codeLineHash &&
+            (row.rule_key ?? "general") === identity.ruleKey &&
+            (aliases.has(row.file_path) || bodyTokenOverlap(row.body, f.body) >= 0.5),
+        ) ??
+        existing.rows.find(
+          (row) =>
+            aliases.has(row.file_path) &&
+            Math.abs(row.line - f.line) <= 8 &&
+            (row.code_line_hash === identity.codeLineHash ||
+              bodyTokenOverlap(row.body, f.body) >= 0.55),
+        );
+
+      if (matched) {
+        activeIds.add(matched.id);
+        activeFingerprints.add(matched.fingerprint);
+        await this.pool.query(
+          `UPDATE strivon.pr_finding_memory
+           SET run_id=$2,file_path=$3,line=$4,severity=$5,body=$6,head_sha=$7,
+               code_line_hash=$8,rule_key=$9,
+               status=CASE WHEN status='dismissed' THEN 'dismissed' ELSE 'open' END,
+               resolution_note=CASE WHEN status='resolved' THEN NULL ELSE resolution_note END,
+               updated_at=clock_timestamp()
+           WHERE id=$1`,
+          [
+            matched.id,
+            run.id,
+            f.path,
+            f.line,
+            f.severity,
+            f.body.slice(0, 4000),
+            headSha,
+            identity.codeLineHash,
+            identity.ruleKey,
+          ],
+        );
+        continue;
+      }
+
       activeFingerprints.add(fingerprint);
       await this.pool.query(
         `INSERT INTO strivon.pr_finding_memory
-         (source_host,installation_id,owner,repository,pr_number,run_id,fingerprint,file_path,line,severity,body,head_sha,status)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'open')
+         (source_host,installation_id,owner,repository,pr_number,run_id,fingerprint,file_path,line,severity,body,head_sha,status,code_line_hash,rule_key)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'open',$13,$14)
          ON CONFLICT ON CONSTRAINT pr_finding_memory_identity DO UPDATE SET
            run_id=EXCLUDED.run_id,
+           file_path=EXCLUDED.file_path,
            line=EXCLUDED.line,
            severity=EXCLUDED.severity,
            body=EXCLUDED.body,
            head_sha=EXCLUDED.head_sha,
+           code_line_hash=EXCLUDED.code_line_hash,
+           rule_key=EXCLUDED.rule_key,
            status=CASE WHEN strivon.pr_finding_memory.status='dismissed' THEN 'dismissed' ELSE 'open' END,
            updated_at=clock_timestamp()`,
-        [...scope, run.id, fingerprint, f.path, f.line, f.severity, f.body.slice(0, 4000), headSha],
+        [
+          ...scope,
+          run.id,
+          fingerprint,
+          f.path,
+          f.line,
+          f.severity,
+          f.body.slice(0, 4000),
+          headSha,
+          identity.codeLineHash,
+          identity.ruleKey,
+        ],
       );
     }
 
     let resolvedCount = 0;
     for (const old of existing.rows) {
-      if (activeFingerprints.has(old.fingerprint)) continue;
+      if (old.status !== "open" || activeIds.has(old.id) || activeFingerprints.has(old.fingerprint))
+        continue;
       const touched = changedFiles.find((file) => {
-        if (file.path !== old.file_path) return false;
+        const sameFile = file.path === old.file_path || file.previousPath === old.file_path;
+        if (!sameFile) return false;
         const lines = file.hunkRightLines?.length ? file.hunkRightLines : file.changedLines;
-        return lines.some((line) => Math.abs(line - old.line) <= 8);
+        if (lines.some((line) => Math.abs(line - old.line) <= 8)) return true;
+        // If the flagged content hash no longer exists in the updated patch, treat it as fixed.
+        if (old.code_line_hash) {
+          const contents = extractRightLineContents(file.patch);
+          const hashes = new Set<string>();
+          for (const line of lines) {
+            const hash = codeLineHashFromContents(contents, line);
+            if (hash) hashes.add(hash);
+          }
+          return !hashes.has(old.code_line_hash);
+        }
+        return false;
       });
       if (!touched) continue;
       const updated = await this.pool.query(
@@ -319,4 +449,21 @@ export class PostgresAgentMemory implements MemoryGateway {
 
     return { handled: false };
   }
+}
+
+function bodyTokenOverlap(a: string, b: string): number {
+  const words = (text: string) =>
+    new Set(
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length >= 4),
+    );
+  const setA = words(a);
+  const setB = words(b);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let shared = 0;
+  for (const word of setA) if (setB.has(word)) shared++;
+  return shared / Math.min(setA.size, setB.size);
 }

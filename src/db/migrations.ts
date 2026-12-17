@@ -11,6 +11,7 @@ const migrationFiles = [
   "0004_instance_settings.sql",
   "0005_agent_memory.sql",
   "0006_diagram_command.sql",
+  "0007_finding_identity.sql",
 ] as const;
 const migrationLock = "736498237401";
 
@@ -90,7 +91,7 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     await pool.query("SELECT id FROM strivon.publication_intent LIMIT 0");
     await pool.query("SELECT id FROM strivon.console_user LIMIT 0");
     await pool.query("SELECT org_id FROM strivon.app_configuration LIMIT 0");
-    await pool.query("SELECT id FROM strivon.pr_finding_memory LIMIT 0");
+    await pool.query("SELECT id,code_line_hash,rule_key FROM strivon.pr_finding_memory LIMIT 0");
     await pool.query("SELECT id FROM strivon.repo_memory LIMIT 0");
   } catch (error: unknown) {
     if (error instanceof AppError) {

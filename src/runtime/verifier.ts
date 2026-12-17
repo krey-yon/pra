@@ -15,7 +15,7 @@ import type {
 import { logInfo } from "../log/log.ts";
 import { runBoundedAgentLoop } from "./agent-loop.ts";
 import { extractJsonObject } from "./line-anchor.ts";
-import { fingerprintFinding } from "./memory.ts";
+import { computeFindingContentIdentity, fingerprintFinding } from "./memory.ts";
 import { buildVerifySystemPrompt } from "./prompts.ts";
 import { DEFAULT_REPO_POLICY, severityAtLeast } from "./repo-policy.ts";
 
@@ -104,15 +104,18 @@ export function filterFindings(
   policy: RepoPolicy = snapshot.repoPolicy ?? DEFAULT_REPO_POLICY,
 ): { findings: Finding[]; suppressedCount: number } {
   const rememberedBlocked = new Set<string>();
+  const rememberedContent = new Set<string>();
   for (const f of snapshot.memory?.prFindings ?? []) {
     if (f.status === "open" || f.status === "dismissed") {
       rememberedBlocked.add(f.fingerprint);
+      if (f.codeLineHash) rememberedContent.add(`${f.ruleKey ?? "general"}:${f.codeLineHash}`);
     }
   }
 
   const botComments = (snapshot.priorReviewComments ?? []).filter((c) => c.isBot && c.path);
   const kept: Finding[] = [];
   const seenKeys = new Set<string>();
+  const seenContent = new Set<string>();
   let suppressedCount = 0;
 
   for (const finding of candidates) {
@@ -121,13 +124,26 @@ export function filterFindings(
       continue;
     }
     const fp = fingerprintFinding(finding.path, finding.body);
-    if (rememberedBlocked.has(fp) || seenKeys.has(fp)) {
+    const identity = computeFindingContentIdentity(finding, snapshot.files);
+    const contentKey = identity.codeLineHash
+      ? `${identity.ruleKey}:${identity.codeLineHash}`
+      : null;
+    if (
+      rememberedBlocked.has(fp) ||
+      (contentKey !== null && rememberedContent.has(contentKey)) ||
+      seenKeys.has(fp) ||
+      (contentKey !== null && seenContent.has(contentKey))
+    ) {
       suppressedCount++;
       continue;
     }
+    const fileAliases = new Set<string>([finding.path]);
+    const matchedFile = snapshot.files.find((file) => file.path === finding.path);
+    if (matchedFile?.previousPath) fileAliases.add(matchedFile.previousPath);
     const overlapsBot = botComments.some(
       (c) =>
-        c.path === finding.path &&
+        c.path !== undefined &&
+        fileAliases.has(c.path) &&
         (c.line === undefined || Math.abs(c.line - finding.line) <= 4) &&
         tokenOverlap(c.body, finding.body) >= 0.55,
     );
@@ -136,6 +152,7 @@ export function filterFindings(
       continue;
     }
     seenKeys.add(fp);
+    if (contentKey !== null) seenContent.add(contentKey);
     kept.push(finding);
   }
 

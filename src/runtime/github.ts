@@ -446,6 +446,9 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           status: typeof f.status === "string" ? f.status : undefined,
           additions: typeof f.additions === "number" ? f.additions : undefined,
           deletions: typeof f.deletions === "number" ? f.deletions : undefined,
+          ...(typeof f.previous_filename === "string" && safePath(f.previous_filename)
+            ? { previousPath: f.previous_filename }
+            : {}),
         });
       }
 

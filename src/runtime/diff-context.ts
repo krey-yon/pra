@@ -122,6 +122,40 @@ export function parsePatchHunks(patch: string): ParsedHunks {
 }
 
 /**
+ * Returns whitespace-normalized content for every right-side line (added + context)
+ * in the patch, keyed by its new-file line number. Used for content-anchored identity.
+ */
+export function extractRightLineContents(patch: string): Map<number, string> {
+  const contents = new Map<number, string>();
+  let newLine: number | undefined;
+  let oldLine: number | undefined;
+  for (const text of patch.split("\n")) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      continue;
+    }
+    if (newLine === undefined || oldLine === undefined || text.startsWith("\\")) continue;
+    if (text.startsWith("+")) {
+      contents.set(newLine, normalizeContentLine(text.slice(1)));
+      newLine++;
+    } else if (text.startsWith("-")) {
+      oldLine++;
+    } else {
+      contents.set(newLine, normalizeContentLine(text.startsWith(" ") ? text.slice(1) : text));
+      oldLine++;
+      newLine++;
+    }
+  }
+  return contents;
+}
+
+export function normalizeContentLine(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+/**
  * Annotates every diff hunk line with explicit line numbers so LLMs do not have
  * to mentally count lines from `@@` headers.
  */
