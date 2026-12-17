@@ -85,7 +85,7 @@ export async function executeRun(
         else if (error instanceof PublicationNotSent)
           await store.rejectPublication(lease, error.reason);
         else if (publication && publication.status !== "acknowledged")
-          await store.unknown(lease);
+          await store.recordReconciliation(lease, { kind: "error" });
         else if (["repository_disabled", "setup_incomplete"].includes(code))
           await store.finish(lease, "held", code);
         else if (permanentErrors.has(code)) await store.finish(lease, "failed", code);
@@ -116,9 +116,10 @@ async function performRun(
     const retryDue = existing.status === "inflight" && (await store.publicationRetryDue(run.id));
     if (!retryDue) {
       // Absence in a remote list cannot prove an earlier request will never land.
-      const result = await deps.scm.reconcile(run, existing.marker, signal);
-      if (result.kind === "found") await store.acknowledge(lease, result.externalId);
-      else await store.unknown(lease);
+      const result = await deps.scm
+        .reconcile(run, existing.marker, signal)
+        .catch(() => ({ kind: "error" as const }));
+      await store.recordReconciliation(lease, result);
       return;
     }
   }

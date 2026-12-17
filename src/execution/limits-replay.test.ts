@@ -6,12 +6,14 @@ import { ExecutionStore } from "./store.ts";
 function fakeExecutionPool(options: {
   runStatus?: string;
   scopeExists?: boolean;
+  recovering?: boolean;
+  recoveryCount?: number;
   limits?: { max_concurrent_runs: number; hourly_run_limit: number };
   activeCount?: number;
   hourlyCount?: number;
   claimRow?: Record<string, unknown> | null;
   replayRowCount?: number;
-  deferredPublication?: boolean;
+  unresolvedPublication?: boolean;
 }) {
   const queries: { sql: string; params: unknown[] }[] = [];
   const client = {
@@ -23,7 +25,7 @@ function fakeExecutionPool(options: {
       if (sql.includes("last_error_code='attempts_exhausted'")) {
         return { rows: [], rowCount: 0 };
       }
-      if (sql.startsWith("SELECT source_host,installation_id,owner,repository")) {
+      if (sql.startsWith("SELECT r.source_host,r.installation_id,r.owner,r.repository,r.status")) {
         return options.scopeExists === false
           ? { rows: [], rowCount: 0 }
           : {
@@ -33,17 +35,14 @@ function fakeExecutionPool(options: {
                   installation_id: "11",
                   owner: "acme",
                   repository: "repo",
+                  status: options.runStatus ?? "queued",
+                  recovering: options.recovering ?? false,
                 },
               ],
               rowCount: 1,
             };
       }
       if (sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
-      if (sql.includes("publication_retry_at>clock_timestamp()")) {
-        return options.deferredPublication
-          ? { rows: [{ id: "run-1" }], rowCount: 1 }
-          : { rows: [], rowCount: 0 };
-      }
       if (sql.includes("SELECT max_concurrent_runs")) {
         return {
           rows: [options.limits ?? { max_concurrent_runs: 2, hourly_run_limit: 0 }],
@@ -51,7 +50,10 @@ function fakeExecutionPool(options: {
         };
       }
       if (sql.includes("SELECT count(*)::int AS count")) {
-        if (sql.includes("status IN ('running','prepared','publishing','reconciling')")) {
+        if (sql.includes("EXISTS(SELECT 1 FROM strivon.publication_intent")) {
+          return { rows: [{ count: options.recoveryCount ?? 0 }], rowCount: 1 };
+        }
+        if (sql.includes("status IN ('running','prepared','publishing')")) {
           return { rows: [{ count: options.activeCount ?? 0 }], rowCount: 1 };
         }
         return { rows: [{ count: options.hourlyCount ?? 0 }], rowCount: 1 };
@@ -60,6 +62,11 @@ function fakeExecutionPool(options: {
         return options.claimRow === undefined || options.claimRow === null
           ? { rows: [], rowCount: 0 }
           : { rows: [options.claimRow], rowCount: 1 };
+      }
+      if (sql.includes("SELECT 1 FROM strivon.publication_intent WHERE run_id=$1 AND status<>'acknowledged'")) {
+        return options.unresolvedPublication
+          ? { rows: [{ "?column?": 1 }], rowCount: 1 }
+          : { rows: [], rowCount: 0 };
       }
       if (sql.startsWith("SELECT r.id,r.status FROM strivon.review_run")) {
         if (options.scopeExists === false) return { rows: [], rowCount: 0 };
@@ -182,6 +189,29 @@ test("replayRun requeues failed/held runs and rejects completed or foreign runs"
   await expect(
     new ExecutionStore(foreign.pool).replayRun("org-1", "invalid-id"),
   ).rejects.toMatchObject({ code: "run_not_found" });
+});
+
+test("replayRun refuses an unresolved publication instead of deleting its intent", async () => {
+  const { pool, queries } = fakeExecutionPool({
+    runStatus: "held",
+    unresolvedPublication: true,
+  });
+  await expect(
+    new ExecutionStore(pool).replayRun("org-1", "11111111-1111-4111-8111-111111111111"),
+  ).rejects.toMatchObject({ code: "publication_unresolved" });
+  expect(
+    queries.some((query) => query.sql.startsWith("DELETE FROM strivon.publication_intent")),
+  ).toBe(false);
+});
+
+test("recovery work uses its own lane instead of a generation slot", async () => {
+  const busy = fakeExecutionPool({ recovering: true, recoveryCount: 1 });
+  expect(await new ExecutionStore(busy.pool).claimRun("run-1")).toBeNull();
+  const event = busy.queries.find((query) => query.sql.includes("INSERT INTO strivon.run_event"));
+  expect(JSON.parse(String(event?.params[2]))).toMatchObject({ code: "recovery_lane_busy" });
+  expect(
+    busy.queries.some((query) => query.sql.includes("status IN ('running','prepared','publishing')")),
+  ).toBe(false);
 });
 
 test("ConsoleQueries exposes lastErrorCode/attempts and failed outbox rows", async () => {

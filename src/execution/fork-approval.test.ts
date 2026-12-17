@@ -10,7 +10,12 @@ test("repo policy parses approval_mode values safely", () => {
   expect(parseRepoPolicyYaml("approval_mode: bogus").approvalMode).toBeUndefined();
 });
 
-function fakeApprovalPool(options: { status?: string; rowCount?: number; approvalMode?: string }) {
+function fakeApprovalPool(options: {
+  status?: string;
+  rowCount?: number;
+  approvalMode?: string;
+  unresolved?: boolean;
+}) {
   const queries: { sql: string; params: unknown[] }[] = [];
   const client = {
     query: vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -22,6 +27,11 @@ function fakeApprovalPool(options: { status?: string; rowCount?: number; approva
         return options.status === "missing"
           ? { rows: [], rowCount: 0 }
           : { rows: [{ id: "run-1", status: options.status ?? "held" }], rowCount: 1 };
+      }
+      if (sql.includes("FROM strivon.publication_intent")) {
+        return options.unresolved
+          ? { rows: [{ "?column?": 1 }], rowCount: 1 }
+          : { rows: [], rowCount: 0 };
       }
       if (sql.includes("WHERE id=$1 AND status='held'")) {
         return { rows: [], rowCount: options.rowCount ?? 1 };
@@ -81,6 +91,14 @@ test("approveHeldRun queues a held run with durable approver metadata", async ()
       "alice@example.com",
     ),
   ).rejects.toMatchObject({ code: "run_not_found" });
+  const unresolved = fakeApprovalPool({ status: "held", unresolved: true });
+  await expect(
+    new ExecutionStore(unresolved.pool).approveHeldRun(
+      "org-1",
+      "11111111-1111-4111-8111-111111111111",
+      "alice@example.com",
+    ),
+  ).rejects.toMatchObject({ code: "publication_unresolved" });
 });
 
 test("declineHeldRun marks a held fork run superseded with fork_declined", async () => {

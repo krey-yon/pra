@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { AppError } from "../errors/app-error.ts";
 import { inTransaction } from "../db/transaction.ts";
@@ -5,6 +6,7 @@ import type {
   GeneratedOutput,
   OutboxClaim,
   Publication,
+  Reconciliation,
   Run,
   RunInput,
   RunLease,
@@ -33,6 +35,9 @@ type PublicationRow = {
   marker: string;
   status: Publication["status"];
   external_id: string | null;
+  created_at?: Date | string;
+  uncertain_at?: Date | string | null;
+  probe_count?: number;
 };
 const terminal = "'completed','held','superseded','failed'";
 const maxPublicationAttempts = 3;
@@ -43,6 +48,11 @@ const nonRetryablePreflight = new Set([
   "scm_permission",
   "scm_repository_unavailable",
 ]);
+const repositoryRecoveryLimit = 1;
+const globalRecoveryLimit = 4;
+const recoveryAdvisoryLock = "736498237402";
+const probeIntervalsSeconds = [15, 60, 300, 900, 1_800] as const;
+const reconciliationHorizonSeconds = 7_200;
 
 /** Backoff for delivery retries: 30s, then 2min, bounded by a server-provided interval. */
 function publicationBackoffSeconds(attempt: number): number {
@@ -210,21 +220,17 @@ export class ExecutionStore {
         installation_id: string;
         owner: string;
         repository: string;
+        status: RunStatus;
+        recovering: boolean;
       }>(
-        "SELECT source_host,installation_id,owner,repository FROM strivon.review_run WHERE id=$1",
+        `SELECT r.source_host,r.installation_id,r.owner,r.repository,r.status,
+         EXISTS(SELECT 1 FROM strivon.publication_intent p
+                WHERE p.run_id=r.id AND p.status<>'acknowledged') AS recovering
+         FROM strivon.review_run r WHERE r.id=$1`,
         [runId],
       );
       const scope = scopeRow.rows[0];
       if (!scope) return null;
-      // A proven-safe delivery retry is deferred without touching attempts or the queue.
-      const deferred = await client.query(
-        `UPDATE strivon.review_run SET schedule_after=publication_retry_at
-         WHERE id=$1 AND status='prepared' AND publication_retry_at>clock_timestamp()
-           AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
-         RETURNING id`,
-        [runId],
-      );
-      if (deferred.rowCount) return null;
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         `${scope.source_host}:${scope.installation_id}:${scope.owner}:${scope.repository}`,
       ]);
@@ -238,39 +244,83 @@ export class ExecutionStore {
       );
       const maxConcurrent = limits.rows[0]?.max_concurrent_runs ?? 2;
       const hourlyLimit = limits.rows[0]?.hourly_run_limit ?? 0;
-      const active = await client.query<{ count: number }>(
-        `SELECT count(*)::int AS count FROM strivon.review_run
-         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
-           AND id<>$5 AND status IN ('running','prepared','publishing','reconciling')`,
-        [scope.source_host, scope.installation_id, scope.owner, scope.repository, runId],
-      );
-      if (Number(active.rows[0]?.count ?? 0) >= maxConcurrent) {
-        // Throttled runs are deferred without consuming a retry attempt.
-        await client.query(
-          `UPDATE strivon.review_run SET schedule_after=clock_timestamp()+interval '2 seconds'
-           WHERE id=$1 AND status IN ('queued','running') AND output IS NULL
-             AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
-          [runId],
-        );
-        await event(client, runId, "throttled", { code: "per_repo_concurrency_limit" });
-        return null;
-      }
-      if (hourlyLimit > 0) {
-        const hourly = await client.query<{ count: number }>(
-          `SELECT count(*)::int AS count FROM strivon.review_run
-           WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
-             AND id<>$5 AND queued_at >= clock_timestamp()-interval '1 hour'`,
+      if (scope.recovering) {
+        // Recovery is a read-only lane: it never occupies a generation slot, even when
+        // the intent still carries a live-looking run status.
+        const recovery = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM strivon.review_run r
+           WHERE r.source_host=$1 AND r.installation_id=$2 AND r.owner=$3 AND r.repository=$4
+             AND r.id<>$5 AND r.lease_expires_at>clock_timestamp()
+             AND EXISTS(SELECT 1 FROM strivon.publication_intent p
+                        WHERE p.run_id=r.id AND p.status<>'acknowledged')`,
           [scope.source_host, scope.installation_id, scope.owner, scope.repository, runId],
         );
-        if (Number(hourly.rows[0]?.count ?? 0) >= hourlyLimit) {
+        if (Number(recovery.rows[0]?.count ?? 0) >= repositoryRecoveryLimit) {
           await client.query(
-            `UPDATE strivon.review_run SET schedule_after=clock_timestamp()+interval '60 seconds'
+            `UPDATE strivon.review_run SET schedule_after=GREATEST(schedule_after,clock_timestamp()+interval '10 seconds')
+             WHERE id=$1 AND status NOT IN (${terminal})
+               AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
+            [runId],
+          );
+          await event(client, runId, "throttled", { code: "recovery_lane_busy" });
+          return null;
+        }
+        await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [recoveryAdvisoryLock]);
+        const global = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM strivon.review_run r
+           WHERE r.id<>$1 AND r.lease_expires_at>clock_timestamp()
+             AND EXISTS(SELECT 1 FROM strivon.publication_intent p
+                        WHERE p.run_id=r.id AND p.status<>'acknowledged')`,
+          [runId],
+        );
+        if (Number(global.rows[0]?.count ?? 0) >= globalRecoveryLimit) {
+          await client.query(
+            `UPDATE strivon.review_run SET schedule_after=GREATEST(schedule_after,clock_timestamp()+interval '10 seconds')
+             WHERE id=$1 AND status NOT IN (${terminal})
+               AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
+            [runId],
+          );
+          await event(client, runId, "throttled", { code: "recovery_lane_busy" });
+          return null;
+        }
+      } else {
+        // Only live, leased execution occupies a generation slot. Idle prepared work,
+        // expired leases and waiting reconciliation do not.
+        const active = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM strivon.review_run
+           WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
+             AND id<>$5 AND status IN ('running','prepared','publishing')
+             AND lease_expires_at>clock_timestamp()`,
+          [scope.source_host, scope.installation_id, scope.owner, scope.repository, runId],
+        );
+        if (Number(active.rows[0]?.count ?? 0) >= maxConcurrent) {
+          // Throttled runs are deferred without consuming a retry attempt.
+          await client.query(
+            `UPDATE strivon.review_run SET schedule_after=GREATEST(schedule_after,clock_timestamp()+interval '2 seconds')
              WHERE id=$1 AND status IN ('queued','running') AND output IS NULL
                AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
             [runId],
           );
-          await event(client, runId, "throttled", { code: "hourly_run_limit_exceeded" });
+          await event(client, runId, "throttled", { code: "per_repo_concurrency_limit" });
           return null;
+        }
+        if (hourlyLimit > 0) {
+          const hourly = await client.query<{ count: number }>(
+            `SELECT count(*)::int AS count FROM strivon.review_run
+             WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
+               AND id<>$5 AND queued_at >= clock_timestamp()-interval '1 hour'`,
+            [scope.source_host, scope.installation_id, scope.owner, scope.repository, runId],
+          );
+          if (Number(hourly.rows[0]?.count ?? 0) >= hourlyLimit) {
+            await client.query(
+              `UPDATE strivon.review_run SET schedule_after=GREATEST(schedule_after,clock_timestamp()+interval '60 seconds')
+               WHERE id=$1 AND status IN ('queued','running') AND output IS NULL
+                 AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
+              [runId],
+            );
+            await event(client, runId, "throttled", { code: "hourly_run_limit_exceeded" });
+            return null;
+          }
         }
       }
       const result = await client.query<RunRow>(
@@ -278,7 +328,9 @@ export class ExecutionStore {
         lease_expires_at=clock_timestamp()+interval '60 seconds',first_started_at=COALESCE(first_started_at,clock_timestamp()),
         attempts=attempts+CASE WHEN output IS NULL THEN 1 ELSE 0 END,
         status=CASE WHEN output IS NULL THEN 'running' ELSE status END
-        WHERE id=$1 AND status NOT IN (${terminal}) AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp()) RETURNING *`,
+        WHERE id=$1 AND status NOT IN (${terminal})
+          AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
+          AND schedule_after<=clock_timestamp() RETURNING *`,
         [runId],
       );
       const row = result.rows[0];
@@ -403,22 +455,94 @@ export class ExecutionStore {
     return result.rows[0] ? mapPublication(result.rows[0]) : null;
   }
 
-  async unknown(lease: RunLease): Promise<void> {
-    await inTransaction(this.pool, async (client) => {
+  /**
+   * Persists the outcome of one bounded reconciliation probe. A found marker is the only
+   * outcome that acknowledges the write; everything else schedules the next probe or the
+   * horizon hold, always before the lease is released.
+   */
+  async recordReconciliation(
+    lease: RunLease,
+    result: Reconciliation | { kind: "error" },
+  ): Promise<"found" | "scheduled" | "held"> {
+    return inTransaction(this.pool, async (client) => {
       await requireLease(client, lease);
-      const result = await client.query(
-        `UPDATE strivon.publication_intent SET status='uncertain',uncertain_at=clock_timestamp()
-        WHERE run_id=$1 AND status IN ('inflight','uncertain')`,
+      const intent = await client.query<PublicationRow>(
+        "SELECT * FROM strivon.publication_intent WHERE run_id=$1 FOR UPDATE",
         [lease.run.id],
       );
-      if (result.rowCount !== 1)
-        throw new AppError("publication_not_found", "publication intent unavailable");
+      const row = intent.rows[0];
+      if (!row) throw new AppError("publication_not_found", "publication intent unavailable");
+      if (row.status === "acknowledged") return "found";
+      if (result.kind === "found") {
+        await client.query(
+          `UPDATE strivon.publication_intent SET status='acknowledged',external_id=$2,
+          acknowledged_at=clock_timestamp(),last_probe_at=clock_timestamp(),last_probe_outcome='found'
+          WHERE run_id=$1`,
+          [lease.run.id, result.externalId],
+        );
+        await client.query(
+          `UPDATE strivon.review_run SET status='completed',terminal_at=clock_timestamp(),
+          published_at=clock_timestamp(),owner_token=NULL,lease_expires_at=NULL,
+          publication_attempts=0,publication_retry_at=NULL WHERE id=$1`,
+          [lease.run.id],
+        );
+        await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]);
+        await event(client, lease.run.id, "completed");
+        lease.run.status = "completed";
+        return "found";
+      }
+      const probed = await client.query<{ probe_count: number; elapsed_seconds: string }>(
+        `UPDATE strivon.publication_intent
+         SET status='uncertain',uncertain_at=COALESCE(uncertain_at,created_at),
+             probe_count=probe_count+1,last_probe_at=clock_timestamp(),last_probe_outcome=$2
+         WHERE run_id=$1
+         RETURNING probe_count,
+           EXTRACT(EPOCH FROM (clock_timestamp()-uncertain_at))::text AS elapsed_seconds`,
+        [lease.run.id, result.kind],
+      );
+      const probeCount = probed.rows[0]!.probe_count;
+      const elapsed = Number(probed.rows[0]!.elapsed_seconds);
+      if (!Number.isFinite(elapsed) || elapsed >= reconciliationHorizonSeconds) {
+        // Stop automatic polling. The PR stays protected by its gate and intent until an
+        // operator resolves it, and the run releases all execution capacity.
+        await client.query(
+          `UPDATE strivon.review_run SET status='held',terminal_at=clock_timestamp(),
+          last_error_code='publication_resolution_required',owner_token=NULL,
+          lease_expires_at=NULL WHERE id=$1`,
+          [lease.run.id],
+        );
+        await event(client, lease.run.id, "publication_resolution_required", {
+          probeCount,
+          lastOutcome: result.kind,
+        });
+        lease.run.status = "held";
+        return "held";
+      }
+      const delay = Math.max(
+        1,
+        Math.min(
+          probeDelaySeconds(probeCount, lease.run.id),
+          reconciliationHorizonSeconds - elapsed,
+        ),
+      );
       await client.query(
-        `UPDATE strivon.review_run SET status='reconciling',owner_token=NULL,lease_expires_at=NULL WHERE id=$1`,
-        [lease.run.id],
+        `UPDATE strivon.review_run SET status='reconciling',owner_token=NULL,
+        lease_expires_at=NULL,schedule_after=clock_timestamp()+make_interval(secs=>$2)
+        WHERE id=$1`,
+        [lease.run.id, delay],
       );
-      await event(client, lease.run.id, "publication_uncertain");
+      await client.query(
+        `UPDATE strivon.publication_intent SET next_probe_at=clock_timestamp()+make_interval(secs=>$2)
+        WHERE run_id=$1`,
+        [lease.run.id, delay],
+      );
+      await event(client, lease.run.id, "publication_probe_scheduled", {
+        outcome: result.kind,
+        probeCount,
+        retryAfterSeconds: Math.round(delay),
+      });
       lease.run.status = "reconciling";
+      return "scheduled";
     });
   }
 
@@ -698,6 +822,16 @@ export class ExecutionStore {
       if (row.status !== "held") {
         throw new AppError("run_not_held", "Only held runs can be approved or declined.");
       }
+      const unresolved = await client.query(
+        "SELECT 1 FROM strivon.publication_intent WHERE run_id=$1 AND status<>'acknowledged' FOR UPDATE",
+        [runId],
+      );
+      if (unresolved.rowCount) {
+        throw new AppError(
+          "publication_unresolved",
+          "Resolve the publication outcome before approving this run.",
+        );
+      }
       const updated = await client.query(
         `UPDATE strivon.review_run
          SET status='queued',approved_by=$2,approved_at=clock_timestamp(),
@@ -776,6 +910,17 @@ export class ExecutionStore {
       if (row.status !== "failed" && row.status !== "held") {
         throw new AppError("run_not_replayable", "Only failed or held runs can be replayed.");
       }
+      // An unresolved write must never be replayed: a timeout is not resend permission.
+      const unresolved = await client.query(
+        "SELECT 1 FROM strivon.publication_intent WHERE run_id=$1 AND status<>'acknowledged' FOR UPDATE",
+        [runId],
+      );
+      if (unresolved.rowCount) {
+        throw new AppError(
+          "publication_unresolved",
+          "Resolve the publication outcome before replaying this run.",
+        );
+      }
       await client.query("DELETE FROM strivon.publication_intent WHERE run_id=$1", [runId]);
       await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [runId]);
       const updated = await client.query(
@@ -832,9 +977,11 @@ export class ExecutionStore {
     const result = await this.pool.query<{ id: string }>(
       `WITH ready AS (
       SELECT id FROM strivon.review_run WHERE status NOT IN (${terminal})
-      AND schedule_after<=clock_timestamp() AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
+      AND schedule_after<=clock_timestamp()
+      AND (dispatch_reserved_until IS NULL OR dispatch_reserved_until<=clock_timestamp())
+      AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
       ORDER BY schedule_after,queued_at FOR UPDATE SKIP LOCKED LIMIT $1)
-      UPDATE strivon.review_run r SET schedule_after=clock_timestamp()+interval '30 seconds'
+      UPDATE strivon.review_run r SET dispatch_reserved_until=clock_timestamp()+interval '30 seconds'
       FROM ready WHERE r.id=ready.id RETURNING r.id`,
       [limit],
     );
@@ -902,6 +1049,13 @@ function safeCode(code: string): string {
 function boundedLimit(limit: number): void {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100)
     throw new AppError("invalid_limit", "invalid execution batch limit");
+}
+/** Interval-bounded probe schedule with deterministic, bounded jitter. */
+function probeDelaySeconds(probeCount: number, seed: string): number {
+  const index = Math.min(Math.max(probeCount - 1, 0), probeIntervalsSeconds.length - 1);
+  const base = probeIntervalsSeconds[index]!;
+  const jitter = createHash("sha256").update(`${seed}:${probeCount}`).digest()[0]! % 5;
+  return base + jitter;
 }
 async function requireLease(client: PoolClient, lease: RunLease): Promise<RunRow> {
   const result = await client.query<RunRow>(

@@ -159,6 +159,20 @@ test("review publishes a commit-pinned review with inline severity and stable ma
   expect(body.comments[0]?.body).toContain("https://claude.ai/code?");
   expect(call[1]?.redirect).toBe("error");
 });
+test("a marker in a mutable PR body is unknown, not proof of delivery", async () => {
+  const { gateway } = setup((path) =>
+    path === "/repos/acme/repo/pulls/2"
+      ? { ...pr(), body: `Edited by hand: ${marker}` }
+      : [{ id: 1, body: "unrelated", user: { login: "fixture-agent[bot]" } }],
+  );
+  expect(
+    await gateway.reconcile({ ...run, command: "describe" }, marker, AbortSignal.timeout(1000)),
+  ).toEqual({ kind: "unknown" });
+});
+test("a failed listing never proves absence", async () => {
+  const { gateway } = setup(() => new Response("", { status: 502 }));
+  await expect(gateway.reconcile(run, marker, AbortSignal.timeout(1000))).rejects.toBeDefined();
+});
 test("reconciliation ignores a copied marker from another account", async () => {
   const { gateway } = setup(() => [{ id: 50, body: marker, user: { login: "attacker" } }]);
   expect(await gateway.reconcile(run, marker, AbortSignal.timeout(1000))).toEqual({

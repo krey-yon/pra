@@ -75,6 +75,12 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     await store.saveOutput(lease, output);
     return lease;
   }
+  async function makeDue(id: string): Promise<void> {
+    await pool.query(
+      "UPDATE strivon.review_run SET schedule_after=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [id],
+    );
+  }
 
   test("concurrent outbox claims do not duplicate owners; expired dispatch is recoverable", async () => {
     const id = await envelope();
@@ -165,9 +171,10 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     const first = await prepared(fixture("head-one"));
     const intent = await store.preparePublication(first);
     expect(intent?.status).toBe("inflight");
-    await store.unknown(first);
+    expect(await store.recordReconciliation(first, { kind: "absent" })).toBe("scheduled");
     const second = await prepared(fixture("head-two"));
     expect(await store.preparePublication(second)).toBeNull();
+    await makeDue(first.run.id);
     const recovered = await claim(first.run.id);
     expect(recovered.run.status).toBe("reconciling");
     expect((await store.getPublication(first.run.id))?.marker).toBe(intent?.marker);
@@ -215,7 +222,8 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
   test("uncertain publications cannot be rejected even by a current recovery owner", async () => {
     const first = await prepared(fixture("unknown-one"));
     await store.preparePublication(first);
-    await store.unknown(first);
+    expect(await store.recordReconciliation(first, { kind: "unknown" })).toBe("scheduled");
+    await makeDue(first.run.id);
     const recovery = await claim(first.run.id);
     await expect(store.rejectPublication(recovery, "claimed_unsent")).rejects.toMatchObject({
       code: "publication_not_rejectable",
@@ -287,7 +295,8 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     expect(new Set([...batches.flat(), ...last])).toEqual(new Set(ids));
     expect(await store.pendingRunIds(2)).toEqual([]);
     await pool.query(
-      "UPDATE strivon.review_run SET schedule_after=clock_timestamp()-interval '1 second'",
+      `UPDATE strivon.review_run SET schedule_after=clock_timestamp()-interval '1 second',
+       dispatch_reserved_until=clock_timestamp()-interval '1 second'`,
     );
     expect(await new ExecutionStore(pool).pendingRunIds(2)).toHaveLength(2);
   });
@@ -457,7 +466,8 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
 
     for (let attempt = 2; attempt <= 3; attempt++) {
       await pool.query(
-        "UPDATE strivon.review_run SET publication_retry_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+        `UPDATE strivon.review_run SET publication_retry_at=clock_timestamp()-interval '1 second',
+         schedule_after=clock_timestamp()-interval '1 second' WHERE id=$1`,
         [lease.run.id],
       );
       const retry = await claim(lease.run.id);
@@ -523,6 +533,113 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     expect((await store.getPublication(old.run.id))?.status).toBe("inflight");
     await store.recordPublicationRejection(current, invalidRejection());
     expect(await store.getPublication(old.run.id)).toBeNull();
+  });
+
+  test("waiting reconciliation releases capacity while live leases still gate", async () => {
+    for (const prNumber of [60, 61]) {
+      const waiting = await prepared({ ...fixture(`cap-${prNumber}`), prNumber });
+      await store.preparePublication(waiting);
+      expect(await store.recordReconciliation(waiting, { kind: "absent" })).toBe("scheduled");
+    }
+    const c = await claim(await run({ ...fixture("cap-c"), prNumber: 62 }));
+    const d = await claim(await run({ ...fixture("cap-d"), prNumber: 63 }));
+    expect(c.run.status).toBe("running");
+    expect(d.run.status).toBe("running");
+    const waiting = await run({ ...fixture("cap-e"), prNumber: 64 });
+    expect(await store.claimRun(waiting)).toBeNull();
+    await store.releaseRun(d, "test_release");
+    await makeDue(waiting);
+    expect(await store.claimRun(waiting)).not.toBeNull();
+  });
+
+  test("probes back off, persist before release, and the horizon holds the PR for operators", async () => {
+    const lease = await prepared({ ...fixture("probe"), prNumber: 70 });
+    await store.preparePublication(lease);
+    expect(await store.recordReconciliation(lease, { kind: "absent" })).toBe("scheduled");
+    for (let i = 0; i < 4; i++) {
+      await makeDue(lease.run.id);
+      const probe = await claim(lease.run.id);
+      expect(await store.recordReconciliation(probe, { kind: "absent" })).toBe("scheduled");
+      // A redelivered job cannot jump the persisted probe time.
+      expect(await store.claimRun(lease.run.id)).toBeNull();
+    }
+    const intent = (
+      await pool.query<{ next_probe_at: Date | null; probe_count: number }>(
+        "SELECT next_probe_at,probe_count FROM strivon.publication_intent WHERE run_id=$1",
+        [lease.run.id],
+      )
+    ).rows[0]!;
+    expect(intent.probe_count).toBe(5);
+    expect(intent.next_probe_at).toBeInstanceOf(Date);
+
+    await pool.query(
+      "UPDATE strivon.publication_intent SET uncertain_at=clock_timestamp()-interval '3 hours' WHERE run_id=$1",
+      [lease.run.id],
+    );
+    await makeDue(lease.run.id);
+    const late = await claim(lease.run.id);
+    expect(await store.recordReconciliation(late, { kind: "absent" })).toBe("held");
+    expect(
+      (
+        await pool.query<{ status: string; last_error_code: string }>(
+          "SELECT status,last_error_code FROM strivon.review_run WHERE id=$1",
+          [lease.run.id],
+        )
+      ).rows[0],
+    ).toMatchObject({ status: "held", last_error_code: "publication_resolution_required" });
+    // The unresolved PR stays protected, and ordinary replay is refused.
+    expect((await store.getPublication(lease.run.id))?.status).toBe("uncertain");
+    expect(
+      (await pool.query("SELECT 1 FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]))
+        .rowCount,
+    ).toBe(1);
+    const org = (
+      await pool.query<{ id: string }>(
+        "INSERT INTO strivon.organization(id) VALUES (gen_random_uuid()) RETURNING id",
+      )
+    ).rows[0]!;
+    await pool.query(
+      `INSERT INTO strivon.console_repository
+       (org_id,github_id,installation_id,owner,name,url,private,default_branch)
+       VALUES ($1,'1',11,'fixture','repo','https://example.test',false,'main')`,
+      [org.id],
+    );
+    await expect(store.replayRun(org.id, lease.run.id)).rejects.toMatchObject({
+      code: "publication_unresolved",
+    });
+    expect(await store.getPublication(lease.run.id)).not.toBeNull();
+  });
+
+  test("two old stranded intents are upgraded and resolved sequentially", async () => {
+    const stranded = [
+      await prepared({ ...fixture("stranded-a"), prNumber: 80 }),
+      await prepared({ ...fixture("stranded-b"), prNumber: 81 }),
+    ];
+    for (const lease of stranded) {
+      await store.preparePublication(lease);
+      // Shape of a pre-migration row: no probe state, uncertainty recorded long ago.
+      await pool.query(
+        `UPDATE strivon.publication_intent SET uncertain_at=clock_timestamp()-interval '10 minutes',
+         probe_count=0,next_probe_at=NULL,last_probe_outcome=NULL WHERE run_id=$1`,
+        [lease.run.id],
+      );
+      // Simulated crash: the publisher is gone and its lease has expired.
+      await pool.query(
+        "UPDATE strivon.review_run SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+        [lease.run.id],
+      );
+    }
+    for (const [index, lease] of stranded.entries()) {
+      await makeDue(lease.run.id);
+      const probe = await claim(lease.run.id);
+      expect(
+        await store.recordReconciliation(probe, {
+          kind: "found",
+          externalId: `old-remote-${index}`,
+        }),
+      ).toBe("found");
+      expect((await store.getPublication(lease.run.id))?.status).toBe("acknowledged");
+    }
   });
 });
 const output: GeneratedOutput = {

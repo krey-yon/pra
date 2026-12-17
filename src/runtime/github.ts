@@ -1384,16 +1384,6 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     },
 
     async reconcile(run, marker, signal): Promise<Reconciliation> {
-      if (run.command === "describe") {
-        try {
-          const current = await pr(run, signal);
-          if (current.body.includes(marker)) {
-            return { kind: "found", externalId: String(run.prNumber) };
-          }
-        } catch {
-          // Fall through to issue-comment reconciliation.
-        }
-      }
       const resource =
         run.command === "review"
           ? `pulls/${run.prNumber}/reviews`
@@ -1419,7 +1409,15 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           )
             return { kind: "found", externalId: String(integer(item.id)) };
         }
-        if (entries.length < 100) return { kind: "absent" };
+        if (entries.length < 100) {
+          // A complete list without the marker is absence, except for a mutable PR body:
+          // it carries no author, so a copied marker is not proof and absence is not either.
+          if (run.command === "describe") {
+            const current = await pr(run, signal);
+            if (current.body.includes(marker)) return { kind: "unknown" };
+          }
+          return { kind: "absent" };
+        }
       }
       return { kind: "unknown" };
     },

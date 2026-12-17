@@ -230,6 +230,11 @@ describe.skipIf(!testUrl)(
       const before = generated.mock.calls.length;
       await worker.stop();
       // A new store/worker process can resume only from persisted state and remote marker.
+      // The bounded probe becomes eligible after its persisted backoff.
+      await pool.query(
+        "UPDATE strivon.review_run SET schedule_after=clock_timestamp()-interval '1 second' WHERE id=$1",
+        [runId],
+      );
       await executeRun(new ExecutionStore(pool), runId, deps);
       await waitStatus("uncertain", "completed");
       expect(generated.mock.calls.length).toBe(before);

@@ -155,7 +155,7 @@ test("append mode posts a new comment instead of patching the slot comment", asy
   expect(fetcher.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
 });
 
-test("fenced_pr_body updates only the marked section and reconcile detects body marker", async () => {
+test("fenced_pr_body updates only the marked section and reconcile treats body marker as unknown", async () => {
   const startTag = "<!-- strivon:describe:start -->";
   const endTag = "<!-- strivon:describe:end -->";
   const originalBody = `Human intro\n\n${startTag}\nold generated block\n${endTag}\n\nHuman outro`;
@@ -166,6 +166,7 @@ test("fenced_pr_body updates only the marked section and reconcile detects body 
       return { id: 2 };
     }
     if (path === "/repos/acme/repo/pulls/2") return pr(currentBody);
+    if (path.startsWith("/repos/acme/repo/issues/2/comments")) return [];
     return pr(currentBody);
   });
   const id = await gateway.publish(
@@ -190,5 +191,5 @@ test("fenced_pr_body updates only the marked section and reconcile detects body 
   expect(nextBody.endsWith("Human outro")).toBe(true);
 
   const reconciled = await gateway.reconcile(run, marker, AbortSignal.timeout(1000));
-  expect(reconciled).toEqual({ kind: "found", externalId: "2" });
+  expect(reconciled).toEqual({ kind: "unknown" });
 });

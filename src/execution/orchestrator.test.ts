@@ -69,8 +69,10 @@ function makeStore(initialRun: Run) {
     rejectPublication: vi.fn(async () => {
       publicationState = null;
     }),
-    unknown: vi.fn(async () => {
+    recordReconciliation: vi.fn(async () => {
       if (publicationState) publicationState.status = "uncertain";
+      run.status = "reconciling";
+      return "scheduled" as const;
     }),
     recordPublicationRejection: vi.fn(async () => {
       publicationState = null;
@@ -465,7 +467,7 @@ test("fault injection: ambiguous publish transitions to unknown then reconciles 
     }),
   ).rejects.toBeDefined();
 
-  expect(store.unknown).toHaveBeenCalledTimes(1);
+  expect(store.recordReconciliation).toHaveBeenCalledTimes(1);
 
   (store.getPublication as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
     id: "pub-1",
@@ -488,7 +490,10 @@ test("fault injection: ambiguous publish transitions to unknown then reconciles 
 
   expect(generate).toHaveBeenCalledTimes(1);
   expect(publish).toHaveBeenCalledTimes(1);
-  expect(store.acknowledge).toHaveBeenCalledWith(expect.anything(), "remote-77");
+  expect(store.recordReconciliation).toHaveBeenCalledWith(expect.anything(), {
+    kind: "found",
+    externalId: "remote-77",
+  });
 });
 
 test("fault injection: a definite remote rejection is recorded instead of reconciled", async () => {
@@ -524,7 +529,7 @@ test("fault injection: a definite remote rejection is recorded instead of reconc
   ).rejects.toBeDefined();
 
   expect(store.recordPublicationRejection).toHaveBeenCalledWith(expect.anything(), rejection);
-  expect(store.unknown).not.toHaveBeenCalled();
+  expect(store.recordReconciliation).not.toHaveBeenCalled();
   expect(reconcile).not.toHaveBeenCalled();
 });
 
