@@ -1,8 +1,28 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { Finding, Snapshot } from "../src/execution/contracts.ts";
 import type { CaseScore, EvalSummary } from "./scorer.ts";
 
 export type EvalModelSpec = { provider: string; modelId: string };
+
+export type LeaderboardJudgeIdentity = {
+  kind: "none" | "heuristic" | "llm";
+  rubricId?: string;
+  model?: string;
+};
+
+/** Additive v2 metadata; every field is optional so v1 consumers keep working. */
+export type LeaderboardRunMetadata = {
+  datasetHash?: string;
+  adversarialDatasetHash?: string;
+  gitSha?: string | null;
+  nodeVersion?: string;
+  judge?: LeaderboardJudgeIdentity;
+  seed?: number;
+  epochs?: number;
+  kValues?: number[];
+  passHatK?: Record<string, number>;
+  latencyMs?: { mean: number; p50: number; p95: number };
+};
 
 /** Parses `--matrix provider/model,provider/model` into unique ordered model specs (max 8). */
 export function parseMatrixSpec(raw: string): EvalModelSpec[] {
@@ -68,7 +88,7 @@ export type LeaderboardEntry = {
   reflectionKept: number;
   reflectionDelta: number;
   results: CaseScore[];
-};
+} & LeaderboardRunMetadata;
 
 export function createLeaderboardEntry(input: {
   provider: string;
@@ -82,6 +102,8 @@ export function createLeaderboardEntry(input: {
   jsonCompliance: number;
   reflectionCandidates: number;
   reflectionKept: number;
+  now?: Date;
+  metadata?: LeaderboardRunMetadata;
 }): LeaderboardEntry {
   const semanticMatches = input.summary.results.reduce(
     (sum, result) => sum + (result.semanticMatches ?? 0),
@@ -91,7 +113,7 @@ export function createLeaderboardEntry(input: {
     provider: input.provider,
     modelId: input.modelId,
     mode: input.mode,
-    timestamp: new Date().toISOString(),
+    timestamp: (input.now ?? new Date()).toISOString(),
     casesTotal: input.summary.casesTotal,
     casesPassed: input.summary.casesPassed,
     truePositives: input.summary.truePositives,
@@ -110,13 +132,46 @@ export function createLeaderboardEntry(input: {
     reflectionKept: input.reflectionKept,
     reflectionDelta: input.reflectionKept - input.reflectionCandidates,
     results: input.summary.results,
+    ...input.metadata,
   };
 }
 
 /** Writes the provider leaderboard; live private repo diffs are never copied into eval fixtures. */
-export function writeLeaderboard(path: string, entries: readonly LeaderboardEntry[]): void {
+export function writeLeaderboard(
+  path: string,
+  entries: readonly LeaderboardEntry[],
+  opts: { schemaVersion?: 1 | 2; generatedAt?: Date } = {},
+): void {
   writeFileSync(
     path,
-    `${JSON.stringify({ schemaVersion: 1, generatedAt: new Date().toISOString(), entries }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        schemaVersion: opts.schemaVersion ?? 1,
+        generatedAt: (opts.generatedAt ?? new Date()).toISOString(),
+        entries,
+      },
+      null,
+      2,
+    )}\n`,
   );
+}
+
+export type LeaderboardFile = {
+  schemaVersion: number;
+  generatedAt: string;
+  entries: LeaderboardEntry[];
+};
+
+/** Reads v1 or v2 leaderboards; unknown schema versions are rejected. */
+export function readLeaderboard(path: string): LeaderboardFile {
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LeaderboardFile>;
+  if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) {
+    throw new Error(`unsupported leaderboard schemaVersion ${String(parsed.schemaVersion)}`);
+  }
+  if (!Array.isArray(parsed.entries)) throw new Error("leaderboard entries must be an array");
+  return {
+    schemaVersion: parsed.schemaVersion,
+    generatedAt: typeof parsed.generatedAt === "string" ? parsed.generatedAt : "",
+    entries: parsed.entries,
+  };
 }

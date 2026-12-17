@@ -7,6 +7,7 @@ import {
   computeAnchorCompliance,
   createLeaderboardEntry,
   parseMatrixSpec,
+  readLeaderboard,
   writeLeaderboard,
 } from "./leaderboard.ts";
 import { gradeWithRubric, scoreCaseWithRubric, summarizeEval } from "./scorer.ts";
@@ -146,6 +147,69 @@ test("createLeaderboardEntry aggregates reflection delta and writeLeaderboard pe
     };
     expect(parsed.schemaVersion).toBe(1);
     expect(parsed.entries).toHaveLength(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v2 metadata round-trips while v1 files remain readable", () => {
+  const scores = [
+    {
+      id: "c1",
+      category: "bug_security" as const,
+      truePositives: 1,
+      falsePositives: 0,
+      falseNegatives: 0,
+      passed: true,
+    },
+  ];
+  const entry = createLeaderboardEntry({
+    provider: "offline",
+    modelId: "offline-candidates",
+    mode: "offline",
+    summary: summarizeEval(scores),
+    costUsd: null,
+    inputTokens: null,
+    outputTokens: null,
+    anchorCompliance: 1,
+    jsonCompliance: 1,
+    reflectionCandidates: 0,
+    reflectionKept: 0,
+    now: new Date("2026-01-02T03:04:05.000Z"),
+    metadata: {
+      datasetHash: "hash",
+      adversarialDatasetHash: "adv",
+      gitSha: "abc",
+      nodeVersion: "v24.0.0",
+      judge: { kind: "heuristic", rubricId: "rubric" },
+      seed: 7,
+      epochs: 3,
+      kValues: [1, 3],
+      passHatK: { "1": 1 },
+      latencyMs: { mean: 0, p50: 0, p95: 0 },
+    },
+  });
+  const dir = mkdtempSync(join(tmpdir(), "strivon-leaderboard-v2-"));
+  try {
+    const v2 = join(dir, "v2.json");
+    writeLeaderboard(v2, [entry], {
+      schemaVersion: 2,
+      generatedAt: new Date("2026-01-02T03:04:05.000Z"),
+    });
+    const readV2 = readLeaderboard(v2);
+    expect(readV2.schemaVersion).toBe(2);
+    expect(readV2.generatedAt).toBe("2026-01-02T03:04:05.000Z");
+    expect(readV2.entries[0]).toMatchObject({
+      datasetHash: "hash",
+      seed: 7,
+      epochs: 3,
+      judge: { kind: "heuristic" },
+      timestamp: "2026-01-02T03:04:05.000Z",
+    });
+
+    const v1 = join(dir, "v1.json");
+    writeLeaderboard(v1, [entry]);
+    expect(readLeaderboard(v1).schemaVersion).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
