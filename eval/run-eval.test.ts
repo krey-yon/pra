@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { EVAL_CASES } from "./fixtures.ts";
 import {
+  compareSpecsToBaseline,
   filterCases,
   parseEvalArgs,
   parseKValues,
@@ -12,6 +13,7 @@ import {
   resolveEvalSpecs,
   resolveJudge,
 } from "./run-eval.ts";
+import type { EvalBaseline } from "./regression.ts";
 
 test("parseEvalArgs defaults to one offline epoch", () => {
   const opts = parseEvalArgs([]);
@@ -110,6 +112,41 @@ test("resolveJudge never silently falls back from the llm judge", () => {
   expect(resolveJudge({ judge: "heuristic" }, false)).toBeTypeOf("function");
   expect(() => resolveJudge({ judge: "llm" }, false)).toThrow(/requires a live/);
   expect(() => resolveJudge({ judge: "llm" }, true, "key")).toThrow(/not enabled/);
+});
+
+test("--fail-on-regression without --baseline is rejected", () => {
+  expect(() => parseEvalArgs(["--fail-on-regression"])).toThrow(/requires --baseline/);
+  expect(
+    parseEvalArgs(["--fail-on-regression", "--baseline=eval/baseline.json"]).failOnRegression,
+  ).toBe(true);
+});
+
+test("every spec in a matrix run is gated against the baseline", () => {
+  const baseline: EvalBaseline = {
+    schemaVersion: 1,
+    datasetHash: "hash",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    metrics: { recall: 1 },
+  };
+  const metrics = (recall: number) => ({
+    precision: 1,
+    recall,
+    falsePositiveRate: 0,
+    casesPassedRate: 1,
+    passHatK: { "1": 1 },
+  });
+  const comparisons = compareSpecsToBaseline(
+    [
+      { provider: "p", modelId: "good", metrics: metrics(1) },
+      { provider: "p", modelId: "bad", metrics: metrics(0.5) },
+    ],
+    baseline,
+    { datasetHash: "hash", kValues: [1] },
+  );
+  expect(comparisons.map((entry) => entry.label)).toEqual(["p/good", "p/bad"]);
+  expect(comparisons[0]!.comparison.ok).toBe(true);
+  expect(comparisons[1]!.comparison.ok).toBe(false);
+  expect(comparisons[1]!.comparison.regressions[0]!.metric).toBe("recall");
 });
 
 test("offline CLI produces a deterministic report and keeps the legacy exit code", () => {

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { Snapshot } from "../src/execution/contracts.ts";
 import type { MergeSignal } from "../src/runtime/merge-signal.ts";
-import { buildMockTools } from "./fixtures.ts";
+import { buildMockTools, EVAL_CASES } from "./fixtures.ts";
 import { evaluateChecks, wrapRecordingTools, type CheckContext } from "./checks.ts";
 
 const snapshot: Snapshot = {
@@ -75,6 +75,17 @@ test("tool checks are skipped offline and enforced live", () => {
       context({ toolCalls: [{ tool: "readFile", target: "src/a.ts", at: 0 }] }),
     )[0]?.status,
   ).toBe("failed");
+});
+
+test("tool checks are only attached to cases with repository context", () => {
+  for (const evalCase of EVAL_CASES) {
+    const toolChecks = (evalCase.checks ?? []).filter(
+      (check) => check.kind === "tool-called" || check.kind === "tool-not-called",
+    );
+    if (toolChecks.length > 0) {
+      expect(evalCase.repoFiles, `${evalCase.id} needs repoFiles for its tool checks`).toBeDefined();
+    }
+  }
 });
 
 test("finding and merge-signal checks assert end state", () => {

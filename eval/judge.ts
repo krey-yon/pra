@@ -169,6 +169,15 @@ export function normalizeJudgeVerdict(
   if (decision !== "match" && decision !== "no_match" && decision !== "uncertain") {
     throw new JudgeFormatError('decision must be "match", "no_match" or "uncertain"');
   }
+  if (decision === "match") {
+    for (const criterion of rubric.criteria) {
+      if (scores[criterion.id] < criterion.minScore) {
+        throw new JudgeFormatError(
+          `match verdict violates minScore for "${criterion.id}" (${scores[criterion.id]} < ${criterion.minScore})`,
+        );
+      }
+    }
+  }
   if (decision === "match" && expectedIndex === null) {
     throw new JudgeFormatError("a match verdict must name expected_index");
   }
@@ -238,8 +247,11 @@ export function createHeuristicJudge(rubric: JudgeRubric = DEFAULT_JUDGE_RUBRIC)
       evidence,
     };
     const total = weightedTotal(scores, rubric);
+    const meetsMinimum = rubric.criteria.every(
+      (criterion) => scores[criterion.id] >= criterion.minScore,
+    );
     const decision: JudgeVerdict["decision"] =
-      total >= rubric.matchThreshold && issue >= 2 && location >= 2
+      meetsMinimum && total >= rubric.matchThreshold && issue >= 2 && location >= 2
         ? "match"
         : total >= 0.45
           ? "uncertain"

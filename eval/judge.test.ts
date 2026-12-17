@@ -60,6 +60,16 @@ test("normalizeJudgeVerdict validates the schema and recomputes the weighted tot
   expect(() => normalizeJudgeVerdict("nope")).toThrow(JudgeFormatError);
 });
 
+test("normalizeJudgeVerdict rejects a match that violates a criterion minScore", () => {
+  // issue has minScore 2 in the default rubric.
+  const raw = { ...validRaw, scores: { ...validRaw.scores, issue: 1 } };
+  expect(() => normalizeJudgeVerdict(raw)).toThrow(/minScore/);
+  // The same low score is allowed when the verdict does not claim a match.
+  expect(normalizeJudgeVerdict({ ...raw, decision: "uncertain", expected_index: null }).decision).toBe(
+    "uncertain",
+  );
+});
+
 test("heuristic judge accepts the curated candidate and rejects an unrelated finding", async () => {
   const judge = createHeuristicJudge();
   const evalCase = caseById("sec-tenant-idor");

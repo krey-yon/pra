@@ -41,7 +41,7 @@ import {
   type EvalReportV2,
   type SpecReport,
 } from "./report.ts";
-import { compareToBaseline, DEFAULT_TOLERANCES, type EvalBaseline, type MetricName } from "./regression.ts";
+import { compareToBaseline, DEFAULT_TOLERANCES, type EvalBaseline, type MetricName, type RegressionReport } from "./regression.ts";
 import { scoreCase, summarizeEval, type CaseScore } from "./scorer.ts";
 import { bootstrapStatistic, macroPassAtK, mean, percentile } from "./stats.ts";
 import { buildTaskManifest } from "./tasks.ts";
@@ -110,7 +110,8 @@ export function parseTolerances(raw: string | undefined): Partial<Record<MetricN
   return out;
 }
 
-export function parseKValues(raw: string, epochs: number): number[] {  const values = raw
+export function parseKValues(raw: string, epochs: number): number[] {
+  const values = raw
     .split(",")
     .map((token) => token.trim())
     .filter(Boolean)
@@ -144,6 +145,11 @@ export function parseEvalArgs(argv: readonly string[]): EvalCliOptions {
   if ((provider === undefined) !== (model === undefined)) {
     throw new Error("--provider and --model must be given together");
   }
+  const baselinePath = parseArg(argv, "--baseline") ?? null;
+  const failOnRegression = hasFlag(argv, "--fail-on-regression");
+  if (failOnRegression && !baselinePath) {
+    throw new Error("--fail-on-regression requires --baseline=<path>");
+  }
 
   return {
     matrix: parseArg(argv, "--matrix"),
@@ -160,9 +166,9 @@ export function parseEvalArgs(argv: readonly string[]): EvalCliOptions {
       .filter(Boolean),
     jsonPath: optionalPath(argv, "--json", "eval/results/report.json"),
     manifestPath: optionalPath(argv, "--manifest", "eval/manifest.json"),
-    baselinePath: parseArg(argv, "--baseline") ?? null,
+    baselinePath,
     saveBaselinePath: optionalPath(argv, "--save-baseline", "eval/baseline.json"),
-    failOnRegression: hasFlag(argv, "--fail-on-regression"),
+    failOnRegression,
     tolerances: parseTolerances(parseArg(argv, "--tolerance")),
     outPath: parseArg(argv, "--out") ?? parseArg(argv, "--leaderboard") ?? null,
     quiet: hasFlag(argv, "--quiet"),
@@ -565,15 +571,49 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
   };
 }
 
-function baselineMetrics(report: SpecReport, opts: EvalCliOptions): Partial<Record<MetricName, number>> {
-  const largestK = String(Math.max(...opts.kValues));
+export type BaselineComparableMetrics = {
+  precision: number;
+  recall: number;
+  falsePositiveRate: number;
+  casesPassedRate: number;
+  passHatK: Record<string, number>;
+};
+
+export function baselineMetrics(
+  metrics: BaselineComparableMetrics,
+  kValues: readonly number[],
+): Partial<Record<MetricName, number>> {
+  const largestK = String(Math.max(...kValues));
   return {
-    precision: report.metrics.precision,
-    recall: report.metrics.recall,
-    falsePositiveRate: report.metrics.falsePositiveRate,
-    casesPassedRate: report.metrics.casesPassedRate,
-    passHatK: report.metrics.passHatK[largestK] ?? report.metrics.passHatK["1"] ?? 0,
+    precision: metrics.precision,
+    recall: metrics.recall,
+    falsePositiveRate: metrics.falsePositiveRate,
+    casesPassedRate: metrics.casesPassedRate,
+    passHatK: metrics.passHatK[largestK] ?? metrics.passHatK["1"] ?? 0,
   };
+}
+
+/**
+ * Compares every spec in a run (including matrix entries) against one baseline.
+ * Each spec is gated independently; a single regression fails the run.
+ */
+export function compareSpecsToBaseline(
+  specs: readonly { provider: string; modelId: string; metrics: BaselineComparableMetrics }[],
+  baseline: EvalBaseline,
+  opts: {
+    datasetHash: string;
+    kValues: readonly number[];
+    tolerances?: Partial<Record<MetricName, number>>;
+  },
+): { label: string; comparison: RegressionReport }[] {
+  return specs.map((spec) => ({
+    label: `${spec.provider}/${spec.modelId}`,
+    comparison: compareToBaseline(
+      { datasetHash: opts.datasetHash, metrics: baselineMetrics(spec.metrics, opts.kValues) },
+      baseline,
+      opts.tolerances,
+    ),
+  }));
 }
 
 async function main(): Promise<void> {
@@ -639,33 +679,40 @@ async function main(): Promise<void> {
   if (outPath) writeLeaderboard(outPath, entries, { schemaVersion: 2, generatedAt: now });
 
   const primary = specReports[0]!;
-  const metrics = baselineMetrics(primary, opts);
   if (opts.saveBaselinePath) {
     const baseline: EvalBaseline = {
       schemaVersion: 1,
       datasetHash: manifest.datasetHash,
       createdAt: now.toISOString(),
-      metrics,
+      metrics: baselineMetrics(primary.metrics, opts.kValues),
     };
     writeJson(opts.saveBaselinePath, baseline);
   }
   if (opts.baselinePath) {
     const baseline = JSON.parse(readFileSync(opts.baselinePath, "utf8")) as EvalBaseline;
-    const comparison = compareToBaseline(
-      { datasetHash: manifest.datasetHash, metrics },
+    const comparisons = compareSpecsToBaseline(
+      specReports.map((report) => ({
+        provider: report.model.provider,
+        modelId: report.model.modelId,
+        metrics: report.metrics,
+      })),
       baseline,
-      opts.tolerances,
+      { datasetHash: manifest.datasetHash, kValues: opts.kValues, tolerances: opts.tolerances },
     );
-    const details = comparison.regressions.map(
-      (regression) =>
-        `${regression.metric}: ${regression.baseline} -> ${regression.current} (tolerance ${regression.tolerance})`,
-    );
-    console.log(
-      `\nBaseline ${comparison.ok ? "OK" : "REGRESSION"} dataset=${comparison.datasetHashMatches ? "match" : "MISMATCH"}${
-        details.length > 0 ? `\n${details.join("\n")}` : ""
-      }`,
-    );
-    if (!comparison.ok && opts.failOnRegression) process.exitCode = 1;
+    let anyFailed = false;
+    for (const { label, comparison } of comparisons) {
+      anyFailed = anyFailed || !comparison.ok;
+      const details = comparison.regressions.map(
+        (regression) =>
+          `${regression.metric}: ${regression.baseline} -> ${regression.current} (tolerance ${regression.tolerance})`,
+      );
+      console.log(
+        `\nBaseline ${comparison.ok ? "OK" : "REGRESSION"} [${label}] dataset=${comparison.datasetHashMatches ? "match" : "MISMATCH"}${
+          details.length > 0 ? `\n${details.join("\n")}` : ""
+        }`,
+      );
+    }
+    if (anyFailed && opts.failOnRegression) process.exitCode = 1;
   }
 
   const failed =

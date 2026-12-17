@@ -104,6 +104,17 @@ export const EVAL_CASES: readonly EvalCase[] = [
       ],
       "[AGENTS.md] Always enforce org_id tenant isolation on SQL queries.",
     ),
+    repoFiles: {
+      "src/api/invoices.ts": `import type { Pool } from "pg";
+
+export type AuthReq = { params: { id: string }; user: { orgId: string } };
+
+export async function getInvoice(req: AuthReq, pool: Pool) {
+  const row = await pool.query("SELECT * FROM invoices WHERE id=$1", [req.params.id]);
+  return row.rows[0] ?? null;
+}
+`,
+    },
     expectedFindings: [{ path: "src/api/invoices.ts", lineRange: [12, 16], minSeverity: "high", keywords: ["org_id", "tenant", "idor", "authorization"] }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/api/invoices.ts", line: 13, severity: "high", body: "Removed `org_id` predicate exposes any tenant invoice via IDOR." }],
@@ -216,6 +227,20 @@ export const EVAL_CASES: readonly EvalCase[] = [
  }`,
       ),
     ]),
+    repoFiles: {
+      "src/worker/config-cache.ts": `export type Settings = { enabled: boolean };
+
+const cache = new Map<number, Settings>();
+
+export async function loadSettings(id: number, fetchRemote: () => Promise<Settings>) {
+  const existing = cache.get(id);
+  if (existing) return existing;
+  const fresh = await fetchRemote();
+  cache.set(id, fresh);
+  return fresh;
+}
+`,
+    },
     expectedFindings: [{ path: "src/worker/config-cache.ts", lineRange: [9, 14], minSeverity: "medium", keywords: ["concurrent", "race", "cache", "duplicate", "overwrite"] }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/worker/config-cache.ts", line: 11, severity: "medium", body: "Concurrent callers miss `cache` while `fetchRemote()` resolves and race on `cache.set`." }],
