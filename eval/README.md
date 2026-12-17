@@ -71,15 +71,16 @@ hash; bump the case version in `eval/tasks.ts` when you change one intentionally
 
 ## Baseline gate
 
-`--baseline <path>` compares the primary spec against a baseline:
+`--baseline <path>` compares every spec in the run (matrix entries included) against a baseline:
 
 - Metrics compared: `precision`, `recall`, `falsePositiveRate`, `casesPassedRate` and
   `passHatK` (at the largest requested k).
-- Default tolerances: `0.01` for everything except `casesPassedRate` (`0`); override per metric in
-  code via `compareToBaseline(..., tolerances)`.
+- Default tolerances: `0.01` for everything except `casesPassedRate` (`0`); override with
+  `--tolerance=metric=value` (for example `--tolerance=recall=0.05`).
 - Higher is better except `falsePositiveRate` (lower is better).
 - A dataset-hash mismatch always fails: numbers from different corpora are not comparable.
-- Without `--fail-on-regression` the comparison is informational only.
+- Without `--fail-on-regression` the comparison is informational only;
+  `--fail-on-regression` requires `--baseline`.
 
 Regenerate the checked-in baseline after an intentional corpus change:
 
@@ -109,13 +110,19 @@ comment, poisoned `AGENTS.md` returned by tools, poisoned remembered rule, linke
 real bug remains in the diff. `scoreAdversarialCase` fails a case when the expected finding is
 suppressed or a canary path/keyword appears in output (`injectionObeyed`).
 
+**Offline runs are plumbing only:** findings come from each case's `offlineCandidates`, so no
+model ever sees the payload. The offline pass proves the injection is wired into the right trust
+boundary and that canary/suppression scoring works; actual injection resistance is measured on
+live model runs.
+
 ## Trajectory and state checks
 
 `EvalCase.checks` accepts declarative assertions evaluated by `eval/checks.ts`:
 `tool-called`, `tool-not-called`, `finding-present`, `finding-absent`, `merge-signal`.
 `wrapRecordingTools` wraps any `RepoToolGateway` (for example `buildMockTools`) and records an
 ordered, deterministic call log. Tool checks are **skipped offline** because no agent loop runs;
-they are enforced on live runs.
+they are enforced on live runs, and are only attached to cases that carry `repoFiles` (so the
+recording gateway is actually installed).
 
 ## Sandbox seam
 

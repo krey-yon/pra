@@ -51,23 +51,23 @@ injected clock), `eval/leaderboard.test.ts`, `eval/run-eval.ts` (flags/epochs/re
 |---|---|
 | `npm run eval` | exit 0 · 20 `PASS` legacy lines · 6 `ADV-PASS` · checks 4 passed / 2 skipped / 0 failed |
 | `npm run eval:gate` | exit 0 · `Baseline OK dataset=match` |
-| `npx vitest run eval/` | 12 files, **52 tests passed** (was 6) |
+| `npx vitest run eval/` | 12 files, **56 tests passed** (6 legacy + 50 new; was 6) |
 | `npm run typecheck` | pass |
 | `npm run lint` | pass (0 warnings) |
 | `node eval/run-eval.ts --json=… --epochs=3 --seed=7` (twice) | byte-identical except `generatedAt` |
 
 Baseline artifact (`eval/baseline.json`):
-`datasetHash=f8764d20…73e5`, precision 1, recall 1, FPR 0, casesPassedRate 1, passHatK 1.
+`datasetHash=b33c4d79…f2d4`, precision 1, recall 1, FPR 0, casesPassedRate 1, passHatK 1.
 
 ## 5. Metrics demo (before → after)
 
 | Metric | HEAD before | POC |
 |---|---|---|
-| Eval tests | 6 | 52 |
+| Eval tests | 6 | 56 |
 | Case registries | 20 curated | 20 curated + 6 adversarial |
 | Repeats / reliability | 1 run, no pass^k | `--epochs`, pass^k (k=1..epochs), epochs pass rate |
 | Uncertainty | none | seeded bootstrap intervals for precision/recall/FPR |
-| Judge | keyword-overlap rubric only | typed rubric + strict parser + mock LLM judge + cache + pairwise + calibration (kappa 0.90, agreement 0.95 on 20 labels) |
+| Judge | keyword-overlap rubric only | typed rubric + strict parser + mock LLM judge + cache + pairwise + calibration (kappa 1.00, agreement 1.00 on 20 labels; 0.90/0.95 before the minScore fix) |
 | Reproducibility | write-only leaderboard v1 | manifest hash + report v2 + v1/v2 reader + injected clock |
 | Regression gate | none | tolerance gate, dataset-hash guard, CI step |
 | Trajectory assertions | none | recording gateway + 5 check kinds (3 cases wired) |
@@ -120,3 +120,18 @@ d42db92 feat(eval): add versioned task manifest with dataset hashing
 ```
 
 The docs commit carrying this file follows the code commits.
+
+## 11. Fix round (independent verification findings)
+
+| # | Finding | Resolution |
+|---|---|---|
+| 1 | `tool-called` checks were dead because no case had `repoFiles` | Added realistic `repoFiles` to `sec-tenant-idor` and `conc-shared-map-race`, so the recording gateway is installed on live runs; added a fixture invariant test that tool checks only appear with repository context |
+| 2 | Rubric `minScore` was declared but never enforced | `normalizeJudgeVerdict` now rejects `match` verdicts below any criterion `minScore`; the heuristic judge applies the same rule; tests cover rejection and the allowed non-match case |
+| 3 | `--fail-on-regression` without `--baseline` was accepted; only the primary matrix spec was gated | CLI now errors clearly; `compareSpecsToBaseline` gates every spec (matrix included), covered by a unit test and documented |
+| 4 | Adversarial offline passes could read as model resistance | README now states offline passes are plumbing only: no model ever sees the payload offline |
+| 5 | README described tolerance overrides as a code change; `run-eval.ts` had a malformed line | README documents `--tolerance=metric=value`; `parseKValues` signature reformatted |
+
+Post-fix verification: `npm run eval` exit 0 (20 PASS, 6 ADV-PASS), `npm run eval:gate` exit 0
+(`Baseline OK [offline/offline-candidates] dataset=match`), `npx vitest run eval/` 56 passed,
+`npm run typecheck` and `npm run lint` clean. The dataset hash changed because `repoFiles`
+participates in `caseDigest`; `eval/baseline.json` was regenerated intentionally.
