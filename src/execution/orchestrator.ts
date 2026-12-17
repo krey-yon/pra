@@ -197,6 +197,13 @@ async function performRun(
       }
     }
     if (!run.output) {
+      const budget = store.checkBudgetCap
+        ? await store.checkBudgetCap(run).catch(() => ({ allowed: true, policy: "hold" as const }))
+        : { allowed: true, policy: "hold" as const };
+      if (!budget.allowed) {
+        await store.finish(lease, "held", "monthly_budget_exceeded");
+        return;
+      }
       const output = await deps.generation.generate(run, snapshot, signal);
       signal.throwIfAborted();
       await store.saveOutput(lease, output);

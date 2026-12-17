@@ -39,6 +39,7 @@ import {
   formatContextPrompt,
 } from "./prompts.ts";
 import { factories, normalizeModelBaseUrl, withModelCompat } from "./provider-catalog.ts";
+import { resolveModelCost, roundCostUsd } from "./pricing.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
@@ -66,12 +67,21 @@ function getModel(config: ModelConfig): Model<Api> {
     .find((m) => m.id === config.modelId);
   if (known) {
     if (config.api !== undefined && config.api !== known.api) throw invalid();
+    if (
+      config.pricing !== undefined &&
+      resolveModelCost(config.provider, config.modelId, known.cost, config.pricing) === null
+    ) {
+      throw invalid();
+    }
+    const cost =
+      resolveModelCost(config.provider, config.modelId, known.cost, config.pricing) ?? known.cost;
     return withModelCompat({
       ...known,
       baseUrl:
         config.baseUrl === undefined
           ? known.baseUrl
           : normalizeModelBaseUrl(endpoint(config.baseUrl), known.api),
+      cost,
     });
   }
   if (
@@ -93,7 +103,12 @@ function getModel(config: ModelConfig): Model<Api> {
     maxTokens: config.maxTokens,
     reasoning: false,
     input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: resolveModelCost(config.provider, config.modelId, undefined, config.pricing) ?? {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    },
   });
 }
 
@@ -123,6 +138,13 @@ function addUsage(
       base.cacheWriteTokens === null && extra.cacheWriteTokens === null
         ? null
         : (base.cacheWriteTokens ?? 0) + (extra.cacheWriteTokens ?? 0),
+    costUsd:
+      base.costUsd === null ||
+      base.costUsd === undefined ||
+      extra.costUsd === null ||
+      extra.costUsd === undefined
+        ? null
+        : roundCostUsd(base.costUsd + extra.costUsd),
   };
 }
 

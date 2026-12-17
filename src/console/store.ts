@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import { AppError } from "../errors/app-error.ts";
 import { inTransaction } from "../db/transaction.ts";
 import type { ModelConfig } from "../runtime/config.ts";
+import { normalizePricing } from "../runtime/pricing.ts";
 import { rootKey, encryptValue, decryptValue } from "./crypto.ts";
 import type { GithubConnection, SavedConfiguration, Repository } from "./types.ts";
 
@@ -114,7 +115,8 @@ export class ConsoleStore {
       !value.modelId ||
       value.modelId.length > 300 ||
       !value.apiKey ||
-      value.apiKey.length > 16_384
+      value.apiKey.length > 16_384 ||
+      (value.pricing !== undefined && normalizePricing(value.pricing) === null)
     )
       throw invalidConfiguration();
     const ciphertext = encryptValue(this.key, orgId, "model", value);
@@ -203,6 +205,56 @@ export class ConsoleStore {
         id,
       ]);
     });
+  }
+  async budget(orgId: string): Promise<{
+    monthlyBudgetUsd: number | null;
+    budgetPolicy: "hold" | "fallback";
+  }> {
+    const result = await this.pool.query<{
+      monthly_budget_usd: string | null;
+      budget_policy: "hold" | "fallback";
+    }>("SELECT monthly_budget_usd,budget_policy FROM strivon.app_configuration WHERE org_id=$1", [
+      orgId,
+    ]);
+    const row = result.rows[0];
+    return {
+      monthlyBudgetUsd:
+        row?.monthly_budget_usd === null || row?.monthly_budget_usd === undefined
+          ? null
+          : Number(row.monthly_budget_usd),
+      budgetPolicy: row?.budget_policy ?? "hold",
+    };
+  }
+  async saveBudget(
+    orgId: string,
+    input: { monthlyBudgetUsd?: number | null; budgetPolicy?: "hold" | "fallback" },
+  ): Promise<void> {
+    validateBudget(input);
+    const result = await this.pool.query(
+      `UPDATE strivon.app_configuration
+       SET monthly_budget_usd=$2,
+           budget_policy=COALESCE($3,budget_policy),
+           version=version+1,updated_at=clock_timestamp()
+       WHERE org_id=$1`,
+      [orgId, input.monthlyBudgetUsd ?? null, input.budgetPolicy ?? null],
+    );
+    if (result.rowCount !== 1) throw invalidConfiguration();
+  }
+  async saveRepositoryBudget(
+    orgId: string,
+    githubId: string,
+    input: { monthlyBudgetUsd?: number | null; budgetPolicy?: "hold" | "fallback" },
+  ): Promise<void> {
+    validateBudget(input);
+    if (!/^[0-9]{1,30}$/.test(githubId)) throw invalidRepositories();
+    const result = await this.pool.query(
+      `UPDATE strivon.console_repository
+       SET monthly_budget_usd=$3,
+           budget_policy=COALESCE($4,budget_policy)
+       WHERE org_id=$1 AND github_id=$2`,
+      [orgId, githubId, input.monthlyBudgetUsd ?? null, input.budgetPolicy ?? null],
+    );
+    if (result.rowCount !== 1) throw invalidRepositories();
   }
   async repositories(orgId: string): Promise<Repository[]> {
     const result = await this.pool.query<RepositoryRow>(
@@ -383,4 +435,27 @@ function validateRepository(r: Repository): void {
     (r.description !== null && (typeof r.description !== "string" || r.description.length > 10_000))
   )
     throw invalidRepositories();
+}
+
+function validateBudget(input: {
+  monthlyBudgetUsd?: number | null;
+  budgetPolicy?: "hold" | "fallback";
+}): void {
+  if (
+    input.monthlyBudgetUsd !== undefined &&
+    input.monthlyBudgetUsd !== null &&
+    (typeof input.monthlyBudgetUsd !== "number" ||
+      !Number.isFinite(input.monthlyBudgetUsd) ||
+      input.monthlyBudgetUsd < 0 ||
+      input.monthlyBudgetUsd > 1_000_000_000)
+  ) {
+    throw invalidConfiguration();
+  }
+  if (
+    input.budgetPolicy !== undefined &&
+    input.budgetPolicy !== "hold" &&
+    input.budgetPolicy !== "fallback"
+  ) {
+    throw invalidConfiguration();
+  }
 }

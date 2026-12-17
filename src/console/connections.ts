@@ -13,14 +13,11 @@ import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
 import { createGeneration } from "../runtime/generation.ts";
 import { reviewBudget } from "../runtime/model-budget.ts";
+import { normalizePricing, resolveModelCost } from "../runtime/pricing.ts";
 import type { ModelConfig } from "../runtime/config.ts";
 import type { ConnectionServices, GithubConnection, Repository } from "./types.ts";
 
-import {
-  factories,
-  normalizeModelBaseUrl,
-  withModelCompat,
-} from "../runtime/provider-catalog.ts";
+import { factories, normalizeModelBaseUrl, withModelCompat } from "../runtime/provider-catalog.ts";
 const protocols = {
   "openai-completions": openAICompletionsApi,
   "openai-responses": openAIResponsesApi,
@@ -70,6 +67,9 @@ export function listModels(provider: string) {
     }));
 }
 function model(input: ModelConfig): Model<Api> {
+  if (input.pricing !== undefined && normalizePricing(input.pricing) === null) {
+    throw invalid("Enter valid non-negative per-million model pricing rates.");
+  }
   const presetModels = Object.hasOwn(factories, input.provider)
     ? factories[input.provider as keyof typeof factories]().getModels()
     : [];
@@ -83,7 +83,11 @@ function model(input: ModelConfig): Model<Api> {
       (input.api && input.api !== known.api)
     )
       throw invalid("Use Custom compatible endpoint to configure another model origin.");
-    return withModelCompat(known);
+    return withModelCompat({
+      ...known,
+      cost:
+        resolveModelCost(input.provider, input.modelId, known.cost, input.pricing) ?? known.cost,
+    });
   }
   if (
     !normalizedBaseUrl ||
@@ -114,7 +118,12 @@ function model(input: ModelConfig): Model<Api> {
     input: ["text"],
     contextWindow: input.contextWindow!,
     maxTokens: input.maxTokens!,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: resolveModelCost(input.provider, input.modelId, undefined, input.pricing) ?? {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    },
   });
 }
 
@@ -180,10 +189,7 @@ export function publicAddress(address: string): boolean {
 export function orderPublicAddresses(
   addresses: readonly { address: string; family: number }[],
 ): { address: string; family: number }[] {
-  return [
-    ...addresses.filter((a) => a.family === 4),
-    ...addresses.filter((a) => a.family !== 4),
-  ];
+  return [...addresses.filter((a) => a.family === 4), ...addresses.filter((a) => a.family !== 4)];
 }
 
 function pinnedFetch(endpoint: Awaited<ReturnType<typeof publicModelEndpoint>>): typeof fetch {
@@ -467,7 +473,11 @@ export function createConnectionServices(
         logError(
           `provider_test_failed:${input.provider}:${selected.api}${detail ? `:${detail.replace(/\s+/g, " ").trim().slice(0, 180)}` : ""}`,
         );
-        if (/\b(401|403)\b|invalid[_ ]?api[_ ]?key|authentication|unauthorized|permission[_ ]?denied/i.test(detail)) {
+        if (
+          /\b(401|403)\b|invalid[_ ]?api[_ ]?key|authentication|unauthorized|permission[_ ]?denied/i.test(
+            detail,
+          )
+        ) {
           throw new AppError(
             "provider_test_failed",
             "Authentication failed. Check that your API key is valid and has access to this model.",
@@ -479,7 +489,9 @@ export function createConnectionServices(
             "Model ID was not found on this provider. Check the exact model ID or pick another model.",
           );
         }
-        if (/\b(429|502|503|504)\b|UNAVAILABLE|overloaded|high demand|rate[_ ]?limit/i.test(detail)) {
+        if (
+          /\b(429|502|503|504)\b|UNAVAILABLE|overloaded|high demand|rate[_ ]?limit/i.test(detail)
+        ) {
           throw new AppError(
             "provider_test_failed",
             "The provider is temporarily unavailable or rate-limited. Retry shortly or pick another model.",

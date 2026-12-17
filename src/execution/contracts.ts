@@ -65,6 +65,7 @@ export type ModelUsage = {
   outputTokens: number | null;
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
+  costUsd?: number | null;
 };
 export type GeneratedOutput = {
   body: string;

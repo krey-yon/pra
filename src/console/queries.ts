@@ -7,6 +7,43 @@ export class ConsoleQueries {
     this.pool = pool;
   }
 
+  async repositorySpend(orgId: string): Promise<
+    {
+      owner: string;
+      name: string;
+      monthlyBudgetUsd: number | null;
+      budgetPolicy: "hold" | "fallback";
+      monthlySpendUsd: number | null;
+    }[]
+  > {
+    const result = await this.pool.query(
+      `SELECT cr.owner,cr.name,
+              cr.monthly_budget_usd,
+              cr.budget_policy,
+              COALESCE(sum(CASE WHEN (r.output->'usage'->>'costUsd') ~ '^[0-9]+(\\.[0-9]+)?$'
+                THEN (r.output->'usage'->>'costUsd')::numeric ELSE 0 END),0)::text AS month_cost,
+              count(*) FILTER (WHERE r.output->'usage'->>'costUsd' IS NOT NULL
+                AND r.output->'usage'->>'costUsd' <> 'null')::int AS priced_runs
+       FROM strivon.console_repository cr
+       LEFT JOIN strivon.review_run r ON r.source_host='github.com'
+         AND r.installation_id=cr.installation_id AND r.owner=cr.owner AND r.name=r.repository
+         AND r.command='review' AND r.status='completed'
+         AND r.queued_at >= date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+       WHERE cr.org_id=$1
+       GROUP BY cr.owner,cr.name,cr.monthly_budget_usd,cr.budget_policy`,
+      [orgId],
+    );
+    return result.rows.map((row: Record<string, unknown>) => ({
+      owner: String(row.owner),
+      name: String(row.name),
+      monthlyBudgetUsd:
+        row.monthly_budget_usd === null || row.monthly_budget_usd === undefined
+          ? null
+          : Number(row.monthly_budget_usd),
+      budgetPolicy: row.budget_policy === "fallback" ? ("fallback" as const) : ("hold" as const),
+      monthlySpendUsd: Number(row.priced_runs) > 0 ? Number(row.month_cost) : null,
+    }));
+  }
   async reviews(orgId: string, days = 30) {
     const result = await this.pool.query(
       `SELECT r.id,r.owner,r.repository,r.pr_number,r.command,r.status,r.head_sha,
@@ -72,7 +109,11 @@ export class ConsoleQueries {
       COALESCE(sum((r.output->'usage'->>'inputTokens')::bigint),0)::text AS input_tokens,
       COALESCE(sum((r.output->'usage'->>'outputTokens')::bigint),0)::text AS output_tokens,
       count(*) FILTER (WHERE r.output->'usage'->>'inputTokens' IS NOT NULL)::int AS known_usage,
-      count(*) FILTER (WHERE r.output IS NOT NULL)::int AS generated
+      count(*) FILTER (WHERE r.output IS NOT NULL)::int AS generated,
+      COALESCE(sum(CASE WHEN (r.output->'usage'->>'costUsd') ~ '^[0-9]+(\\.[0-9]+)?$'
+        THEN (r.output->'usage'->>'costUsd')::numeric ELSE 0 END),0)::text AS cost_usd,
+      count(*) FILTER (WHERE r.output->'usage'->>'costUsd' IS NOT NULL
+        AND r.output->'usage'->>'costUsd' <> 'null')::int AS priced_runs
       FROM strivon.review_run r WHERE ${scope} AND r.queued_at>=clock_timestamp()-make_interval(days=>$2)`,
       [orgId, days],
     );
@@ -99,6 +140,15 @@ export class ConsoleQueries {
        AND r.published_at>=clock_timestamp()-make_interval(days=>$2) GROUP BY 1`,
       [orgId, days],
     );
+    const monthlySpend = await this.pool.query<{ month_cost: string; priced_runs: number }>(
+      `SELECT COALESCE(sum(CASE WHEN (r.output->'usage'->>'costUsd') ~ '^[0-9]+(\\.[0-9]+)?$'
+         THEN (r.output->'usage'->>'costUsd')::numeric ELSE 0 END),0)::text AS month_cost,
+         count(*) FILTER (WHERE r.output->'usage'->>'costUsd' IS NOT NULL
+           AND r.output->'usage'->>'costUsd' <> 'null')::int AS priced_runs
+       FROM strivon.review_run r WHERE ${scope} AND r.command='review' AND r.status='completed'
+         AND r.queued_at >= date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
+      [orgId],
+    );
     const queue = await this.pool.query(
       `SELECT r.status,count(*)::int AS count FROM strivon.review_run r
        WHERE ${scope} AND r.status IN ('queued','running','prepared','publishing','reconciling','held') GROUP BY r.status`,
@@ -111,7 +161,7 @@ export class ConsoleQueries {
         completionRate: r.eligible ? r.published_reviews / r.eligible : null,
         p95LatencySeconds: r.p95 === null ? null : Number(r.p95),
         publishedFindings: r.findings,
-        estimatedCostUsd: null,
+        estimatedCostUsd: r.priced_runs > 0 ? Number(r.cost_usd) : null,
         activeRepositories: repos.rows[0].active,
         enabledRepositories: repos.rows[0].enabled,
         inputTokens: Number(r.input_tokens),
@@ -122,10 +172,14 @@ export class ConsoleQueries {
       severityDistribution: severities.rows,
       queue: queue.rows,
       recentRuns: (await this.reviews(orgId, days)).slice(0, 12),
+      monthlySpendUsd:
+        (monthlySpend.rows[0]?.priced_runs ?? 0) > 0
+          ? Number(monthlySpend.rows[0]?.month_cost ?? 0)
+          : null,
       days,
       asOf: new Date().toISOString(),
       usageNote:
-        "Usage covers saved successful model responses; failed attempts may have unknown usage. Pricing is not configured.",
+        "Usage covers saved successful model responses; failed attempts may have unknown usage. Cost is Unavailable when model pricing is not configured.",
     };
   }
 }

@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
+import { roundCostUsd } from "./pricing.ts";
 import type { ModelUsage, RepoToolGateway } from "../execution/contracts.ts";
 
 export type CompleteFn = (
@@ -65,16 +66,54 @@ const repoToolSchemas: Tool[] = [
   },
 ];
 
+/** Computes USD cost from the provider-reported cost snapshot or configured/known model rates. */
+export function computeUsageCostUsd(
+  result: Pick<AssistantMessage, "usage">,
+  model: Pick<Model<Api>, "cost">,
+): number | null {
+  const u = result.usage;
+  if (!u) return null;
+  const reported = (u as { cost?: { total?: unknown } }).cost;
+  if (
+    reported &&
+    typeof reported.total === "number" &&
+    Number.isFinite(reported.total) &&
+    reported.total > 0
+  ) {
+    return roundCostUsd(reported.total);
+  }
+  const rates = model.cost;
+  const hasKnownRates =
+    rates &&
+    [rates.input, rates.output, rates.cacheRead, rates.cacheWrite].some(
+      (value) => typeof value === "number" && Number.isFinite(value) && value > 0,
+    );
+  if (!hasKnownRates) return null;
+  const tokens = [u.input, u.output, u.cacheRead, u.cacheWrite];
+  if (tokens.some((value) => typeof value !== "number" || !Number.isFinite(value) || value < 0)) {
+    return null;
+  }
+  const total =
+    (u.input * rates.input +
+      u.output * rates.output +
+      u.cacheRead * rates.cacheRead +
+      u.cacheWrite * rates.cacheWrite) /
+    1_000_000;
+  return roundCostUsd(total);
+}
+
 export function mergeUsage(
   existing: ModelUsage | null,
   result: AssistantMessage,
   provider: string,
   modelId: string,
+  model?: Pick<Model<Api>, "cost">,
 ): ModelUsage {
   const u = result.usage;
   const known = u !== undefined && u.input + u.output + u.cacheRead + u.cacheWrite > 0;
   const val = (n: unknown) =>
     known && typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const costUsd = model ? computeUsageCostUsd(result, model) : null;
   const next: ModelUsage = {
     provider,
     model: modelId,
@@ -83,10 +122,15 @@ export function mergeUsage(
     outputTokens: val(u?.output),
     cacheReadTokens: val(u?.cacheRead),
     cacheWriteTokens: val(u?.cacheWrite),
+    costUsd,
   };
   if (!existing) return next;
   const sum = (a: number | null, b: number | null) =>
     a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+  const combinedCost =
+    existing.costUsd === null || existing.costUsd === undefined || costUsd === null
+      ? null
+      : roundCostUsd(existing.costUsd + costUsd);
   return {
     provider,
     model: modelId,
@@ -95,6 +139,7 @@ export function mergeUsage(
     outputTokens: sum(existing.outputTokens, next.outputTokens),
     cacheReadTokens: sum(existing.cacheReadTokens, next.cacheReadTokens),
     cacheWriteTokens: sum(existing.cacheWriteTokens, next.cacheWriteTokens),
+    costUsd: combinedCost,
   };
 }
 
@@ -317,7 +362,7 @@ export async function runBoundedAgentLoop(options: {
       throw new AppError("model_request_failed", "model request failed");
     }
 
-    usage = mergeUsage(usage, result, provider, modelId);
+    usage = mergeUsage(usage, result, provider, modelId, model);
     lastResolvedModel = result.responseModel ?? result.model ?? lastResolvedModel;
 
     if (result.stopReason === "toolUse" && toolsEnabled && !isFinalTurn) {

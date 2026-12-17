@@ -1,6 +1,7 @@
 import { createPrivateKey } from "node:crypto";
 import { AppError } from "../errors/app-error.ts";
 import { resolveHostSecret } from "../config/host-secret.ts";
+import type { ModelPricing } from "./pricing.ts";
 
 export type ModelConfig = {
   provider: string;
@@ -10,6 +11,7 @@ export type ModelConfig = {
   api?: string;
   contextWindow?: number;
   maxTokens?: number;
+  pricing?: ModelPricing;
 };
 export type RuntimeConfig = { appId: string; privateKey: string; model: ModelConfig };
 export function loadRuntimeConfig(env: NodeJS.ProcessEnv): RuntimeConfig {

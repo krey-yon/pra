@@ -13,7 +13,7 @@ import type {
   Snapshot,
 } from "../execution/contracts.ts";
 import { logInfo } from "../log/log.ts";
-import { runBoundedAgentLoop } from "./agent-loop.ts";
+import { computeUsageCostUsd, runBoundedAgentLoop } from "./agent-loop.ts";
 import { extractJsonObject, isContiguousHunkSpan } from "./line-anchor.ts";
 import { computeFindingContentIdentity, fingerprintFinding } from "./memory.ts";
 import { buildVerifySystemPrompt } from "./prompts.ts";
@@ -365,6 +365,7 @@ ${f.patch.slice(0, 8_000)}`,
           outputTokens: u.output,
           cacheReadTokens: u.cacheRead,
           cacheWriteTokens: u.cacheWrite,
+          costUsd: computeUsageCostUsd(result, model),
         });
       }
       return text;
@@ -428,6 +429,13 @@ function addVerifierUsage(base: ModelUsage | null, extra: ModelUsage): ModelUsag
   if (!base) return extra;
   const sum = (a: number | null, b: number | null) =>
     a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+  const combinedCost =
+    base.costUsd === null ||
+    base.costUsd === undefined ||
+    extra.costUsd === null ||
+    extra.costUsd === undefined
+      ? null
+      : Math.round((base.costUsd + extra.costUsd) * 1_000_000) / 1_000_000;
   return {
     provider: base.provider,
     model: base.model,
@@ -436,5 +444,6 @@ function addVerifierUsage(base: ModelUsage | null, extra: ModelUsage): ModelUsag
     outputTokens: sum(base.outputTokens, extra.outputTokens),
     cacheReadTokens: sum(base.cacheReadTokens, extra.cacheReadTokens),
     cacheWriteTokens: sum(base.cacheWriteTokens, extra.cacheWriteTokens),
+    costUsd: combinedCost,
   };
 }

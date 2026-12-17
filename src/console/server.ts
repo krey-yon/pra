@@ -335,11 +335,54 @@ export class ConsoleServer {
             row.model.modelId === c.model?.modelId &&
             (row.model.baseUrl ?? "") === (c.model?.baseUrl ?? ""),
         })),
+        budget: await this.store.budget(org),
         network: {
           ...(await this.network.get()),
           environmentUrl: this.options.publicBaseUrl ?? null,
           managedHttps: Boolean(this.options.managedHttps),
         },
+      });
+      return;
+    }
+    if (method === "POST" && path === "/api/settings/budget") {
+      const data = await body(req);
+      const monthlyBudgetUsd = optionalString(data.monthlyBudgetUsd, 40);
+      const parsedBudget = monthlyBudgetUsd === undefined ? null : Number(monthlyBudgetUsd);
+      if (parsedBudget !== null && (!Number.isFinite(parsedBudget) || parsedBudget < 0))
+        throw invalid("Enter a valid non-negative monthly budget in USD.");
+      const policy = optionalString(data.budgetPolicy, 20);
+      if (policy !== undefined && policy !== "hold" && policy !== "fallback")
+        throw invalid("Choose hold or fallback budget policy.");
+      await this.store.saveBudget(org, {
+        monthlyBudgetUsd: parsedBudget,
+        ...(policy ? { budgetPolicy: policy } : {}),
+      });
+      this.json(res, 200, { budget: await this.store.budget(org) });
+      return;
+    }
+    if (method === "POST" && path === "/api/repositories/budget") {
+      const data = await body(req);
+      const githubId = field(data, "githubId", 30);
+      if (!/^[0-9]{1,30}$/.test(githubId)) throw invalid("Select a valid repository.");
+      const monthlyBudgetUsdRaw = optionalString(data.monthlyBudgetUsd, 40);
+      const parsedBudget = monthlyBudgetUsdRaw === undefined ? null : Number(monthlyBudgetUsdRaw);
+      if (parsedBudget !== null && (!Number.isFinite(parsedBudget) || parsedBudget < 0))
+        throw invalid("Enter a valid non-negative monthly budget in USD.");
+      const policy = optionalString(data.budgetPolicy, 20);
+      if (policy !== undefined && policy !== "hold" && policy !== "fallback")
+        throw invalid("Choose hold or fallback budget policy.");
+      await this.store.saveRepositoryBudget(org, githubId, {
+        monthlyBudgetUsd: parsedBudget,
+        ...(policy ? { budgetPolicy: policy } : {}),
+      });
+      const spends = await this.queries.repositorySpend(org);
+      this.json(res, 200, {
+        repositories: (await this.store.repositories(org)).map((repo) => ({
+          ...repo,
+          ...spendFor(
+            spends.find((spend) => spend.owner === repo.owner && spend.name === repo.name),
+          ),
+        })),
       });
       return;
     }
@@ -441,7 +484,15 @@ export class ConsoleServer {
       return;
     }
     if (method === "GET" && path === "/api/repositories") {
-      this.json(res, 200, { repositories: await this.store.repositories(org) });
+      const spends = await this.queries.repositorySpend(org);
+      this.json(res, 200, {
+        repositories: (await this.store.repositories(org)).map((repo) => ({
+          ...repo,
+          ...spendFor(
+            spends.find((spend) => spend.owner === repo.owner && spend.name === repo.name),
+          ),
+        })),
+      });
       return;
     }
     if (method === "POST" && path === "/api/repositories") {
@@ -453,7 +504,15 @@ export class ConsoleServer {
       )
         throw invalid("Select valid repositories from your installation.");
       await this.store.selectRepositories(org, data.ids as string[]);
-      this.json(res, 200, { repositories: await this.store.repositories(org) });
+      const spends = await this.queries.repositorySpend(org);
+      this.json(res, 200, {
+        repositories: (await this.store.repositories(org)).map((repo) => ({
+          ...repo,
+          ...spendFor(
+            spends.find((spend) => spend.owner === repo.owner && spend.name === repo.name),
+          ),
+        })),
+      });
       return;
     }
     if (method === "POST" && path === "/api/setup/complete") {
@@ -581,6 +640,23 @@ function cookies(value: string | undefined): Record<string, string> {
     }
   }
   return result;
+}
+function spendFor(
+  spend:
+    | {
+        monthlyBudgetUsd: number | null;
+        budgetPolicy: "hold" | "fallback";
+        monthlySpendUsd: number | null;
+      }
+    | undefined,
+) {
+  return spend
+    ? {
+        monthlyBudgetUsd: spend.monthlyBudgetUsd,
+        budgetPolicy: spend.budgetPolicy,
+        monthlySpendUsd: spend.monthlySpendUsd,
+      }
+    : { monthlyBudgetUsd: null, budgetPolicy: "hold" as const, monthlySpendUsd: null };
 }
 function setup(c: SavedConfiguration) {
   return {
