@@ -254,6 +254,7 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
         provider: config.provider,
         modelId: config.modelId,
         repoTools: snapshot.repoTools,
+        trace: snapshot.trace,
         signal,
       });
 
@@ -364,6 +365,7 @@ async function generateReview(options: {
       provider: config.provider,
       modelId: config.modelId,
       repoTools: snapshot.repoTools,
+      trace: snapshot.trace,
       signal,
     });
     if (!res.text.trim() || res.text.length > 30_000) throw outputError();
@@ -406,6 +408,7 @@ async function generateReview(options: {
         provider: config.provider,
         modelId: config.modelId,
         repoTools: snapshot.repoTools,
+        trace: snapshot.trace,
         signal,
       });
       if (!res.text.trim() || res.text.length > 30_000) throw outputError();

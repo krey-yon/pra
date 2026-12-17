@@ -50,6 +50,26 @@ const EVENTS: Record<string, { label: string; tone: EventTone; description: stri
     tone: "warning",
     description: "GitHub publication could not be confirmed. The worker will reconcile the result.",
   },
+  stage_completed: {
+    label: "Stage completed",
+    tone: "accent",
+    description: "A pipeline stage finished with latency and usage metrics.",
+  },
+  agent_turn: {
+    label: "Agent turn",
+    tone: "accent",
+    description: "The review agent completed one ReAct reasoning turn.",
+  },
+  repo_tool_call: {
+    label: "Repository tool call",
+    tone: "neutral",
+    description: "The agent inspected repository code with a bounded read-only tool.",
+  },
+  verifier_decision: {
+    label: "Verifier decision",
+    tone: "warning",
+    description: "The adversarial verification gate kept or dropped candidate findings.",
+  },
   publication_not_sent: {
     label: "Publication not sent",
     tone: "warning",

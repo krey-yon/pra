@@ -128,6 +128,29 @@ async function performRun(
     await store.finish(lease, "held", "untrusted_fork_or_draft");
     return;
   }
+  let traceChain: Promise<void> = Promise.resolve();
+  const traceSink = deps.recordRunEvent
+    ? (event: string, payload: Record<string, unknown>) => {
+        traceChain = traceChain
+          .then(() => deps.recordRunEvent!(run.id, event, payload))
+          .catch(() => {});
+      }
+    : undefined;
+  const emitStage = (stage: string, startedAt: number, extra: Record<string, unknown> = {}) => {
+    traceSink?.("stage_completed", {
+      stage,
+      latencyMs: Date.now() - startedAt,
+      ...extra,
+    });
+  };
+  const flushTrace = () => traceChain.catch(() => {});
+  const performStartedAt = Date.now();
+  snapshot.trace = traceSink;
+  emitStage("context", performStartedAt, {
+    files: snapshot.files.length,
+    partial: snapshot.partial,
+  });
+
   if (run.command === "checks" && run.dedupeKey.startsWith("auto:checks:")) {
     const policy = snapshot.repoPolicy;
     if (!policy?.autoDiagnoseCi) {
@@ -202,9 +225,19 @@ async function performRun(
         : { allowed: true, policy: "hold" as const };
       if (!budget.allowed) {
         await store.finish(lease, "held", "monthly_budget_exceeded");
+        await flushTrace();
         return;
       }
+      const generationStartedAt = Date.now();
       const output = await deps.generation.generate(run, snapshot, signal);
+      emitStage("generation", generationStartedAt, {
+        findings: output.findings.length,
+        annotations: output.annotationFindings?.length ?? 0,
+        inputTokens: output.usage?.inputTokens ?? null,
+        outputTokens: output.usage?.outputTokens ?? null,
+        costUsd: output.usage?.costUsd ?? null,
+      });
+      await flushTrace();
       signal.throwIfAborted();
       await store.saveOutput(lease, output);
     }
@@ -223,7 +256,10 @@ async function performRun(
   const publication = await store.preparePublication(lease);
   if (!publication) throw new AppError("publication_blocked", "publication gate is occupied");
   if (signal.aborted) throw new PublicationNotSent("execution_aborted");
+  const publishStartedAt = Date.now();
   const externalId = await deps.scm.publish(run, run.output!, publication.marker, signal);
+  emitStage("publication", publishStartedAt, { command: run.command });
+  await flushTrace();
   await store.acknowledge(lease, externalId);
   logInfo(`run_completed:${runTag(run)}:findings=${run.output?.findings.length ?? 0}`);
   if (run.command === "review" && run.output) {

@@ -13,7 +13,8 @@ import {
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
 import { roundCostUsd } from "./pricing.ts";
-import type { ModelUsage, RepoToolGateway } from "../execution/contracts.ts";
+import type { ModelUsage, RepoToolGateway, Snapshot } from "../execution/contracts.ts";
+import { emitTrace } from "./trace.ts";
 
 export type CompleteFn = (
   model: Model<Api>,
@@ -290,6 +291,7 @@ export async function runBoundedAgentLoop(options: {
   provider: string;
   modelId: string;
   repoTools?: RepoToolGateway;
+  trace?: Snapshot["trace"];
   signal: AbortSignal;
 }): Promise<{
   text: string;
@@ -308,6 +310,7 @@ export async function runBoundedAgentLoop(options: {
     provider,
     modelId,
     repoTools,
+    trace,
     signal,
   } = options;
 
@@ -320,6 +323,7 @@ export async function runBoundedAgentLoop(options: {
 
   for (let turn = 0; turn < effectiveMaxTurns; turn++) {
     if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+    const turnStartedAt = Date.now();
     const isFinalTurn = turn === effectiveMaxTurns - 1;
     if (toolsEnabled && isFinalTurn && turn > 0) {
       messages.push({
@@ -370,15 +374,41 @@ export async function runBoundedAgentLoop(options: {
       if (toolCalls.length === 0) {
         throw new AppError("invalid_model_output", "model did not produce a complete response");
       }
+      emitTrace(trace, "agent_turn", {
+        turn,
+        stopReason: "toolUse",
+        latencyMs: Date.now() - turnStartedAt,
+        inputTokens: result.usage?.input ?? null,
+        outputTokens: result.usage?.output ?? null,
+        toolCalls: toolCalls.slice(0, 6).map((c) => c.name),
+      });
       messages.push(result);
       for (const call of toolCalls.slice(0, 6)) {
+        const toolStartedAt = Date.now();
         const resMsg = await executeRepoTool(call, repoTools, signal);
+        const args = (call.arguments ?? {}) as Record<string, unknown>;
+        const target =
+          typeof args.path === "string"
+            ? args.path.slice(0, 160)
+            : typeof args.query === "string"
+              ? args.query.slice(0, 120)
+              : typeof args.pathPrefix === "string"
+                ? args.pathPrefix.slice(0, 120)
+                : "";
+        const resultText = resMsg.content
+          .filter((c) => c.type === "text")
+          .map((c) => c.text)
+          .join("\n");
+        emitTrace(trace, "repo_tool_call", {
+          turn,
+          tool: call.name,
+          target,
+          ok: !resMsg.isError,
+          latencyMs: Date.now() - toolStartedAt,
+          chars: resultText.length,
+        });
         if (!resMsg.isError && toolEvidence.length < 16) {
-          const text = resMsg.content
-            .filter((c) => c.type === "text")
-            .map((c) => c.text)
-            .join("\n");
-          if (text) toolEvidence.push(text.slice(0, 2_400));
+          if (resultText) toolEvidence.push(resultText.slice(0, 2_400));
         }
         messages.push(resMsg);
       }
@@ -396,6 +426,13 @@ export async function runBoundedAgentLoop(options: {
       .filter((c) => c.type === "text")
       .map((c) => c.text)
       .join("\n");
+    emitTrace(trace, "agent_turn", {
+      turn,
+      stopReason: "stop",
+      latencyMs: Date.now() - turnStartedAt,
+      inputTokens: result.usage?.input ?? null,
+      outputTokens: result.usage?.output ?? null,
+    });
     return { text, resolvedModel: lastResolvedModel, usage, toolEvidence };
   }
 

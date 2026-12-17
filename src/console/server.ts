@@ -577,6 +577,12 @@ export class ConsoleServer {
       this.json(res, 200, { activity: await this.queries.activity(org) });
       return;
     }
+    const timeline = /^\/api\/reviews\/([a-f0-9-]{36})\/timeline$/i.exec(path);
+    if (method === "GET" && timeline) {
+      const runId = timeline[1]!.toLowerCase();
+      this.json(res, 200, { runId, events: await this.queries.runTimeline(org, runId) });
+      return;
+    }
     const tree = /^\/api\/repositories\/([0-9]{1,30})\/tree$/.exec(path);
     if (method === "GET" && tree) {
       const repo = (await this.store.repositories(org)).find((r) => r.githubId === tree[1]);

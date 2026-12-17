@@ -118,6 +118,13 @@ export interface ReviewRun {
   githubUrl: string;
 }
 
+export interface RunTimelineEvent {
+  sequence: number;
+  event: string;
+  occurredAt: string | null;
+  payload: Record<string, unknown>;
+}
+
 export interface FindingItem {
   id: string;
   runId: string;

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Drawer } from "@astryxdesign/core/Drawer";
@@ -9,8 +10,8 @@ import { Table, proportional, type TableColumn } from "@astryxdesign/core/Table"
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
-import { fmtDateTime, fmtNumber, safeGithubUrl } from "../api.ts";
-import type { ReviewRun } from "../types.ts";
+import { apiFetch, fmtDateTime, fmtNumber, safeGithubUrl } from "../api.ts";
+import type { ReviewRun, RunTimelineEvent } from "../types.ts";
 import {
   KeyValueRow,
   ResponsiveTable,
@@ -137,6 +138,16 @@ export function ReviewRunsTable({
   );
 }
 
+function stringField(payload: Record<string, unknown>, key: string, fallback = "—"): string {
+  const value = payload[key];
+  return typeof value === "string" || typeof value === "number" ? String(value) : fallback;
+}
+
+function numberField(payload: Record<string, unknown>, key: string): number | null {
+  const value = payload[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 export function ReviewRunDrawer({
   run,
   onClose,
@@ -146,6 +157,40 @@ export function ReviewRunDrawer({
   readonly onClose: () => void;
   readonly onViewFindings?: () => void;
 }) {
+  const [events, setEvents] = useState<RunTimelineEvent[]>([]);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState("");
+  const runId = run?.id ?? null;
+
+  useEffect(() => {
+    if (!runId) {
+      setEvents([]);
+      setTimelineError("");
+      return;
+    }
+    let cancelled = false;
+    setTimelineLoading(true);
+    setTimelineError("");
+    void apiFetch<{ events: RunTimelineEvent[] }>(
+      `/api/reviews/${encodeURIComponent(runId)}/timeline`,
+    )
+      .then((res) => {
+        if (!cancelled) setEvents(Array.isArray(res.events) ? res.events : []);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setEvents([]);
+          setTimelineError(err instanceof Error ? err.message : "Could not load timeline.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setTimelineLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runId]);
+
   return (
     <Drawer
       isOpen={run !== null}
@@ -189,6 +234,107 @@ export function ReviewRunDrawer({
               }
             />
             <KeyValueRow label="Findings" value={fmtNumber(run.findings)} />
+          </VStack>
+
+          <Divider />
+
+          <VStack gap={2}>
+            <Heading level={3}>Execution trace</Heading>
+            {timelineLoading ? (
+              <Text size="sm" color="secondary">
+                Loading timeline…
+              </Text>
+            ) : timelineError ? (
+              <Text size="sm" color="secondary">
+                {timelineError}
+              </Text>
+            ) : events.length === 0 ? (
+              <Text size="sm" color="secondary">
+                No trace events recorded for this run yet.
+              </Text>
+            ) : (
+              <VStack gap={2}>
+                {events.map((entry) => {
+                  const payload = entry.payload;
+                  const latency = numberField(payload, "latencyMs");
+                  const isAgent = entry.event === "agent_turn";
+                  const isTool = entry.event === "repo_tool_call";
+                  const isVerifier = entry.event === "verifier_decision";
+                  const isStage = entry.event === "stage_completed";
+                  const dropped = Array.isArray(payload.droppedFindings)
+                    ? (payload.droppedFindings as unknown[]).filter(
+                        (item): item is Record<string, unknown> =>
+                          typeof item === "object" && item !== null,
+                      )
+                    : [];
+                  return (
+                    <VStack
+                      key={entry.sequence}
+                      gap={0.5}
+                      hAlign="start"
+                      className="strivon-trace-step"
+                    >
+                      <HStack gap={2} vAlign="center" wrap="wrap">
+                        <Token size="sm" label={entry.event.replaceAll("_", " ")} />
+                        {isAgent ? (
+                          <Text size="sm" hasTabularNumbers>
+                            Turn {Number(payload.turn ?? 0) + 1} ·{" "}
+                            {stringField(payload, "stopReason")}
+                            {latency !== null ? ` · ${latency}ms` : ""} ·{" "}
+                            {numberField(payload, "inputTokens") ?? "—"} in /{" "}
+                            {numberField(payload, "outputTokens") ?? "—"} out
+                          </Text>
+                        ) : isTool ? (
+                          <Text size="sm" hasTabularNumbers>
+                            <Text type="code" size="sm">
+                              {stringField(payload, "tool")}
+                            </Text>{" "}
+                            {stringField(payload, "target")} ·{" "}
+                            {payload.ok === false ? "failed" : "ok"}
+                            {latency !== null ? ` · ${latency}ms` : ""} ·{" "}
+                            {numberField(payload, "chars") ?? 0} chars
+                          </Text>
+                        ) : isVerifier ? (
+                          <Text size="sm" hasTabularNumbers>
+                            Kept {numberField(payload, "kept") ?? 0} · dropped{" "}
+                            {numberField(payload, "dropped") ?? 0}
+                            {payload.degraded === true ? " · degraded (malformed JSON)" : ""}
+                          </Text>
+                        ) : isStage ? (
+                          <Text size="sm" hasTabularNumbers>
+                            {stringField(payload, "stage")}
+                            {latency !== null ? ` · ${latency}ms` : ""}
+                            {payload.files !== undefined
+                              ? ` · ${stringField(payload, "files")} files`
+                              : ""}
+                            {payload.findings !== undefined
+                              ? ` · ${stringField(payload, "findings")} findings`
+                              : ""}
+                          </Text>
+                        ) : (
+                          <Text size="sm" color="secondary">
+                            {entry.occurredAt ? fmtDateTime(entry.occurredAt) : ""}
+                          </Text>
+                        )}
+                      </HStack>
+                      {isVerifier && dropped.length > 0 ? (
+                        <VStack gap={0.5} hAlign="start">
+                          {dropped.map((item, index) => (
+                            <Text key={index} size="sm" color="secondary">
+                              Dropped:{" "}
+                              <Text type="code" size="sm">
+                                {stringField(item, "path")}:{stringField(item, "line")}
+                              </Text>{" "}
+                              — {stringField(item, "reason", "rejected")}
+                            </Text>
+                          ))}
+                        </VStack>
+                      ) : null}
+                    </VStack>
+                  );
+                })}
+              </VStack>
+            )}
           </VStack>
 
           {safeGithubUrl(run.githubUrl) ? (

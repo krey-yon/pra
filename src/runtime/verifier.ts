@@ -18,6 +18,7 @@ import { extractJsonObject, isContiguousHunkSpan } from "./line-anchor.ts";
 import { computeFindingContentIdentity, fingerprintFinding } from "./memory.ts";
 import { buildVerifySystemPrompt } from "./prompts.ts";
 import { DEFAULT_REPO_POLICY, severityAtLeast } from "./repo-policy.ts";
+import { emitTrace } from "./trace.ts";
 
 const severityWeight: Record<Finding["severity"], number> = {
   high: 3,
@@ -219,6 +220,8 @@ type VerifierDecision = {
   keep: boolean;
   severity?: Finding["severity"];
   confidence?: FindingConfidence;
+  reason?: string;
+  evidenceStatus?: string;
 };
 
 // Helper kept explicit so callers receive a Map keyed by candidate index.
@@ -246,7 +249,13 @@ function mapDecisions(text: string): Map<number, VerifierDecision> {
         item.confidence === "low" || item.confidence === "medium" || item.confidence === "high"
           ? item.confidence
           : undefined;
-      decisionByIndex.set(item.index, { keep, severity: sev, confidence });
+      decisionByIndex.set(item.index, {
+        keep,
+        severity: sev,
+        confidence,
+        ...(typeof item.reason === "string" ? { reason: item.reason.slice(0, 200) } : {}),
+        ...(evidenceStatus ? { evidenceStatus: evidenceStatus.slice(0, 40) } : {}),
+      });
     }
   }
   return decisionByIndex;
@@ -312,6 +321,7 @@ ${f.patch.slice(0, 8_000)}`,
     .join("\n\n");
 
   const repoTools = snapshot.repoTools;
+  const trace = snapshot.trace;
   let usageDelta: ModelUsage | null = null;
 
   async function invokeOnce(prompt: string, withTools: boolean): Promise<string | null> {
@@ -328,6 +338,7 @@ ${f.patch.slice(0, 8_000)}`,
           provider: model.provider,
           modelId: model.id,
           repoTools,
+          trace,
           signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
         });
         if (loop.usage) usageDelta = addVerifierUsage(usageDelta, loop.usage);
@@ -404,17 +415,34 @@ ${f.patch.slice(0, 8_000)}`,
     }
     if (!decisions) {
       logInfo("verifier_degraded:findings_published_unverified");
+      emitTrace(trace, "verifier_decision", {
+        degraded: true,
+        candidates: findings.length,
+        kept: findings.length,
+        dropped: 0,
+        droppedFindings: [],
+      });
       return { findings, droppedCount: 0, usageDelta, degraded: true, status: "degraded" };
     }
   }
 
   const verified: Finding[] = [];
+  const droppedFindings: { path: string; line: number; reason: string; evidenceStatus?: string }[] =
+    [];
   let droppedCount = 0;
   for (let i = 0; i < findings.length; i++) {
     const f = findings[i]!;
     const decision = decisions.get(i);
     if (decision && !decision.keep) {
       droppedCount++;
+      droppedFindings.push({
+        path: f.path.slice(0, 160),
+        line: f.line,
+        reason: String(
+          (decision as VerifierDecision & { reason?: unknown }).reason ?? "rejected",
+        ).slice(0, 200),
+        ...(decision.evidenceStatus ? { evidenceStatus: decision.evidenceStatus } : {}),
+      });
       continue;
     }
     const updated: Finding = { ...f };
@@ -422,6 +450,13 @@ ${f.patch.slice(0, 8_000)}`,
     if (decision?.confidence) updated.confidence = decision.confidence;
     verified.push(updated);
   }
+  emitTrace(trace, "verifier_decision", {
+    degraded: false,
+    candidates: findings.length,
+    kept: verified.length,
+    dropped: droppedCount,
+    droppedFindings: droppedFindings.slice(0, 10),
+  });
   return { findings: verified, droppedCount, usageDelta, degraded: false, status: "applied" };
 }
 

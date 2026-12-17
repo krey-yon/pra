@@ -211,6 +211,7 @@ export type Snapshot = {
   repoPolicy?: RepoPolicy;
   memory?: PrMemoryContext;
   repoTools?: RepoToolGateway;
+  trace?: (event: string, payload: Record<string, unknown>) => void;
 };
 export type Publication = {
   id: string;
@@ -311,6 +312,11 @@ export type RuntimeDependencies = {
   generation: GenerationGateway;
   memory?: MemoryGateway;
   indexRepos?: () => Promise<void>;
+  recordRunEvent?: (
+    runId: string,
+    event: string,
+    payload: Record<string, unknown>,
+  ) => Promise<void>;
 };
 export type OutboxClaim = {
   id: string;

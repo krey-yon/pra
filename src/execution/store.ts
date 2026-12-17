@@ -10,6 +10,7 @@ import type {
   RunLease,
   RunStatus,
 } from "./contracts.ts";
+import { sanitizeTracePayload, traceEventNames } from "../runtime/trace.ts";
 
 type RunRow = {
   id: string;
@@ -430,6 +431,20 @@ export class ExecutionStore {
       }
       return { allowed: true, policy, limitUsd, spentUsd };
     });
+  }
+
+  /** Persists a bounded, redacted turn/tool/verifier trace event for the Console timeline. */
+  async recordRunEvent(
+    runId: string,
+    event: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    if (!traceEventNames.has(event)) return;
+    const safe = sanitizeTracePayload(payload);
+    await this.pool.query(
+      "INSERT INTO strivon.run_event(run_id,event,payload) VALUES($1,$2,$3::jsonb)",
+      [runId, event, safe],
+    );
   }
 
   async lastCompletedReviewHead(run: Run): Promise<string | null> {

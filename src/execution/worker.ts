@@ -26,9 +26,15 @@ export async function startExecutionWorker(
   deps: RuntimeDependencies,
 ): Promise<{ stop: () => Promise<void>; tick: () => Promise<void> }> {
   const store = new ExecutionStore(pool);
-  const effectiveDeps: RuntimeDependencies = deps.memory
+  const baseDeps: RuntimeDependencies = deps.memory
     ? deps
     : { ...deps, memory: new PostgresAgentMemory(pool) };
+  const effectiveDeps: RuntimeDependencies = {
+    ...baseDeps,
+    recordRunEvent:
+      deps.recordRunEvent ??
+      ((runId, event, payload) => store.recordRunEvent(runId, event, payload)),
+  };
   const stopping = new AbortController();
   await boss.start();
   for (const name of [inboxQueue, runQueue])

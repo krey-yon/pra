@@ -80,6 +80,31 @@ export class ConsoleQueries {
       headSha: r.head_sha,
     }));
   }
+
+  async runTimeline(orgId: string, runId: string, limit = 500) {
+    if (!/^[a-f0-9-]{36}$/i.test(runId)) return [];
+    const result = await this.pool.query<{
+      sequence: string;
+      event: string;
+      occurred_at: Date | string;
+      payload: unknown;
+    }>(
+      `SELECT e.sequence,e.event,e.occurred_at,e.payload
+       FROM strivon.run_event e JOIN strivon.review_run r ON r.id=e.run_id
+       WHERE r.id=$2 AND ${scope}
+       ORDER BY e.sequence ASC LIMIT $3`,
+      [orgId, runId, Math.min(1000, Math.max(1, Math.floor(limit)))],
+    );
+    return result.rows.map((row) => ({
+      sequence: Number(row.sequence),
+      event: row.event,
+      occurredAt: iso(row.occurred_at),
+      payload:
+        row.payload && typeof row.payload === "object" && !Array.isArray(row.payload)
+          ? (row.payload as Record<string, unknown>)
+          : {},
+    }));
+  }
   async activity(orgId: string) {
     const result = await this.pool.query(
       `SELECT e.sequence,e.run_id,e.event,e.occurred_at,r.owner,r.repository,r.pr_number
