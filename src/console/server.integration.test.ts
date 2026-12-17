@@ -423,5 +423,48 @@ describe.skipIf(!databaseUrl)(
       expect(login.response.status).toBe(200);
       expect(login.data.setup.complete).toBe(true);
     });
+    test("single-use team invitations preserve roles and protect administrative actions", async () => {
+      const invite = { email: "member@example.com", role: "member" };
+      const issue = async () => (await call("/api/team/invites", "POST", invite)).data.token;
+      const first = await issue();
+      const token = await issue();
+      expect(token).toMatch(/^[a-f0-9]{64}$/);
+      const stored = (await pool.query("SELECT token_hash FROM strivon.user_invite")).rows;
+      expect(stored).toHaveLength(1);
+      expect(stored[0].token_hash).not.toBe(token);
+      const audit = (await call("/api/team/audit")).data.events;
+      expect(audit).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            actor: "owner@example.com",
+            action: "Invited member",
+            target: invite.email,
+          }),
+          expect.objectContaining({ action: "Updated model" }),
+        ]),
+      );
+      for (const secret of [privateKey, modelKey, token])
+        expect(JSON.stringify(audit)).not.toContain(secret);
+      const accept = (value: string) =>
+        call("/api/invite/accept", "POST", {
+          token: value,
+          password: "valid member password",
+          role: "owner",
+        });
+      expect((await accept(first)).response.status).toBe(400);
+      expect((await accept(token)).data.user).toMatchObject(invite);
+      expect((await accept(token)).response.status).toBe(400);
+      expect((await call("/api/reviews")).response.status).toBe(200);
+      for (const path of ["/api/setup", "/api/team/audit", "/api/system/diagnostics"])
+        expect((await call(path)).response.status).toBe(403);
+      for (const path of [
+        "/api/team/invites",
+        "/api/settings/budget",
+        "/api/repositories",
+        "/api/connections/remove",
+        "/api/reviews/replay",
+      ])
+        expect((await call(path, "POST", {})).response.status).toBe(403);
+    });
   },
 );

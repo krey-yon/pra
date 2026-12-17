@@ -1,3 +1,4 @@
+import { systemStatus, systemDiagnostics } from "./system.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -187,6 +188,8 @@ export class ConsoleServer {
         unauthorized: "Sign in to continue.",
         invalid_credentials: "Email or password is incorrect.",
         invalid_login: "Email or password is incorrect.",
+        invalid_invite: "This invitation is invalid or expired.",
+        invalid_role: "Choose admin or member.",
         invalid_account: "Enter a valid email and a password of at least 12 characters.",
         registration_closed: "An owner account already exists. Sign in instead.",
         configuration_conflict:
@@ -268,6 +271,18 @@ export class ConsoleServer {
       this.json(res, 200, await this.sessionState(result));
       return;
     }
+    if (method === "POST" && path === "/api/invite/accept") {
+      const data = await body(req);
+      const result = await this.auth.acceptInvite(
+        field(data, "token", 64),
+        field(data, "password", 1024),
+        optionalBoolean(data.remember, true),
+        req.socket?.remoteAddress ?? "unknown",
+      );
+      this.cookie(res, sessionCookie, result.sessionToken, result.sessionMaxAge, origin);
+      this.json(res, 200, await this.sessionState(result));
+      return;
+    }
     if (method === "POST" && path === "/api/password/reset") {
       const data = await body(req),
         email = field(data, "email", 254),
@@ -303,8 +318,53 @@ export class ConsoleServer {
       this.json(res, 200, { updated: true });
       return;
     }
+    if (method === "GET" && path === "/api/system/status") {
+      this.json(res, 200, await systemStatus(this.options.pool));
+      return;
+    }
+    if (session.user.role !== "admin" && session.user.role !== "owner") {
+      const read =
+        method === "GET" &&
+        ([
+          "/api/dashboard",
+          "/api/findings",
+          "/api/reviews",
+          "/api/activity",
+          "/api/repositories",
+        ].includes(path) ||
+          /^\/api\/reviews\/[a-f0-9-]{36}\/timeline$/i.test(path));
+      const approve =
+        method === "POST" && /^\/api\/reviews\/[a-f0-9-]{36}\/(approve|decline)$/i.test(path);
+      if (!read && !approve) throw new AppError("forbidden", "Administrator required");
+    }
+    if (method === "GET" && path === "/api/system/diagnostics") {
+      this.json(res, 200, await systemDiagnostics(this.options));
+      return;
+    }
+    if (method === "POST" && path === "/api/team/invites") {
+      const data = await body(req);
+      this.json(
+        res,
+        200,
+        await this.auth.invite(session.user, field(data, "email", 254), field(data, "role", 12)),
+      );
+      return;
+    }
+    if (method === "GET" && path === "/api/team/audit") {
+      const result = await this.options.pool.query(
+        `SELECT id,actor,action,target,created_at AS "createdAt" FROM strivon.admin_audit_log WHERE org_id=$1 ORDER BY id DESC LIMIT 200`,
+        [org],
+      );
+      this.json(res, 200, { events: result.rows });
+      return;
+    }
+    const store = new ConsoleStore(
+      this.options.pool,
+      this.options.encryptionKey,
+      session.user.email,
+    );
     if (method === "GET" && path === "/api/setup") {
-      const c = await this.store.configuration(org);
+      const c = await store.configuration(org);
       this.json(res, 200, {
         setup: setup(c),
         github: c.github
@@ -330,7 +390,7 @@ export class ConsoleServer {
             }
           : null,
         providers: providerChoices,
-        connections: (await this.store.connections(org)).map((row) => ({
+        connections: (await store.connections(org)).map((row) => ({
           id: row.id,
           ...modelSummary(row.model, row.testedAt),
           active:
@@ -345,7 +405,7 @@ export class ConsoleServer {
           contextFallbackConnectionId: c.contextFallbackConnectionId ?? null,
         },
         utilityConnectionId: c.utilityConnectionId ?? null,
-        budget: await this.store.budget(org),
+        budget: await store.budget(org),
         network: {
           ...(await this.network.get()),
           environmentUrl: this.options.publicBaseUrl ?? null,
@@ -363,11 +423,11 @@ export class ConsoleServer {
       const policy = optionalString(data.budgetPolicy, 20);
       if (policy !== undefined && policy !== "hold" && policy !== "fallback")
         throw invalid("Choose hold or fallback budget policy.");
-      await this.store.saveBudget(org, {
+      await store.saveBudget(org, {
         monthlyBudgetUsd: parsedBudget,
         ...(policy ? { budgetPolicy: policy } : {}),
       });
-      this.json(res, 200, { budget: await this.store.budget(org) });
+      this.json(res, 200, { budget: await store.budget(org) });
       return;
     }
     if (method === "POST" && path === "/api/repositories/approval-mode") {
@@ -377,8 +437,8 @@ export class ConsoleServer {
       if (!/^[0-9]{1,30}$/.test(githubId)) throw invalid("Select a valid repository.");
       if (approvalMode !== "forks" && approvalMode !== "none" && approvalMode !== "all")
         throw invalid("Choose forks, none, or all approval mode.");
-      await this.store.saveRepositoryApprovalMode(org, githubId, approvalMode);
-      this.json(res, 200, { repositories: await this.store.repositories(org) });
+      await store.saveRepositoryApprovalMode(org, githubId, approvalMode);
+      this.json(res, 200, { repositories: await store.repositories(org) });
       return;
     }
     if (method === "POST" && path === "/api/repositories/budget") {
@@ -392,13 +452,13 @@ export class ConsoleServer {
       const policy = optionalString(data.budgetPolicy, 20);
       if (policy !== undefined && policy !== "hold" && policy !== "fallback")
         throw invalid("Choose hold or fallback budget policy.");
-      await this.store.saveRepositoryBudget(org, githubId, {
+      await store.saveRepositoryBudget(org, githubId, {
         monthlyBudgetUsd: parsedBudget,
         ...(policy ? { budgetPolicy: policy } : {}),
       });
       const spends = await this.queries.repositorySpend(org);
       this.json(res, 200, {
-        repositories: (await this.store.repositories(org)).map((repo) => ({
+        repositories: (await store.repositories(org)).map((repo) => ({
           ...repo,
           ...spendFor(
             spends.find((spend) => spend.owner === repo.owner && spend.name === repo.name),
@@ -408,7 +468,7 @@ export class ConsoleServer {
       return;
     }
     if (method === "POST" && path === "/api/settings/network") {
-      this.json(res, 200, { network: await this.network.save(await body(req)) });
+      this.json(res, 200, { network: await this.network.save(await body(req), session.user) });
       return;
     }
     if (method === "POST" && path === "/api/settings/dns") {
@@ -427,8 +487,8 @@ export class ConsoleServer {
       const data = await body(req),
         id = field(data, "id", 36);
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw invalid("Select a saved model connection.");
-      if (path.endsWith("activate")) await this.store.activateConnection(org, id);
-      else await this.store.removeConnection(org, id);
+      if (path.endsWith("activate")) await store.activateConnection(org, id);
+      else await store.removeConnection(org, id);
       this.json(res, 200, { ok: true });
       return;
     }
@@ -439,7 +499,7 @@ export class ConsoleServer {
         throw invalid("Choose a saved utility connection.");
       }
       const id = typeof rawId === "string" && rawId ? rawId : null;
-      await this.store.saveUtilityConnection(org, id);
+      await store.saveUtilityConnection(org, id);
       this.json(res, 200, { utilityConnectionId: id });
       return;
     }
@@ -463,11 +523,11 @@ export class ConsoleServer {
       const fallbackConnectionIds = data.fallbackConnectionIds as string[];
       const contextFallbackConnectionId =
         typeof contextFallback === "string" && contextFallback ? contextFallback : null;
-      await this.store.saveFallbackConnections(org, {
+      await store.saveFallbackConnections(org, {
         fallbackConnectionIds,
         contextFallbackConnectionId,
       });
-      const c = await this.store.configuration(org);
+      const c = await store.configuration(org);
       this.json(res, 200, {
         fallbackChain: {
           connectionIds: c.fallbackConnectionIds ?? [],
@@ -483,13 +543,13 @@ export class ConsoleServer {
       return;
     }
     if (method === "POST" && path === "/api/setup/webhook-secret") {
-      const c = await this.store.configuration(org);
+      const c = await store.configuration(org);
       this.json(res, 200, { secret: c.github?.webhookSecret ?? this.options.webhookSecret });
       return;
     }
     if (method === "POST" && path === "/api/setup/github") {
       const data = await body(req),
-        old = (await this.store.configuration(org)).github;
+        old = (await store.configuration(org)).github;
       const appId = field(data, "appId", 100);
       const privateKey =
         optionalString(data.privateKey, 16_384) || (old?.appId === appId ? old.privateKey : "");
@@ -499,7 +559,7 @@ export class ConsoleServer {
         { appId, privateKey, installationId },
         AbortSignal.timeout(30_000),
       );
-      const savedVersion = await this.store.saveGithub(
+      const savedVersion = await store.saveGithub(
         org,
         {
           appId,
@@ -512,11 +572,11 @@ export class ConsoleServer {
         },
         result.installationId > 0 && result.repositories.length > 0,
       );
-      await this.store.syncRepositories(org, result.repositories, savedVersion);
+      await store.syncRepositories(org, result.repositories, savedVersion);
       this.json(res, 200, {
         ...result,
-        repositories: await this.store.repositories(org),
-        setup: setup(await this.store.configuration(org)),
+        repositories: await store.repositories(org),
+        setup: setup(await store.configuration(org)),
       });
       return;
     }
@@ -524,8 +584,8 @@ export class ConsoleServer {
       const data = await body(req);
       const connectionId = optionalString(data.connectionId, 36);
       const old = connectionId
-        ? (await this.store.connections(org)).find((c) => c.id === connectionId)?.model
-        : (await this.store.configuration(org)).model;
+        ? (await store.connections(org)).find((c) => c.id === connectionId)?.model
+        : (await store.configuration(org)).model;
       const provider = field(data, "provider", 100),
         modelId = field(data, "modelId", 300);
       if (!providerChoices.some((p) => p.id === provider))
@@ -546,14 +606,14 @@ export class ConsoleServer {
         maxTokens: optionalInteger(data.maxTokens),
       };
       await this.services.testModel(input, AbortSignal.timeout(20_000));
-      await this.store.saveModel(org, input, true);
-      this.json(res, 200, { tested: true, setup: setup(await this.store.configuration(org)) });
+      await store.saveModel(org, input, true);
+      this.json(res, 200, { tested: true, setup: setup(await store.configuration(org)) });
       return;
     }
     if (method === "GET" && path === "/api/repositories") {
       const spends = await this.queries.repositorySpend(org);
       this.json(res, 200, {
-        repositories: (await this.store.repositories(org)).map((repo) => ({
+        repositories: (await store.repositories(org)).map((repo) => ({
           ...repo,
           ...spendFor(
             spends.find((spend) => spend.owner === repo.owner && spend.name === repo.name),
@@ -570,10 +630,10 @@ export class ConsoleServer {
         data.ids.some((id) => typeof id !== "string" || !/^[0-9]{1,30}$/.test(id))
       )
         throw invalid("Select valid repositories from your installation.");
-      await this.store.selectRepositories(org, data.ids as string[]);
+      await store.selectRepositories(org, data.ids as string[]);
       const spends = await this.queries.repositorySpend(org);
       this.json(res, 200, {
-        repositories: (await this.store.repositories(org)).map((repo) => ({
+        repositories: (await store.repositories(org)).map((repo) => ({
           ...repo,
           ...spendFor(
             spends.find((spend) => spend.owner === repo.owner && spend.name === repo.name),
@@ -583,8 +643,8 @@ export class ConsoleServer {
       return;
     }
     if (method === "POST" && path === "/api/setup/complete") {
-      await this.store.completeSetup(org);
-      this.json(res, 200, { setup: setup(await this.store.configuration(org)) });
+      await store.completeSetup(org);
+      this.json(res, 200, { setup: setup(await store.configuration(org)) });
       return;
     }
     if (method === "GET" && path === "/api/dashboard") {
@@ -664,8 +724,8 @@ export class ConsoleServer {
     }
     const tree = /^\/api\/repositories\/([0-9]{1,30})\/tree$/.exec(path);
     if (method === "GET" && tree) {
-      const repo = (await this.store.repositories(org)).find((r) => r.githubId === tree[1]);
-      const c = await this.store.configuration(org);
+      const repo = (await store.repositories(org)).find((r) => r.githubId === tree[1]);
+      const c = await store.configuration(org);
       if (!repo || !c.github || repo.installationId !== c.github.installationId)
         throw new AppError("forbidden", "repository unavailable");
       this.json(

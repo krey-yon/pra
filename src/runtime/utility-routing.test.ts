@@ -163,6 +163,7 @@ test("ConsoleStore validates and persists the utility connection tier", async ()
   const queries: { sql: string; params: unknown[] }[] = [];
   const validId = "22222222-2222-4222-8222-222222222222";
   const pool = {
+    connect: async () => ({ query: pool.query, release: vi.fn() }),
     query: vi.fn(async (sql: string, params: unknown[] = []) => {
       queries.push({ sql, params });
       if (sql.includes("SELECT id FROM strivon.model_connection")) {
@@ -181,7 +182,13 @@ test("ConsoleStore validates and persists the utility connection tier", async ()
   ).rejects.toMatchObject({ code: "invalid_connection" });
   await store.saveUtilityConnection("org-1", validId);
   expect(queries.some((query) => query.sql.includes("utility_connection_id"))).toBe(true);
-  expect(queries.at(-1)?.params).toEqual(["org-1", validId]);
+  expect(queries.findLast((q) => q.sql.includes("utility_connection_id"))?.params).toEqual([
+    "org-1",
+    validId,
+  ]);
   await store.saveUtilityConnection("org-1", null);
-  expect(queries.at(-1)?.params).toEqual(["org-1", null]);
+  expect(queries.findLast((q) => q.sql.includes("utility_connection_id"))?.params).toEqual([
+    "org-1",
+    null,
+  ]);
 });

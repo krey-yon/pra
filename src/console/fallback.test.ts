@@ -171,6 +171,8 @@ test("fallback hops are capped at three and all-cooled state avoids extra provid
 test("ConsoleStore validates fallback connection lists and records connection health", async () => {
   const queries: { sql: string; params: unknown[] }[] = [];
   const pool = {
+    connect: async () => pool,
+    release: () => {},
     query: vi.fn(async (sql: string, params: unknown[] = []) => {
       queries.push({ sql, params });
       if (sql.includes("SELECT id FROM strivon.model_connection")) {

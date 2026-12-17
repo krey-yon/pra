@@ -1,3 +1,4 @@
+import { audit } from "./audit.ts";
 import type { Pool } from "pg";
 import { AppError } from "../errors/app-error.ts";
 import { inTransaction } from "../db/transaction.ts";
@@ -35,8 +36,10 @@ type RepositoryRow = {
 export class ConsoleStore {
   private readonly pool: Pool;
   private readonly key: Buffer;
-  constructor(pool: Pool, encryptionKey: string) {
+  private readonly actor: string;
+  constructor(pool: Pool, encryptionKey: string, actor = "System") {
     this.pool = pool;
+    this.actor = actor;
     this.key = rootKey(encryptionKey);
   }
   async configuration(orgId: string): Promise<SavedConfiguration> {
@@ -51,7 +54,7 @@ export class ConsoleStore {
   }
   async runtimeConfiguration(): Promise<SavedConfiguration | null> {
     const result = await this.pool.query<ConfigurationRow>(
-      `SELECT c.* FROM strivon.app_configuration c JOIN strivon.console_user u ON u.org_id=c.org_id WHERE u.singleton_owner LIMIT 1`,
+      `SELECT c.* FROM strivon.app_configuration c JOIN strivon.console_user u ON u.org_id=c.org_id WHERE u.role='owner' LIMIT 1`,
     );
     return result.rows[0] ? this.mapConfiguration(result.rows[0]) : null;
   }
@@ -112,10 +115,22 @@ export class ConsoleStore {
         "UPDATE strivon.console_repository SET enabled=false WHERE org_id=$1 AND installation_id<>$2",
         [orgId, value.installationId],
       );
+      await audit(
+        client,
+        orgId,
+        this.actor,
+        "Updated GitHub installation",
+        String(value.installationId),
+      );
       return Number(changed.rows[0]!.version);
     });
   }
-  async saveModel(orgId: string, value: ModelConfig, tested: boolean): Promise<void> {
+  async saveModel(
+    orgId: string,
+    value: ModelConfig,
+    tested: boolean,
+    activationId?: string,
+  ): Promise<void> {
     if (
       !value.provider ||
       value.provider.length > 300 ||
@@ -165,6 +180,13 @@ export class ConsoleStore {
         DO UPDATE SET ciphertext=EXCLUDED.ciphertext,tested_at=clock_timestamp()`,
           [orgId, value.provider, value.modelId, value.baseUrl ?? "", ciphertext],
         );
+      await audit(
+        client,
+        orgId,
+        this.actor,
+        activationId ? "Activated connection" : "Updated model",
+        activationId ?? value.modelId,
+      );
     });
   }
   async connections(orgId: string) {
@@ -193,12 +215,15 @@ export class ConsoleStore {
   ): Promise<void> {
     if (!/^[0-9]{1,30}$/.test(githubId)) throw invalidRepositories();
     if (!["forks", "none", "all"].includes(approvalMode)) throw invalidConfiguration();
-    const result = await this.pool.query(
-      `UPDATE strivon.console_repository SET approval_mode=$3
+    await inTransaction(this.pool, async (client) => {
+      const result = await client.query(
+        `UPDATE strivon.console_repository SET approval_mode=$3
        WHERE org_id=$1 AND github_id=$2`,
-      [orgId, githubId, approvalMode],
-    );
-    if (result.rowCount !== 1) throw invalidRepositories();
+        [orgId, githubId, approvalMode],
+      );
+      if (result.rowCount !== 1) throw invalidRepositories();
+      await audit(client, orgId, this.actor, "Changed approval mode", githubId);
+    });
   }
   async saveFallbackConnections(
     orgId: string,
@@ -233,14 +258,17 @@ export class ConsoleStore {
         );
       }
     }
-    const result = await this.pool.query(
-      `UPDATE strivon.app_configuration
+    await inTransaction(this.pool, async (client) => {
+      const result = await client.query(
+        `UPDATE strivon.app_configuration
        SET fallback_connection_ids=$2::uuid[],context_fallback_connection_id=$3,
            version=version+1,updated_at=clock_timestamp()
        WHERE org_id=$1`,
-      [orgId, input.fallbackConnectionIds, input.contextFallbackConnectionId],
-    );
-    if (result.rowCount !== 1) throw invalidConfiguration();
+        [orgId, input.fallbackConnectionIds, input.contextFallbackConnectionId],
+      );
+      if (result.rowCount !== 1) throw invalidConfiguration();
+      await audit(client, orgId, this.actor, "Changed fallback chain", "Organization");
+    });
   }
 
   async saveUtilityConnection(orgId: string, id: string | null): Promise<void> {
@@ -256,13 +284,16 @@ export class ConsoleStore {
         throw new AppError("invalid_connection", "Choose a saved connection from this instance.");
       }
     }
-    const result = await this.pool.query(
-      `UPDATE strivon.app_configuration
+    await inTransaction(this.pool, async (client) => {
+      const result = await client.query(
+        `UPDATE strivon.app_configuration
        SET utility_connection_id=$2,version=version+1,updated_at=clock_timestamp()
        WHERE org_id=$1`,
-      [orgId, id],
-    );
-    if (result.rowCount !== 1) throw invalidConfiguration();
+        [orgId, id],
+      );
+      if (result.rowCount !== 1) throw invalidConfiguration();
+      await audit(client, orgId, this.actor, "Changed utility connection", id ?? "None");
+    });
   }
   async recordConnectionFailure(orgId: string, model: ModelConfig): Promise<void> {
     await this.pool.query(
@@ -285,7 +316,7 @@ export class ConsoleStore {
   async activateConnection(orgId: string, id: string) {
     const connection = (await this.connections(orgId)).find((row) => row.id === id);
     if (!connection) throw invalidConfiguration();
-    await this.saveModel(orgId, connection.model, true);
+    await this.saveModel(orgId, connection.model, true, id);
   }
   async removeConnection(orgId: string, id: string) {
     await inTransaction(this.pool, async (client) => {
@@ -316,6 +347,7 @@ export class ConsoleStore {
         orgId,
         id,
       ]);
+      await audit(client, orgId, this.actor, "Removed connection", id);
     });
   }
   async budget(orgId: string): Promise<{
@@ -342,15 +374,18 @@ export class ConsoleStore {
     input: { monthlyBudgetUsd?: number | null; budgetPolicy?: "hold" | "fallback" },
   ): Promise<void> {
     validateBudget(input);
-    const result = await this.pool.query(
-      `UPDATE strivon.app_configuration
+    await inTransaction(this.pool, async (client) => {
+      const result = await client.query(
+        `UPDATE strivon.app_configuration
        SET monthly_budget_usd=$2,
            budget_policy=COALESCE($3,budget_policy),
            version=version+1,updated_at=clock_timestamp()
        WHERE org_id=$1`,
-      [orgId, input.monthlyBudgetUsd ?? null, input.budgetPolicy ?? null],
-    );
-    if (result.rowCount !== 1) throw invalidConfiguration();
+        [orgId, input.monthlyBudgetUsd ?? null, input.budgetPolicy ?? null],
+      );
+      if (result.rowCount !== 1) throw invalidConfiguration();
+      await audit(client, orgId, this.actor, "Changed budget", "Organization");
+    });
   }
   async saveRepositoryBudget(
     orgId: string,
@@ -359,14 +394,17 @@ export class ConsoleStore {
   ): Promise<void> {
     validateBudget(input);
     if (!/^[0-9]{1,30}$/.test(githubId)) throw invalidRepositories();
-    const result = await this.pool.query(
-      `UPDATE strivon.console_repository
+    await inTransaction(this.pool, async (client) => {
+      const result = await client.query(
+        `UPDATE strivon.console_repository
        SET monthly_budget_usd=$3,
            budget_policy=COALESCE($4,budget_policy)
        WHERE org_id=$1 AND github_id=$2`,
-      [orgId, githubId, input.monthlyBudgetUsd ?? null, input.budgetPolicy ?? null],
-    );
-    if (result.rowCount !== 1) throw invalidRepositories();
+        [orgId, githubId, input.monthlyBudgetUsd ?? null, input.budgetPolicy ?? null],
+      );
+      if (result.rowCount !== 1) throw invalidRepositories();
+      await audit(client, orgId, this.actor, "Changed repository budget", githubId);
+    });
   }
   async repositories(orgId: string): Promise<Repository[]> {
     const result = await this.pool.query<RepositoryRow>(
@@ -438,6 +476,7 @@ export class ConsoleStore {
         "UPDATE strivon.app_configuration SET completed_at=CASE WHEN EXISTS(SELECT 1 FROM strivon.console_repository WHERE org_id=$1 AND enabled) THEN completed_at ELSE NULL END,version=version+1,updated_at=clock_timestamp() WHERE org_id=$1",
         [orgId],
       );
+      await audit(client, orgId, this.actor, "Synced repositories", String(values.length));
     });
   }
   async selectRepositories(orgId: string, githubIds: string[]): Promise<void> {
@@ -481,6 +520,13 @@ export class ConsoleStore {
         "UPDATE strivon.app_configuration SET completed_at=CASE WHEN EXISTS(SELECT 1 FROM strivon.console_repository WHERE org_id=$1 AND enabled) THEN completed_at ELSE NULL END,version=version+1,updated_at=clock_timestamp() WHERE org_id=$1",
         [orgId],
       );
+      await audit(
+        client,
+        orgId,
+        this.actor,
+        "Selected repositories",
+        githubIds.join(", ") || "None",
+      );
     });
   }
   async completeSetup(orgId: string): Promise<void> {
@@ -513,6 +559,7 @@ export class ConsoleStore {
         "UPDATE strivon.app_configuration SET completed_at=COALESCE(completed_at,clock_timestamp()),version=version+1,updated_at=clock_timestamp() WHERE org_id=$1",
         [orgId],
       );
+      await audit(client, orgId, this.actor, "Completed setup", "Instance");
     });
   }
 }

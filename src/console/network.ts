@@ -1,3 +1,6 @@
+import { audit } from "./audit.ts";
+import { inTransaction } from "../db/transaction.ts";
+import type { ConsoleUser } from "./types.ts";
 import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
 import type { Pool } from "pg";
@@ -77,12 +80,15 @@ export class NetworkStore {
       serverIp: row?.server_ip ?? "",
     };
   }
-  async save(value: Record<string, unknown>): Promise<NetworkSettings> {
+  async save(value: Record<string, unknown>, actor: ConsoleUser): Promise<NetworkSettings> {
     const settings = validateNetwork(value);
-    await this.pool.query(
-      "UPDATE strivon.instance_network SET public_url=$1,domains=$2,server_ip=$3,updated_at=clock_timestamp() WHERE singleton",
-      [settings.publicUrl, JSON.stringify(settings.domains), settings.serverIp],
-    );
+    await inTransaction(this.pool, async (client) => {
+      await client.query(
+        "UPDATE strivon.instance_network SET public_url=$1,domains=$2,server_ip=$3,updated_at=clock_timestamp() WHERE singleton",
+        [settings.publicUrl, JSON.stringify(settings.domains), settings.serverIp],
+      );
+      await audit(client, actor.orgId, actor.email, "Updated network", "Instance");
+    });
     return settings;
   }
   async dns(domain: string, serverIp: string) {

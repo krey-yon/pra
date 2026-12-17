@@ -1,9 +1,10 @@
+import { audit } from "./audit.ts";
 import { randomBytes, scrypt, timingSafeEqual, createHmac } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { AppError } from "../errors/app-error.ts";
 import { inTransaction } from "../db/transaction.ts";
 import { rootKey, tokenHash, equalTokens, csrfFor } from "./crypto.ts";
-import type { ConsoleSession, LoginResult, Owner } from "./types.ts";
+import type { ConsoleSession, LoginResult, ConsoleUser } from "./types.ts";
 
 const parameters = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 export const SESSION_TTL_SECONDS = 12 * 3600;
@@ -162,11 +163,57 @@ export class AuthService {
       );
       await client.query("INSERT INTO strivon.app_configuration(org_id) VALUES($1)", [orgId]);
       await client.query("DELETE FROM strivon.bootstrap_claim");
+      await audit(client, orgId, email, "Owner registered", email);
       return this.session(
         client,
-        { id: user.rows[0]!.id, orgId, email },
+        { id: user.rows[0]!.id, orgId, email, role: "owner" },
         input.remember ?? true,
       );
+    });
+  }
+  async invite(actor: ConsoleUser, address: string, role: string) {
+    if (actor.role !== "owner" && actor.role !== "admin")
+      throw new AppError("forbidden", "Administrator required");
+    if (role !== "admin" && role !== "member")
+      throw new AppError("invalid_role", "Choose admin or member.");
+    const email = emailValue(address);
+    const token = randomBytes(32).toString("hex");
+    return inTransaction(this.pool, async (client) => {
+      const result = await client.query<{ expires_at: Date }>(
+        `
+        INSERT INTO strivon.user_invite(org_id,email,role,token_hash)
+        SELECT $1,$2,$3,$4 WHERE NOT EXISTS(SELECT FROM strivon.console_user WHERE email=$2)
+        ON CONFLICT(email) DO UPDATE SET token_hash=excluded.token_hash,role=excluded.role,expires_at=excluded.expires_at
+        WHERE user_invite.org_id=excluded.org_id RETURNING expires_at`,
+        [actor.orgId, email, role, tokenHash(token)],
+      );
+      if (!result.rowCount) throw new AppError("already_registered", "Already registered");
+      await audit(client, actor.orgId, actor.email, `Invited ${role}`, email);
+      return { token, expiresAt: result.rows[0]!.expires_at.toISOString() };
+    });
+  }
+  async acceptInvite(token: string, password: string, remember: boolean, ip: string) {
+    await this.rate("invite", ip);
+    const invalid = new AppError("invalid_invite", "Invitation expired or invalid");
+    if (!/^[a-f0-9]{64}$/.test(token)) throw invalid;
+    if (!validPassword(password)) throw invalidAccount();
+    const hash = await passwordHash(password);
+    return inTransaction(this.pool, async (client) => {
+      const result = await client.query<ConsoleUser>(
+        `
+        WITH invite AS (
+          DELETE FROM strivon.user_invite WHERE token_hash=$1 AND expires_at>clock_timestamp()
+          RETURNING org_id,email,role
+        )
+        INSERT INTO strivon.console_user(org_id,email,role,password_hash)
+        SELECT org_id,email,role,$2 FROM invite ON CONFLICT(email) DO NOTHING
+        RETURNING id,org_id AS "orgId",email,role`,
+        [tokenHash(token), hash],
+      );
+      const user = result.rows[0];
+      if (!user) throw invalid;
+      await audit(client, user.orgId, user.email, "Accepted invitation", user.role);
+      return this.session(client, user, remember);
     });
   }
   async login(input: {
@@ -186,18 +233,25 @@ export class AuthService {
       id: string;
       org_id: string;
       email: string;
+      role: ConsoleUser["role"];
       password_hash: string;
-    }>("SELECT id,org_id,email,password_hash FROM strivon.console_user WHERE email=$1", [email]);
+    }>("SELECT id,org_id,email,role,password_hash FROM strivon.console_user WHERE email=$1", [
+      email,
+    ]);
     const row = result.rows[0];
     const matches = await passwordMatches(password, row?.password_hash ?? dummyHash);
     if (!row || !matches) throw new AppError("invalid_login", "email or password is incorrect");
     return inTransaction(this.pool, (client) =>
-      this.session(client, { id: row.id, orgId: row.org_id, email: row.email }, input.remember ?? true),
+      this.session(
+        client,
+        { id: row.id, orgId: row.org_id, email: row.email, role: row.role },
+        input.remember ?? true,
+      ),
     );
   }
   private async session(
     client: PoolClient,
-    user: Owner,
+    user: ConsoleUser,
     remember = true,
   ): Promise<LoginResult> {
     const sessionToken = randomBytes(32).toString("hex");
@@ -216,14 +270,19 @@ export class AuthService {
   }
   async authenticate(sessionToken: string): Promise<ConsoleSession | null> {
     if (!/^[a-f0-9]{64}$/.test(sessionToken)) return null;
-    const result = await this.pool.query<{ id: string; org_id: string; email: string }>(
-      `SELECT u.id,u.org_id,u.email FROM strivon.console_session s JOIN strivon.console_user u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp()`,
+    const result = await this.pool.query<{
+      id: string;
+      org_id: string;
+      email: string;
+      role: ConsoleUser["role"];
+    }>(
+      `SELECT u.id,u.org_id,u.email,u.role FROM strivon.console_session s JOIN strivon.console_user u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp()`,
       [tokenHash(sessionToken)],
     );
     const row = result.rows[0];
     return row
       ? {
-          user: { id: row.id, orgId: row.org_id, email: row.email },
+          user: { id: row.id, orgId: row.org_id, email: row.email, role: row.role },
           csrfToken: csrfFor(this.key, sessionToken),
         }
       : null;
@@ -264,8 +323,8 @@ export class AuthService {
       typeof input.currentPassword === "string" && Buffer.byteLength(input.currentPassword) <= 1024
         ? input.currentPassword
         : "";
-    const result = await this.pool.query<{ password_hash: string }>(
-      "SELECT password_hash FROM strivon.console_user WHERE id=$1",
+    const result = await this.pool.query<{ org_id: string; email: string; password_hash: string }>(
+      "SELECT org_id,email,password_hash FROM strivon.console_user WHERE id=$1",
       [input.userId],
     );
     const row = result.rows[0];
@@ -273,10 +332,13 @@ export class AuthService {
     if (!row || !matches)
       throw new AppError("invalid_credentials", "current password is incorrect");
     const hash = await passwordHash(input.newPassword);
-    await this.pool.query("UPDATE strivon.console_user SET password_hash=$1 WHERE id=$2", [
-      hash,
-      input.userId,
-    ]);
+    await inTransaction(this.pool, async (client) => {
+      await client.query("UPDATE strivon.console_user SET password_hash=$1 WHERE id=$2", [
+        hash,
+        input.userId,
+      ]);
+      await audit(client, row.org_id, row.email, "Changed password", row.email);
+    });
   }
   async resetPassword(input: {
     email: string;
@@ -295,13 +357,14 @@ export class AuthService {
     if (!validPassword(input.newPassword)) throw invalidAccount();
     const hash = await passwordHash(input.newPassword);
     await inTransaction(this.pool, async (client) => {
-      const updated = await client.query<{ id: string }>(
-        "UPDATE strivon.console_user SET password_hash=$1 WHERE email=$2 RETURNING id",
+      const updated = await client.query<{ id: string; org_id: string }>(
+        "UPDATE strivon.console_user SET password_hash=$1 WHERE email=$2 AND role='owner' RETURNING id,org_id",
         [hash, email],
       );
       if (updated.rowCount !== 1) {
         throw new AppError("invalid_reset", "no owner account matches that email");
       }
+      await audit(client, updated.rows[0]!.org_id, "Bootstrap", "Reset password", email);
       await client.query("DELETE FROM strivon.console_session WHERE user_id=$1", [
         updated.rows[0]!.id,
       ]);
