@@ -58,15 +58,19 @@ export async function startExecutionWorker(
       }
     },
   );
-  await boss.work<IdJob>(runQueue, { batchSize: 1, pollingIntervalSeconds: 0.5 }, async (jobs) => {
-    for (const job of jobs)
-      await executeRun(
-        store,
-        requireId(job.data.runId),
-        effectiveDeps,
-        AbortSignal.any([job.signal, stopping.signal]),
-      );
-  });
+  await boss.work<IdJob>(
+    runQueue,
+    { batchSize: 1, pollingIntervalSeconds: 0.5, localConcurrency: 4 },
+    async (jobs) => {
+      for (const job of jobs)
+        await executeRun(
+          store,
+          requireId(job.data.runId),
+          effectiveDeps,
+          AbortSignal.any([job.signal, stopping.signal]),
+        );
+    },
+  );
   async function enqueueRun(runId: string): Promise<void> {
     await boss.send(
       runQueue,

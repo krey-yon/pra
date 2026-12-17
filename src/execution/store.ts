@@ -187,6 +187,65 @@ export class ExecutionStore {
         await event(client, runId, "failed", { code: "attempts_exhausted" });
         return null;
       }
+      const scopeRow = await client.query<{
+        source_host: string;
+        installation_id: string;
+        owner: string;
+        repository: string;
+      }>(
+        "SELECT source_host,installation_id,owner,repository FROM strivon.review_run WHERE id=$1",
+        [runId],
+      );
+      const scope = scopeRow.rows[0];
+      if (!scope) return null;
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+        `${scope.source_host}:${scope.installation_id}:${scope.owner}:${scope.repository}`,
+      ]);
+      const limits = await client.query<{
+        max_concurrent_runs: number;
+        hourly_run_limit: number;
+      }>(
+        `SELECT max_concurrent_runs,hourly_run_limit FROM strivon.console_repository
+         WHERE installation_id=$1 AND owner=$2 AND name=$3 ORDER BY synced_at DESC LIMIT 1`,
+        [scope.installation_id, scope.owner, scope.repository],
+      );
+      const maxConcurrent = limits.rows[0]?.max_concurrent_runs ?? 2;
+      const hourlyLimit = limits.rows[0]?.hourly_run_limit ?? 0;
+      const active = await client.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM strivon.review_run
+         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
+           AND id<>$5 AND status IN ('running','prepared','publishing','reconciling')`,
+        [scope.source_host, scope.installation_id, scope.owner, scope.repository, runId],
+      );
+      if (Number(active.rows[0]?.count ?? 0) >= maxConcurrent) {
+        // Throttled runs are deferred without consuming a retry attempt.
+        await client.query(
+          `UPDATE strivon.review_run SET schedule_after=clock_timestamp()+interval '2 seconds'
+           WHERE id=$1 AND status IN ('queued','running') AND output IS NULL
+             AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
+          [runId],
+        );
+        await event(client, runId, "throttled", { code: "per_repo_concurrency_limit" });
+        return null;
+      }
+      if (hourlyLimit > 0) {
+        const hourly = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM strivon.review_run
+           WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
+             AND id<>$5 AND queued_at >= clock_timestamp()-interval '1 hour'`,
+          [scope.source_host, scope.installation_id, scope.owner, scope.repository, runId],
+        );
+        if (Number(hourly.rows[0]?.count ?? 0) >= hourlyLimit) {
+          await client.query(
+            `UPDATE strivon.review_run SET schedule_after=clock_timestamp()+interval '60 seconds'
+             WHERE id=$1 AND status IN ('queued','running') AND output IS NULL
+               AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
+            [runId],
+          );
+          await event(client, runId, "throttled", { code: "hourly_run_limit_exceeded" });
+          return null;
+        }
+      }
       const result = await client.query<RunRow>(
         `UPDATE strivon.review_run SET owner_token=gen_random_uuid(),fence=fence+1,
         lease_expires_at=clock_timestamp()+interval '60 seconds',first_started_at=COALESCE(first_started_at,clock_timestamp()),
@@ -445,6 +504,47 @@ export class ExecutionStore {
       "INSERT INTO strivon.run_event(run_id,event,payload) VALUES($1,$2,$3::jsonb)",
       [runId, event, safe],
     );
+  }
+
+  /**
+   * Requeues a failed or held run for fresh execution. Completed, publishing, and
+   * reconciling runs are never replayable.
+   */
+  async replayRun(orgId: string, runId: string): Promise<{ replayed: true; runId: string }> {
+    if (!/^[a-f0-9-]{36}$/i.test(runId)) {
+      throw new AppError("run_not_found", "review run not found");
+    }
+    return inTransaction(this.pool, async (client) => {
+      const found = await client.query<{ id: string; status: RunStatus }>(
+        `SELECT r.id,r.status FROM strivon.review_run r
+         WHERE r.id=$2 AND EXISTS (
+           SELECT 1 FROM strivon.console_repository cr
+           WHERE cr.org_id=$1 AND cr.installation_id=r.installation_id
+             AND cr.owner=r.owner AND cr.name=r.repository
+         ) FOR UPDATE OF r`,
+        [orgId, runId],
+      );
+      const row = found.rows[0];
+      if (!row) throw new AppError("run_not_found", "review run not found");
+      if (row.status !== "failed" && row.status !== "held") {
+        throw new AppError("run_not_replayable", "Only failed or held runs can be replayed.");
+      }
+      await client.query("DELETE FROM strivon.publication_intent WHERE run_id=$1", [runId]);
+      await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [runId]);
+      const updated = await client.query(
+        `UPDATE strivon.review_run
+         SET status='queued',last_error_code=NULL,terminal_at=NULL,published_at=NULL,
+             head_sha=NULL,output=NULL,attempts=0,owner_token=NULL,lease_expires_at=NULL,
+             schedule_after=clock_timestamp()
+         WHERE id=$1 AND status IN ('failed','held')`,
+        [runId],
+      );
+      if (updated.rowCount !== 1) {
+        throw new AppError("run_not_replayable", "Only failed or held runs can be replayed.");
+      }
+      await event(client, runId, "replayed", {});
+      return { replayed: true as const, runId };
+    });
   }
 
   async lastCompletedReviewHead(run: Run): Promise<string | null> {

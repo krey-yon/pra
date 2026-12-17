@@ -49,7 +49,8 @@ export class ConsoleQueries {
       `SELECT r.id,r.owner,r.repository,r.pr_number,r.command,r.status,r.head_sha,
       r.queued_at,r.published_at,COALESCE(jsonb_array_length(r.output->'findings'),0) AS findings,
       r.output->'mergeSignal'->>'grade' AS merge_grade,
-      (r.output->'mergeSignal'->>'score')::int AS merge_score
+      (r.output->'mergeSignal'->>'score')::int AS merge_score,
+      r.last_error_code,r.attempts
       FROM strivon.review_run r WHERE ${scope} AND r.queued_at >= clock_timestamp()-make_interval(days=>$2)
       ORDER BY r.queued_at DESC LIMIT 100`,
       [orgId, days],
@@ -162,6 +163,27 @@ export class ConsoleQueries {
       byRepo: rows,
       byModel,
     };
+  }
+
+  /** Recent outbox messages that exhausted dispatch attempts and were dead-lettered. */
+  async failedOutbox(limit = 100) {
+    const result = await this.pool.query(
+      `SELECT id,delivery_id,topic,attempts,last_error_code,created_at,available_at,failed_at
+       FROM strivon.outbox_message
+       WHERE failed_at IS NOT NULL
+       ORDER BY failed_at DESC LIMIT $1`,
+      [Math.min(500, Math.max(1, Math.floor(limit)))],
+    );
+    return result.rows.map((row: Record<string, unknown>) => ({
+      id: String(row.id),
+      deliveryId: String(row.delivery_id),
+      topic: String(row.topic),
+      attempts: Number(row.attempts ?? 0),
+      lastErrorCode: typeof row.last_error_code === "string" ? row.last_error_code : null,
+      createdAt: iso(row.created_at),
+      availableAt: iso(row.available_at),
+      failedAt: iso(row.failed_at),
+    }));
   }
   async runTimeline(orgId: string, runId: string, limit = 500) {
     if (!/^[a-f0-9-]{36}$/i.test(runId)) return [];
@@ -314,6 +336,8 @@ function run(r: Record<string, unknown>) {
     mergeGrade: typeof r.merge_grade === "string" ? r.merge_grade : null,
     mergeScore:
       r.merge_score === null || r.merge_score === undefined ? null : Number(r.merge_score),
+    lastErrorCode: typeof r.last_error_code === "string" ? r.last_error_code : null,
+    attempts: Number(r.attempts ?? 0),
     githubUrl: githubUrl(r),
   };
 }

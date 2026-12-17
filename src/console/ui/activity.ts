@@ -50,6 +50,17 @@ const EVENTS: Record<string, { label: string; tone: EventTone; description: stri
     tone: "warning",
     description: "GitHub publication could not be confirmed. The worker will reconcile the result.",
   },
+  throttled: {
+    label: "Run throttled",
+    tone: "warning",
+    description:
+      "The run was deferred by a per-repository concurrency or hourly limit without consuming an attempt.",
+  },
+  replayed: {
+    label: "Run replayed",
+    tone: "accent",
+    description: "An operator re-queued this failed or held run for a fresh execution.",
+  },
   stage_completed: {
     label: "Stage completed",
     tone: "accent",

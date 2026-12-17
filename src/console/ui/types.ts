@@ -116,6 +116,8 @@ export interface ReviewRun {
   findings: number;
   mergeGrade?: string | null;
   mergeScore?: number | null;
+  lastErrorCode?: string | null;
+  attempts?: number;
   githubUrl: string;
 }
 

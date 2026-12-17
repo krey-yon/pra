@@ -10,6 +10,7 @@ import type { ModelConfig } from "../runtime/config.ts";
 import { AuthService } from "./auth.ts";
 import { ConsoleStore } from "./store.ts";
 import { ConsoleQueries } from "./queries.ts";
+import { ExecutionStore } from "../execution/store.ts";
 import { createConnectionServices, providerChoices } from "./connections.ts";
 import { consolePage } from "./view.ts";
 import type {
@@ -60,6 +61,7 @@ export class ConsoleServer {
   private readonly auth: AuthService;
   private readonly store: ConsoleStore;
   private readonly queries: ConsoleQueries;
+  private readonly execution: ExecutionStore;
   private readonly services: ConnectionServices;
   private readonly assets = new Map<string, Promise<Buffer>>();
   private readonly network: NetworkStore;
@@ -72,6 +74,7 @@ export class ConsoleServer {
     });
     this.store = new ConsoleStore(options.pool, options.encryptionKey);
     this.queries = new ConsoleQueries(options.pool);
+    this.execution = new ExecutionStore(options.pool);
     this.services = services;
   }
   async webhookSecret(): Promise<string> {
@@ -594,6 +597,48 @@ export class ConsoleServer {
     if (method === "GET" && timeline) {
       const runId = timeline[1]!.toLowerCase();
       this.json(res, 200, { runId, events: await this.queries.runTimeline(org, runId) });
+      return;
+    }
+    const replay = /^\/api\/reviews\/([a-f0-9-]{36})\/replay$/i.exec(path);
+    if (method === "POST" && replay) {
+      const result = await this.execution.replayRun(org, replay[1]!.toLowerCase());
+      this.json(res, 200, result);
+      return;
+    }
+    if (
+      method === "POST" &&
+      (path === "/api/reviews/replay" || path === "/api/reviews/bulk-replay")
+    ) {
+      const data = await body(req);
+      if (
+        !Array.isArray(data.ids) ||
+        data.ids.length > 50 ||
+        data.ids.some((id) => typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id))
+      ) {
+        throw invalid("Choose up to 50 review runs to replay.");
+      }
+      const replayed: string[] = [];
+      const skipped: { id: string; code: string }[] = [];
+      for (const id of data.ids as string[]) {
+        try {
+          await this.execution.replayRun(org, id.toLowerCase());
+          replayed.push(id.toLowerCase());
+        } catch (error) {
+          if (
+            error instanceof AppError &&
+            ["run_not_found", "run_not_replayable"].includes(error.code)
+          ) {
+            skipped.push({ id, code: error.code });
+          } else {
+            throw error;
+          }
+        }
+      }
+      this.json(res, 200, { replayed, skipped });
+      return;
+    }
+    if (method === "GET" && path === "/api/system/outbox-failed") {
+      this.json(res, 200, { failedOutbox: await this.queries.failedOutbox() });
       return;
     }
     const tree = /^\/api\/repositories\/([0-9]{1,30})\/tree$/.exec(path);

@@ -152,14 +152,18 @@ export function ReviewRunDrawer({
   run,
   onClose,
   onViewFindings,
+  onReplayed,
 }: {
   readonly run: ReviewRun | null;
   readonly onClose: () => void;
   readonly onViewFindings?: () => void;
+  readonly onReplayed?: () => void;
 }) {
   const [events, setEvents] = useState<RunTimelineEvent[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState("");
+  const [replayBusy, setReplayBusy] = useState(false);
+  const [replayMessage, setReplayMessage] = useState("");
   const runId = run?.id ?? null;
 
   useEffect(() => {
@@ -234,7 +238,46 @@ export function ReviewRunDrawer({
               }
             />
             <KeyValueRow label="Findings" value={fmtNumber(run.findings)} />
+            <KeyValueRow label="Attempts" value={fmtNumber(run.attempts ?? 0)} />
+            {run.lastErrorCode ? (
+              <KeyValueRow label="Last error" value={run.lastErrorCode} isCode />
+            ) : null}
           </VStack>
+
+          {run.status === "failed" || run.status === "held" ? (
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Button
+                variant="secondary"
+                size="sm"
+                isLoading={replayBusy}
+                label="Replay run"
+                data-replay-run={run.id}
+                onClick={() => {
+                  setReplayBusy(true);
+                  setReplayMessage("");
+                  void apiFetch<{ replayed: boolean }>(
+                    `/api/reviews/${encodeURIComponent(run.id)}/replay`,
+                    { method: "POST", body: {} },
+                  )
+                    .then(() => {
+                      setReplayMessage("Replay queued.");
+                      onReplayed?.();
+                    })
+                    .catch((err) => {
+                      setReplayMessage(
+                        err instanceof Error ? err.message : "Could not replay run.",
+                      );
+                    })
+                    .finally(() => setReplayBusy(false));
+                }}
+              />
+              {replayMessage ? (
+                <Text size="sm" color="secondary">
+                  {replayMessage}
+                </Text>
+              ) : null}
+            </HStack>
+          ) : null}
 
           <Divider />
 
