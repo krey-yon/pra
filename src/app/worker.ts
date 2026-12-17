@@ -1,3 +1,4 @@
+import { startHeartbeat } from "./heartbeat.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { loadConfig, type Config } from "../config/config.ts";
 import { resolveHostSecret } from "../config/host-secret.ts";
@@ -34,6 +35,7 @@ export async function startWorkerProcess(
     else options.signal.addEventListener("abort", () => controller.abort(), { once: true });
   }
   let worker: Awaited<ReturnType<typeof startExecutionWorker>> | undefined;
+  let stopHeartbeat: (() => void) | undefined;
   let stopping: Promise<void> | undefined;
   let initial: Promise<void> | undefined;
   async function shutdown(): Promise<void> {
@@ -47,6 +49,7 @@ export async function startWorkerProcess(
       deadline.unref();
       try {
         await initial?.catch(() => {});
+        stopHeartbeat?.();
         if (worker) await worker.stop();
         else await boss.stop();
         await pool.end();
@@ -94,6 +97,7 @@ export async function startWorkerProcess(
       config,
       hostDependencies ?? createDatabaseRuntime(pool, key!),
     );
+    stopHeartbeat = startHeartbeat(pool);
     logInfo("worker_ready");
   })();
   try {

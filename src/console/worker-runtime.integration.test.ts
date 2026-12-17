@@ -1,3 +1,5 @@
+import { startHeartbeat } from "../app/heartbeat.ts";
+import { systemStatus, systemDiagnostics } from "./system.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { beforeAll, afterAll, describe, expect, test, vi } from "vitest";
@@ -118,6 +120,36 @@ describe.skipIf(!url)(
         await admin.query(`DROP DATABASE ${name}`);
       }
       await admin?.end();
+    });
+    test("reports worker liveness and delivery failures without exporting credentials", async () => {
+      expect((await systemStatus(pool)).worker).toBe("missing");
+      const stop = startHeartbeat(pool);
+      try {
+        await expect.poll(async () => (await systemStatus(pool)).worker).toBe("online");
+      } finally {
+        stop();
+      }
+      await pool.query(
+        "UPDATE strivon.worker_heartbeat SET seen_at = now() - interval '2 minutes'",
+      );
+      await pool.query(`WITH delivery AS (
+        INSERT INTO strivon.webhook_delivery(source_host, delivery_id, event, body_sha256)
+        VALUES ('github.com','fixture','push',repeat('a',64)) RETURNING id
+      ) INSERT INTO strivon.outbox_message(delivery_id, topic, schema_version, payload, failed_at)
+        SELECT id, 'fixture', 1, '{"secret":"private-payload"}', now() FROM delivery`);
+      const diagnostics = await systemDiagnostics({
+        pool,
+        encryptionKey: key,
+        bootstrapToken: bootstrap,
+        webhookSecret: "private-secret",
+      });
+      expect(diagnostics.status).toMatchObject({ worker: "stale", deadLetters: 1 });
+      expect(diagnostics.queue.pending).toBe(0);
+      expect(diagnostics.migrations).toContainEqual(
+        expect.objectContaining({ id: "0017_worker_heartbeat.sql" }),
+      );
+      for (const secret of [key, bootstrap, "private-secret", "private-payload"])
+        expect(JSON.stringify(diagnostics)).not.toContain(secret);
     });
     test("uses encrypted UI settings and refreshes changed model configuration", async () => {
       await expect(

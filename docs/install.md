@@ -62,3 +62,19 @@ The database and encrypted credentials are durable Docker data. Preserve both th
 ## Verification boundaries
 
 Automated PostgreSQL and browser tests exercise account creation, encryption, settings persistence, repository selection, worker configuration, provider switching, domain access restrictions and responsive layouts. GitHub/model responses in browser tests are isolated fixtures. The real image/installer is smoke-tested locally. The Caddy configuration is validated in the actual Caddy image. Public DNS, ACME issuance and a paid model posting to a real GitHub PR require your domain and credentials; those live gates are not implied by local tests. See [current readiness](readiness.md) for the distinction between the working self-hosted flow and the broader production roadmap.
+
+## Worker health and recovery
+
+After setup, the console checks `GET /api/system/status` every 30 seconds. A ready worker writes a heartbeat every 30 seconds. “Stale” means no worker has checked in for 90 seconds. “Missing” means none has checked in yet. A heartbeat confirms process liveness only. Failed deliveries count outbox rows marked failed. Inspect worker logs with `STRIVON_SECRETS_DIR="$PWD/.strivon/secrets" docker compose -p strivon logs --tail 100 pra-worker`. Owners and admins can save `/api/system/diagnostics` from a signed-in browser to inspect applied migrations, pending deliveries, review totals by state and runtime settings.
+
+For the default Compose installation, install GnuPG on the host and import a trusted backup recipient's public key. Verify its full fingerprint. Store the corresponding private key and a protected copy of `.strivon/secrets/` separately from the dump. The original `encryption_key` is required to decrypt saved credentials. A new key cannot recover them.
+
+Run the following from the project root with Postgres running. Set `BACKUP_FINGERPRINT` to the verified fingerprint. Choose a fresh filename and database name for each drill.
+
+```sh
+scripts/backup-db.sh "$BACKUP_FINGERPRINT" strivon.dump.gpg
+scripts/restore-db.sh strivon.dump.gpg strivon_drill
+STRIVON_SECRETS_DIR="$PWD/.strivon/secrets" docker compose -p strivon exec -T postgres psql -U pra -d strivon_drill -c 'SELECT id FROM strivon.schema_migration ORDER BY id'
+```
+
+Restore only trusted backups. The host needs access to the private key and enough private temporary storage for a decrypted dump. Restore creates a separate database and refuses existing targets. It leaves the running instance untouched. Check migrations and review counts before switching services. For disaster recovery, stop web and worker processes, restore matching secrets and point the database URL at the recovered database before restarting. Keep drill workers offline to avoid replaying queued reviews.
