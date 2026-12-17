@@ -290,6 +290,7 @@ export type RuntimeDependencies = {
   scm: ScmGateway;
   generation: GenerationGateway;
   memory?: MemoryGateway;
+  indexRepos?: () => Promise<void>;
 };
 export type OutboxClaim = {
   id: string;

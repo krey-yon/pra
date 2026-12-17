@@ -5,6 +5,8 @@ import type { Run, RuntimeDependencies } from "../execution/contracts.ts";
 import { createManagedGeneration } from "./connections.ts";
 import { createGithub } from "../runtime/github.ts";
 import { PostgresAgentMemory } from "../runtime/memory.ts";
+import { indexRepository, searchRepoCodeIndex } from "../runtime/repo-index.ts";
+import { createGithubRepoIndexSource } from "../github/repo-index-source.ts";
 import { NetworkStore } from "./network.ts";
 import { ConsoleStore } from "./store.ts";
 import type { SavedConfiguration } from "./types.ts";
@@ -27,6 +29,24 @@ export function createDatabaseRuntime(
           net?.publicUrl ??
           ((process.env.PUBLIC_BASE_URL || process.env.STRIVON_PUBLIC_URL || "").trim() || null)
         );
+      },
+      searchRepositoryCode: async (run, query, pathPrefix, _signal) => {
+        try {
+          return await searchRepoCodeIndex(
+            pool,
+            {
+              sourceHost: run.sourceHost,
+              installationId: run.installationId,
+              owner: run.owner,
+              repository: run.repository,
+            },
+            query,
+            pathPrefix,
+            10,
+          );
+        } catch {
+          return [];
+        }
       },
     }),
     generation: createManagedGeneration(settings.model!),
@@ -57,6 +77,38 @@ export function createDatabaseRuntime(
   }
   return {
     memory,
+    indexRepos: async () => {
+      const settings = await store.runtimeConfiguration();
+      if (!settings?.completedAt || !settings.github) return;
+      const repositories = (await store.repositories(settings.orgId)).filter(
+        (repo) => repo.enabled,
+      );
+      for (const repo of repositories.slice(0, 100)) {
+        try {
+          const source = createGithubRepoIndexSource(
+            {
+              appId: settings.github.appId,
+              privateKey: settings.github.privateKey,
+              installationId: repo.installationId,
+            },
+            { owner: repo.owner, name: repo.name },
+          );
+          await indexRepository(
+            pool,
+            {
+              sourceHost: "github.com",
+              installationId: repo.installationId,
+              owner: repo.owner,
+              repository: repo.name,
+            },
+            repo.defaultBranch,
+            source,
+          );
+        } catch {
+          // Per-repository indexing is best effort; search falls back to snapshots/GitHub API.
+        }
+      }
+    },
     generation: {
       generate: async (run, snapshot, signal) =>
         (await resolve(run)).generation.generate(run, snapshot, signal),

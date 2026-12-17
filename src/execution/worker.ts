@@ -98,12 +98,26 @@ export async function startExecutionWorker(
   const timer = setInterval(() => {
     void tick().catch(() => logError("execution_dispatch_failed"));
   }, 1_000);
+  let indexTimer: ReturnType<typeof setInterval> | undefined;
+  let indexKick: ReturnType<typeof setTimeout> | undefined;
+  if (effectiveDeps.indexRepos) {
+    const kick = () => {
+      if (stopped) return;
+      void effectiveDeps.indexRepos?.().catch(() => logError("repo_index_failed"));
+    };
+    indexKick = setTimeout(kick, 2_000);
+    indexKick.unref();
+    indexTimer = setInterval(kick, 300_000);
+    indexTimer.unref();
+  }
   return {
     tick,
     stop: async () => {
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      if (indexTimer) clearInterval(indexTimer);
+      if (indexKick) clearTimeout(indexKick);
       await active;
       // Abort any in-flight provider calls; uncertain writes remain durably gated.
       stopping.abort();

@@ -14,7 +14,12 @@ import type {
   SkippedFile,
   Snapshot,
 } from "../execution/contracts.ts";
-import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "./diff-context.ts";
+import {
+  classifyIgnoredPath,
+  extractRightLineContents,
+  parsePatchHunks,
+  prioritizeFiles,
+} from "./diff-context.ts";
 import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
 import { parseRuleMarkdown, ruleAppliesToPaths } from "./rules.ts";
@@ -26,6 +31,12 @@ export type GithubConfig = {
   publicBaseUrl?: string | null;
   triggerSecret?: string | null;
   getPublicBaseUrl?: () => Promise<string | null | undefined>;
+  searchRepositoryCode?: (
+    run: Run,
+    query: string,
+    pathPrefix?: string,
+    signal?: AbortSignal,
+  ) => Promise<{ path: string; fragment: string }[]>;
 };
 export type Fetch = typeof globalThis.fetch;
 const origin = "https://api.github.com";
@@ -317,46 +328,114 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         const cached = searchCache.get(cacheKey);
         if (cached) return cached;
 
-        const q = `${trimmed} repo:${run.owner}/${run.repository}${cleanPrefix ? ` path:${cleanPrefix}` : ""}`;
+        const lowerQuery = trimmed.toLowerCase();
+        const tokens = lowerQuery.split(/[^a-z0-9_$]+/).filter((token) => token.length >= 2);
         const results: { path: string; fragment: string }[] = [];
-        try {
-          const raw = await api(
-            run,
-            `/search/code?q=${encodeURIComponent(q)}&per_page=10`,
-            signal ?? AbortSignal.timeout(10_000),
-            "GET",
-            undefined,
-            true,
-          );
-          if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-            const items = (raw as { items?: unknown }).items;
-            if (Array.isArray(items)) {
-              for (const item of items.slice(0, 10)) {
-                if (!item || typeof item !== "object") continue;
-                const rec = item as { path?: unknown; name?: unknown };
-                if (typeof rec.path === "string" && safePath(rec.path)) {
-                  results.push({ path: rec.path, fragment: "matched repository index" });
-                }
+        const addResult = (path: string, fragment: string, preferHeadOfPath = false) => {
+          if (!safePath(path)) return;
+          const existingIndex = results.findIndex((item) => item.path === path);
+          if (existingIndex !== -1) {
+            if (preferHeadOfPath) results.splice(existingIndex, 1);
+            else return;
+          }
+          if (preferHeadOfPath) results.unshift({ path, fragment: fragment.slice(0, 600) });
+          else results.push({ path, fragment: fragment.slice(0, 600) });
+        };
+
+        // 1. Commit-indexed PostgreSQL FTS/symbol search (when the worker runtime is configured).
+        if (config.searchRepositoryCode) {
+          try {
+            const indexed = await config.searchRepositoryCode(run, trimmed, cleanPrefix, signal);
+            for (const item of indexed.slice(0, 10)) {
+              if (typeof item?.path === "string" && typeof item?.fragment === "string") {
+                addResult(item.path, item.fragment);
               }
             }
+          } catch {
+            // Index lookup is optional; fall through to snapshot overlay and GitHub search.
           }
-        } catch {
-          // Search API has stricter rate limits; fall through to in-snapshot/cache scan below.
+        }
+
+        // 2. Overlay current PR head patches so changed files are always fresh and line-anchored.
+        for (const file of cachedFiles) {
+          if (cleanPrefix && !file.path.startsWith(cleanPrefix)) continue;
+          const contents = extractRightLineContents(file.patch);
+          for (const [lineNumber, text] of contents) {
+            const lower = text.toLowerCase();
+            if (lower.includes(lowerQuery) || tokens.some((token) => lower.includes(token))) {
+              addResult(file.path, `L${lineNumber}: ${text.slice(0, 160)}`, true);
+              break;
+            }
+          }
         }
 
         if (results.length === 0) {
-          const needle = trimmed.toLowerCase();
-          for (const file of cachedFiles) {
-            if (cleanPrefix && !file.path.startsWith(cleanPrefix)) continue;
-            const matchLine = file.patch.split("\n").find((l) => l.toLowerCase().includes(needle));
-            if (matchLine) {
-              results.push({ path: file.path, fragment: matchLine.slice(0, 160) });
-              if (results.length >= 10) break;
+          const q = `${trimmed} repo:${run.owner}/${run.repository}${cleanPrefix ? ` path:${cleanPrefix}` : ""}`;
+          try {
+            const raw = await api(
+              run,
+              `/search/code?q=${encodeURIComponent(q)}&per_page=10`,
+              signal ?? AbortSignal.timeout(10_000),
+              "GET",
+              undefined,
+              true,
+            );
+            if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+              const items = (raw as { items?: unknown }).items;
+              if (Array.isArray(items)) {
+                for (const item of items.slice(0, 10)) {
+                  if (!item || typeof item !== "object") continue;
+                  const rec = item as { path?: unknown; name?: unknown };
+                  if (typeof rec.path !== "string" || !safePath(rec.path)) continue;
+                  if (cleanPrefix && !rec.path.startsWith(cleanPrefix)) continue;
+                  let fragment = "matched repository index";
+                  const full = await fetchFullFile(rec.path, "head", signal);
+                  if (full !== null) {
+                    const lines = full.split(/\r?\n/);
+                    const index = lines.findIndex((line) => {
+                      const lower = line.toLowerCase();
+                      return (
+                        lower.includes(lowerQuery) || tokens.some((token) => lower.includes(token))
+                      );
+                    });
+                    if (index >= 0) {
+                      fragment = `L${index + 1}: ${lines[index]!.trim().slice(0, 160)}`;
+                    }
+                  }
+                  addResult(rec.path, fragment);
+                }
+              }
             }
+          } catch {
+            // Search API has stricter rate limits; fall through to in-snapshot/cache scan below.
           }
         }
-        searchCache.set(cacheKey, results);
-        return results;
+
+        if (results.length === 0) {
+          for (const file of cachedFiles) {
+            if (cleanPrefix && !file.path.startsWith(cleanPrefix)) continue;
+            const contents = extractRightLineContents(file.patch);
+            for (const [lineNumber, text] of contents) {
+              const lower = text.toLowerCase();
+              if (lower.includes(lowerQuery) || tokens.some((token) => lower.includes(token))) {
+                addResult(file.path, `L${lineNumber}: ${text.slice(0, 160)}`);
+                break;
+              }
+            }
+            if (results.length >= 10) break;
+          }
+        }
+
+        const finalResults: { path: string; fragment: string }[] = [];
+        const seenPaths = new Set<string>();
+        for (const item of results) {
+          if (seenPaths.has(item.path)) continue;
+          seenPaths.add(item.path);
+          finalResults.push(item);
+          if (finalResults.length >= 10) break;
+        }
+        searchCache.set(cacheKey, finalResults);
+        return finalResults;
       },
 
       async listDirectory(dirPath, ref, signal) {

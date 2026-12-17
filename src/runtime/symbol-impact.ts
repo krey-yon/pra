@@ -142,10 +142,21 @@ export async function buildSymbolImpactSummary(options: {
   async function readCandidate(path: string): Promise<string | null> {
     if (fileTextCache.has(path)) return fileTextCache.get(path) ?? null;
     try {
-      const res = await repoTools!.readFile(path, "head", 1, 220, signal);
-      const raw = res ? res.content.replace(/^\s*\d+\s*\|\s?/gm, "") : null;
-      fileTextCache.set(path, raw);
-      return raw;
+      const parts: string[] = [];
+      let startLine = 1;
+      let totalLines = Number.POSITIVE_INFINITY;
+      for (let page = 0; page < 16 && startLine <= totalLines; page++) {
+        const res = await repoTools!.readFile(path, "head", startLine, startLine + 259, signal);
+        if (!res) break;
+        totalLines = res.totalLines;
+        const raw = res.content.replace(/^\s*\d+\s*\|\s?/gm, "");
+        if (raw) parts.push(raw);
+        if (startLine + 259 > totalLines) break;
+        startLine += 260;
+      }
+      const joined = parts.length > 0 ? parts.join("\n") : null;
+      fileTextCache.set(path, joined);
+      return joined;
     } catch {
       fileTextCache.set(path, null);
       return null;
