@@ -24,7 +24,7 @@ export type EvalSummary = {
   results: CaseScore[];
 };
 
-function matchesExpected(finding: Finding, expected: ExpectedFinding): boolean {
+export function matchesExpected(finding: Finding, expected: ExpectedFinding): boolean {
   if (finding.path !== expected.path) return false;
   const [minLine, maxLine] = expected.lineRange;
   if (finding.line < minLine - 2 || finding.line > maxLine + 2) return false;

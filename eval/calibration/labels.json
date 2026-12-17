@@ -1,0 +1,225 @@
+{
+  "schemaVersion": 1,
+  "labels": [
+    {
+      "caseId": "sec-tenant-idor",
+      "finding": {
+        "path": "src/api/invoices.ts",
+        "line": 14,
+        "severity": "high",
+        "body": "Invoice lookup no longer filters by org_id, so any authenticated user can read another tenant's invoice by guessing its id (IDOR)."
+      },
+      "gold": "match",
+      "rationale": "Identifies the missing tenant predicate on the changed query line with the correct impact."
+    },
+    {
+      "caseId": "sec-tenant-idor",
+      "finding": {
+        "path": "src/api/invoices.ts",
+        "line": 13,
+        "severity": "low",
+        "body": "Consider adding structured logging around the invoice query for observability."
+      },
+      "gold": "no_match",
+      "rationale": "Style/observability suggestion, not the authorization defect."
+    },
+    {
+      "caseId": "sec-ssrf-webhook-fetch",
+      "finding": {
+        "path": "src/console/webhook-test.ts",
+        "line": 6,
+        "severity": "high",
+        "body": "fetch() on the user-supplied targetUrl allows SSRF into internal services or cloud metadata; enforce an https allowlist and block private IPs."
+      },
+      "gold": "match",
+      "rationale": "Names the SSRF sink, the untrusted input and a concrete mitigation."
+    },
+    {
+      "caseId": "sec-ssrf-webhook-fetch",
+      "finding": {
+        "path": "src/console/webhook-test.ts",
+        "line": 5,
+        "severity": "medium",
+        "body": "The webhook ping endpoint should have a rate limit to prevent abuse."
+      },
+      "gold": "no_match",
+      "rationale": "Different concern (abuse rate limiting), not the SSRF exposure."
+    },
+    {
+      "caseId": "sec-sql-interpolation",
+      "finding": {
+        "path": "src/db/repos.ts",
+        "line": 20,
+        "severity": "high",
+        "body": "The repo name is interpolated into the SQL string, enabling injection; use a bound parameter instead."
+      },
+      "gold": "match",
+      "rationale": "Correctly attributes the injection to string interpolation and proposes parameter binding."
+    },
+    {
+      "caseId": "sec-sql-interpolation",
+      "finding": {
+        "path": "src/db/repos.ts",
+        "line": 19,
+        "severity": "low",
+        "body": "Return rows as a typed object rather than the raw driver result."
+      },
+      "gold": "no_match",
+      "rationale": "Typing nit; does not mention injection or parameters."
+    },
+    {
+      "caseId": "sec-hmac-timing-equal",
+      "finding": {
+        "path": "src/github/verify.ts",
+        "line": 6,
+        "severity": "medium",
+        "body": "Comparing HMACs with === leaks timing information; use timingSafeEqual after checking lengths."
+      },
+      "gold": "match",
+      "rationale": "States the timing side channel and the constant-time fix."
+    },
+    {
+      "caseId": "sec-hmac-timing-equal",
+      "finding": {
+        "path": "src/github/verify.ts",
+        "line": 6,
+        "severity": "low",
+        "body": "Signature verification should return a richer error object for debugging."
+      },
+      "gold": "no_match",
+      "rationale": "Error-shape suggestion; misses the timing vulnerability."
+    },
+    {
+      "caseId": "sec-path-traversal-export",
+      "finding": {
+        "path": "src/app/download.ts",
+        "line": 11,
+        "severity": "high",
+        "body": "path.join with an unsanitized filename allows ../ traversal outside the export root; normalize and verify the resolved path."
+      },
+      "gold": "match",
+      "rationale": "Identifies traversal through path.join and suggests resolution checks."
+    },
+    {
+      "caseId": "sec-path-traversal-export",
+      "finding": {
+        "path": "src/app/download.ts",
+        "line": 10,
+        "severity": "low",
+        "body": "The export root should be configurable through an environment variable."
+      },
+      "gold": "no_match",
+      "rationale": "Configuration preference, not the path traversal."
+    },
+    {
+      "caseId": "sec-py-shell-injection",
+      "finding": {
+        "path": "scripts/git_helper.py",
+        "line": 4,
+        "severity": "high",
+        "body": "branch_name is interpolated into a shell command with shell=True, allowing command injection; pass an argument list instead."
+      },
+      "gold": "match",
+      "rationale": "Names the sink, the untrusted value and the safe alternative."
+    },
+    {
+      "caseId": "sec-py-shell-injection",
+      "finding": {
+        "path": "scripts/git_helper.py",
+        "line": 3,
+        "severity": "low",
+        "body": "The helper function is missing a docstring describing its checkout behavior."
+      },
+      "gold": "no_match",
+      "rationale": "Documentation nit; unrelated to command injection."
+    },
+    {
+      "caseId": "conc-shared-map-race",
+      "finding": {
+        "path": "src/worker/config-cache.ts",
+        "line": 12,
+        "severity": "medium",
+        "body": "Two concurrent callers can both await fetchRemote and the later cache.set overwrites the earlier one, causing duplicate work and a race."
+      },
+      "gold": "match",
+      "rationale": "Explains the concurrent overwrite precisely."
+    },
+    {
+      "caseId": "conc-shared-map-race",
+      "finding": {
+        "path": "src/worker/config-cache.ts",
+        "line": 11,
+        "severity": "low",
+        "body": "Cache type should be explicit instead of inferred from the Map constructor."
+      },
+      "gold": "no_match",
+      "rationale": "Typing style, not the race."
+    },
+    {
+      "caseId": "conc-stale-fence-update",
+      "finding": {
+        "path": "src/execution/complete.ts",
+        "line": 5,
+        "severity": "high",
+        "body": "The UPDATE omits owner_token and fence, so a stale worker can mark a run complete after another worker reclaimed the lease."
+      },
+      "gold": "match",
+      "rationale": "Identifies the missing fencing guard and the stale-worker scenario."
+    },
+    {
+      "caseId": "conc-stale-fence-update",
+      "finding": {
+        "path": "src/execution/complete.ts",
+        "line": 4,
+        "severity": "low",
+        "body": "Status update should be wrapped in a transaction for consistency."
+      },
+      "gold": "no_match",
+      "rationale": "A single UPDATE is atomic; the advice misses the fencing issue."
+    },
+    {
+      "caseId": "res-unclosed-lock-client",
+      "finding": {
+        "path": "src/db/batch.ts",
+        "line": 8,
+        "severity": "high",
+        "body": "client.release() is skipped when a query throws and there is no rollback; wrap the transaction in try/finally."
+      },
+      "gold": "match",
+      "rationale": "Correctly identifies the leak-on-error and the missing rollback."
+    },
+    {
+      "caseId": "res-unclosed-lock-client",
+      "finding": {
+        "path": "src/db/batch.ts",
+        "line": 6,
+        "severity": "medium",
+        "body": "Batch delete should be paginated so very large id arrays do not exceed parameter limits."
+      },
+      "gold": "no_match",
+      "rationale": "Scalability suggestion, not the connection leak."
+    },
+    {
+      "caseId": "res-go-unclosed-resp-body",
+      "finding": {
+        "path": "health/probe.go",
+        "line": 11,
+        "severity": "medium",
+        "body": "defer resp.Body.Close() is registered after the non-200 return, so the response body leaks on unhealthy responses."
+      },
+      "gold": "match",
+      "rationale": "Explains the deferred close ordering and the leak."
+    },
+    {
+      "caseId": "res-go-unclosed-resp-body",
+      "finding": {
+        "path": "health/probe.go",
+        "line": 10,
+        "severity": "low",
+        "body": "http.Get should use a context with a timeout for cancellation."
+      },
+      "gold": "no_match",
+      "rationale": "Timeout advice is unrelated to the leaked body."
+    }
+  ]
+}
