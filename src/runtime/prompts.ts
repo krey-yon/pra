@@ -37,7 +37,7 @@ export function buildReviewSystemPrompt(options: {
     : "Do not invent tools or cite code outside the supplied snapshot.";
 
   const suggestionRule = options.enableSuggestions
-    ? "- When a local fix on a single hunk is exact and unambiguous, you may include a concise GitHub ```suggestion block inside `body`."
+    ? "- When a local fix on a single hunk is exact and unambiguous, you may include a concise GitHub ```suggestion block inside `body`. For multi-line suggestions set `startLine` to the first line of the contiguous replacement range inside one hunk; omit `startLine` for single-line suggestions."
     : "";
 
   return [
@@ -59,7 +59,7 @@ export function buildReviewSystemPrompt(options: {
     "",
     toolGuidance,
     "",
-    'OUTPUT FORMAT — Return ONLY valid JSON (no prose outside JSON): {"summary":"concise 2-4 sentence Markdown overview of what changed and key risk","findings":[{"path":"exact repo path","line":1,"title":"short 3-6 word headline","category":"security|concurrency|reliability|contract","body":"causal evidence, failure impact, and concrete fix","severity":"low|medium|high"}]}',
+    'OUTPUT FORMAT — Return ONLY valid JSON (no prose outside JSON): {"summary":"concise 2-4 sentence Markdown overview of what changed and key risk","findings":[{"path":"exact repo path","line":1,"startLine":1,"title":"short 3-6 word headline","category":"security|concurrency|reliability|contract","body":"causal evidence, failure impact, and concrete fix","severity":"low|medium|high"}]} (omit startLine unless a suggestion spans multiple lines)',
     UNTRUSTED_DATA_BOUNDARY,
   ]
     .filter(Boolean)

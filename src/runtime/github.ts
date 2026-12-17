@@ -732,6 +732,9 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
                 path: f.path,
                 line: f.line,
                 side: "RIGHT",
+                ...(typeof f.startLine === "number" && f.startLine < f.line
+                  ? { start_line: f.startLine, start_side: "RIGHT" }
+                  : {}),
                 body: renderInlineFindingComment({
                   run,
                   finding: f,

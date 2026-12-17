@@ -14,7 +14,7 @@ import type {
 } from "../execution/contracts.ts";
 import { logInfo } from "../log/log.ts";
 import { runBoundedAgentLoop } from "./agent-loop.ts";
-import { extractJsonObject } from "./line-anchor.ts";
+import { extractJsonObject, isContiguousHunkSpan } from "./line-anchor.ts";
 import { computeFindingContentIdentity, fingerprintFinding } from "./memory.ts";
 import { buildVerifySystemPrompt } from "./prompts.ts";
 import { DEFAULT_REPO_POLICY, severityAtLeast } from "./repo-policy.ts";
@@ -43,8 +43,39 @@ function extractCitedFilePaths(body: string): string[] {
 }
 
 /**
- * Programmatic evidence verifier: rejects broken Markdown/suggestion fences and drops
- * findings citing file paths absent from the snapshot diff, impact graph, and inspected tool evidence.
+ * Malformed multi-line suggestion blocks (more than one content line without a validated
+ * contiguous `startLine..line` range) are downgraded to plain text fences so GitHub cannot
+ * apply a one-click commit that corrupts the file.
+ */
+function sanitizeSuggestionFences(
+  body: string,
+  finding: Finding,
+  snapshot: Snapshot,
+): { body: string; stripped: boolean } {
+  let stripped = false;
+  const snapshotFile = snapshot.files.find((file) => file.path === finding.path);
+  const sanitized = body.replace(
+    /```suggestion[^\n]*\n([\s\S]*?)```/g,
+    (match, content: string) => {
+      const contentLines = content.replace(/\r?\n$/, "").split("\n").length;
+      if (contentLines <= 1) return match;
+      const validRange =
+        typeof finding.startLine === "number" &&
+        finding.startLine < finding.line &&
+        snapshotFile !== undefined &&
+        isContiguousHunkSpan(snapshotFile, finding.startLine, finding.line);
+      if (validRange) return match;
+      stripped = true;
+      return match.replace(/^```suggestion[^\n]*/, "```text");
+    },
+  );
+  return { body: sanitized, stripped };
+}
+
+/**
+ * Programmatic evidence verifier: rejects broken Markdown/suggestion fences, strips malformed
+ * multi-line suggestion blocks, and drops findings citing file paths absent from the snapshot
+ * diff, impact graph, and inspected tool evidence.
  */
 export function verifyCitationsDeterministically(
   findings: readonly Finding[],
@@ -78,7 +109,8 @@ export function verifyCitationsDeterministically(
       continue;
     }
 
-    kept.push(finding);
+    const sanitized = sanitizeSuggestionFences(finding.body, finding, snapshot);
+    kept.push(sanitized.stripped ? { ...finding, body: sanitized.body } : finding);
   }
 
   return { findings: kept, droppedCount };

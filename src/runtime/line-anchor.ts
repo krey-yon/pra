@@ -105,6 +105,27 @@ export function partitionFindingsByAnchor(
   return { inlineFindings, annotationFindings };
 }
 
+/** True when every line in [startLine..endLine] is inside one contiguous diff hunk. */
+export function isContiguousHunkSpan(
+  file: Pick<SnapshotFile, "changedLines" | "hunkRightLines">,
+  startLine: number,
+  endLine: number,
+): boolean {
+  if (
+    !Number.isSafeInteger(startLine) ||
+    !Number.isSafeInteger(endLine) ||
+    startLine < 1 ||
+    startLine > endLine
+  )
+    return false;
+  const allowed = new Set<number>(file.hunkRightLines ?? file.changedLines);
+  if (allowed.size === 0) return false;
+  for (let line = startLine; line <= endLine; line++) {
+    if (!allowed.has(line)) return false;
+  }
+  return true;
+}
+
 export function parseAndAnchorReview(
   text: string,
   files: SnapshotFile[],
@@ -192,6 +213,23 @@ export function parseAndAnchorReview(
     const findingPath = targetFile ? targetFile.path : normalizedPath;
     const findingLine = anchoredLine ?? rawFinding.line;
     const isAnnotation = anchoredLine === null;
+    let startLine: number | undefined;
+    if (!isAnnotation && rawFinding.startLine !== undefined) {
+      if (
+        typeof rawFinding.startLine !== "number" ||
+        !Number.isSafeInteger(rawFinding.startLine) ||
+        rawFinding.startLine < 1 ||
+        rawFinding.startLine >= findingLine ||
+        !targetFile ||
+        !isContiguousHunkSpan(targetFile, rawFinding.startLine, findingLine)
+      ) {
+        throw new AppError(
+          "invalid_model_output",
+          "model finding has an invalid multi-line suggestion range",
+        );
+      }
+      startLine = rawFinding.startLine;
+    }
     const key = `${findingPath}:${findingLine}:${cleanedBody}`;
     if (!seen.has(key)) {
       seen.add(key);
@@ -202,6 +240,7 @@ export function parseAndAnchorReview(
         severity: rawFinding.severity as Finding["severity"],
         ...(title ? { title } : {}),
         ...(category ? { category } : {}),
+        ...(startLine !== undefined ? { startLine } : {}),
         ...(isAnnotation ? { anchorScope: "file" as const } : {}),
       });
     }
