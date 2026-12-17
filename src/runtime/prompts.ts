@@ -181,6 +181,18 @@ export function formatContextPrompt(options: {
     );
   }
 
+  if (snapshot.linkedIssues?.length) {
+    const issueText = snapshot.linkedIssues
+      .slice(0, 2)
+      .map(
+        (issue) =>
+          `### Issue #${issue.number}: ${issue.title}\nstate: ${issue.state ?? "unknown"}\n${issue.body}`,
+      )
+      .join("\n\n")
+      .slice(0, 2_048);
+    sections.push(`<linked_issues>\n${issueText}\n</linked_issues>`);
+  }
+
   if (relatedTests?.trim()) {
     sections.push(`<related_tests>\n${relatedTests.trim().slice(0, 2_500)}\n</related_tests>`);
   }
