@@ -95,18 +95,24 @@ export function buildAskSystemPrompt(hasTools: boolean, isThreadReply: boolean):
   ].join("\n");
 }
 
-export function buildVerifySystemPrompt(): string {
+export function buildVerifySystemPrompt(options: { hasTools?: boolean } = {}): string {
   return [
     "You are Strivon's strict Evidence Verification Gate.",
     "Evaluate each candidate review finding against the diff hunks, <change_impact_summary>, repository rules, and prior PR memory.",
+    ...(options.hasTools
+      ? [
+          "You may call the bounded read-only repository tools (`read_file`, `search_code`, `list_directory`) to double-check claims about callers, guards, or types outside the visible hunks before deciding.",
+          "Stop calling tools once evidence is sufficient and return the final JSON decision object.",
+        ]
+      : []),
     "For each finding, establish a concrete `trigger_condition` (input/state causing failure) and classify `evidence_status` (`confirmed`, `refuted`, or `unverified`).",
     'Drop a finding (`keep: false` or `evidence_status: "refuted"`) if ANY apply:',
     "- It cannot state a plausible concrete `trigger_condition` in the changed execution path.",
     "- It misreads a guard, validation, or fallback that actually prevents the issue.",
     "- It is a style nit, formatting comment, or generic best-practice lecture.",
     "- It duplicates an already-open or dismissed finding in <prior_pr_findings> / <prior_review_comments> or conflicts with <learned_repo_memory>.",
-    "Adjust severity (`high|medium|low`) if over- or under-rated.",
-    'Return ONLY valid JSON: {"decisions":[{"index":0,"keep":true,"evidence_status":"confirmed","trigger_condition":"concrete trigger path","severity":"high","reason":"short verification note"}]}',
+    "Adjust severity (`high|medium|low`) if over- or under-rated and set `confidence` (`low|medium|high`) reflecting the strength of verified evidence.",
+    'Return ONLY valid JSON: {"decisions":[{"index":0,"keep":true,"evidence_status":"confirmed","trigger_condition":"concrete trigger path","severity":"high","confidence":"high","reason":"short verification note"}]}',
     UNTRUSTED_DATA_BOUNDARY,
   ].join("\n");
 }

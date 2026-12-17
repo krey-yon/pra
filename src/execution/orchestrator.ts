@@ -1,6 +1,6 @@
 import { AppError } from "../errors/app-error.ts";
 import { logError, logInfo } from "../log/log.ts";
-import { severityAtLeast } from "../runtime/repo-policy.ts";
+import { confidenceAtLeast, severityAtLeast } from "../runtime/repo-policy.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import type {
   CheckRunOutcome,
@@ -220,8 +220,14 @@ export function buildCheckRunOutcome(
   policy?: RepoPolicy,
 ): CheckRunOutcome {
   const failOn = policy?.failOnSeverity ?? "none";
+  const minConfidence = policy?.minConfidence ?? "low";
   const blockingFindings =
-    failOn === "none" ? [] : output.findings.filter((f) => severityAtLeast(f.severity, failOn));
+    failOn === "none"
+      ? []
+      : output.findings.filter(
+          (f) =>
+            severityAtLeast(f.severity, failOn) && confidenceAtLeast(f.confidence, minConfidence),
+        );
   const total = output.findings.length;
   const signalTag = output.mergeSignal
     ? ` · Grade ${output.mergeSignal.grade} (${output.mergeSignal.score}/100)`

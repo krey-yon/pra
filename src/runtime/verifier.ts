@@ -5,7 +5,15 @@ import type {
   SimpleStreamOptions,
   Api,
 } from "@earendil-works/pi-ai";
-import type { Finding, ModelUsage, RepoPolicy, Snapshot } from "../execution/contracts.ts";
+import type {
+  Finding,
+  FindingConfidence,
+  ModelUsage,
+  RepoPolicy,
+  Snapshot,
+} from "../execution/contracts.ts";
+import { logInfo } from "../log/log.ts";
+import { runBoundedAgentLoop } from "./agent-loop.ts";
 import { extractJsonObject } from "./line-anchor.ts";
 import { fingerprintFinding } from "./memory.ts";
 import { buildVerifySystemPrompt } from "./prompts.ts";
@@ -149,9 +157,48 @@ export type CompleteFn = (
   options: SimpleStreamOptions,
 ) => Promise<AssistantMessage>;
 
+type VerifierDecision = {
+  keep: boolean;
+  severity?: Finding["severity"];
+  confidence?: FindingConfidence;
+};
+
+// Helper kept explicit so callers receive a Map keyed by candidate index.
+function mapDecisions(text: string): Map<number, VerifierDecision> {
+  const parsed = extractJsonObject(text) as { decisions?: unknown };
+  const rawDecisions = Array.isArray(parsed.decisions) ? parsed.decisions : [];
+  const decisionByIndex = new Map<number, VerifierDecision>();
+  for (const d of rawDecisions) {
+    if (!d || typeof d !== "object") continue;
+    const item = d as Record<string, unknown>;
+    if (typeof item.index === "number" && typeof item.keep === "boolean") {
+      const evidenceStatus =
+        typeof item.evidence_status === "string" ? item.evidence_status.toLowerCase() : undefined;
+      const trigger =
+        typeof item.trigger_condition === "string" ? item.trigger_condition.trim() : undefined;
+      const keep =
+        item.keep &&
+        evidenceStatus !== "refuted" &&
+        !(evidenceStatus === "unverified" && (!trigger || trigger.length < 4));
+      const sev =
+        item.severity === "low" || item.severity === "medium" || item.severity === "high"
+          ? item.severity
+          : undefined;
+      const confidence =
+        item.confidence === "low" || item.confidence === "medium" || item.confidence === "high"
+          ? item.confidence
+          : undefined;
+      decisionByIndex.set(item.index, { keep, severity: sev, confidence });
+    }
+  }
+  return decisionByIndex;
+}
+
 /**
  * Optional adversarial verification & reflection pass on candidate findings.
- * Fails open safely if the verification call aborts or emits unparseable text.
+ * When repo tools are available the critic runs a bounded read-only tool loop to verify
+ * claims outside the visible hunks. Malformed verifier JSON is retried once; failures
+ * return findings unchanged with `degraded: true` instead of silently pretending success.
  */
 export async function reflectOnFindings(options: {
   findings: Finding[];
@@ -160,10 +207,16 @@ export async function reflectOnFindings(options: {
   model: Model<Api>;
   complete: CompleteFn;
   signal: AbortSignal;
-}): Promise<{ findings: Finding[]; droppedCount: number; usageDelta?: ModelUsage | null }> {
+}): Promise<{
+  findings: Finding[];
+  droppedCount: number;
+  usageDelta?: ModelUsage | null;
+  degraded: boolean;
+  status: "applied" | "degraded" | "skipped";
+}> {
   const { findings, snapshot, toolEvidence = [], model, complete, signal } = options;
   if (findings.length === 0 || signal.aborted) {
-    return { findings, droppedCount: 0, usageDelta: null };
+    return { findings, droppedCount: 0, usageDelta: null, degraded: false, status: "skipped" };
   }
 
   const numberedCandidates = findings.map((f, index) => ({
@@ -177,7 +230,10 @@ export async function reflectOnFindings(options: {
   const relevantFiles = new Set(findings.map((f) => f.path));
   const patchSnippets = snapshot.files
     .filter((f) => relevantFiles.has(f.path))
-    .map((f) => `### ${f.path}\n${f.patch.slice(0, 8_000)}`)
+    .map(
+      (f) => `### ${f.path}
+${f.patch.slice(0, 8_000)}`,
+    )
     .join("\n\n");
 
   const rulesSection = snapshot.memory?.repoRules.length
@@ -197,77 +253,130 @@ export async function reflectOnFindings(options: {
     .filter(Boolean)
     .join("\n\n");
 
-  try {
-    const result = await complete(
-      model,
-      {
-        systemPrompt: buildVerifySystemPrompt(),
-        messages: [{ role: "user", content: userPrompt, timestamp: Date.now() }],
-      },
-      {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
-        maxTokens: Math.min(1536, model.maxTokens),
-        timeoutMs: 25_000,
-        maxRetries: 0,
-      },
-    );
-    if (result.stopReason !== "stop") return { findings, droppedCount: 0, usageDelta: null };
-    const text = result.content
-      .filter((c) => c.type === "text")
-      .map((c) => c.text)
-      .join("\n");
-    const parsed = extractJsonObject(text) as { decisions?: unknown };
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.decisions)) {
-      return { findings, droppedCount: 0, usageDelta: null };
-    }
+  const repoTools = snapshot.repoTools;
+  let usageDelta: ModelUsage | null = null;
 
-    const decisionByIndex = new Map<number, { keep: boolean; severity?: Finding["severity"] }>();
-    for (const d of parsed.decisions) {
-      if (!d || typeof d !== "object") continue;
-      const item = d as Record<string, unknown>;
-      if (typeof item.index === "number" && typeof item.keep === "boolean") {
-        const evidenceStatus =
-          typeof item.evidence_status === "string" ? item.evidence_status.toLowerCase() : undefined;
-        const trigger =
-          typeof item.trigger_condition === "string" ? item.trigger_condition.trim() : undefined;
-        const keep =
-          item.keep &&
-          evidenceStatus !== "refuted" &&
-          !(evidenceStatus === "unverified" && (!trigger || trigger.length < 4));
-        const sev =
-          item.severity === "low" || item.severity === "medium" || item.severity === "high"
-            ? item.severity
-            : undefined;
-        decisionByIndex.set(item.index, { keep, severity: sev });
+  async function invokeOnce(prompt: string, withTools: boolean): Promise<string | null> {
+    if (withTools && repoTools) {
+      try {
+        const loop = await runBoundedAgentLoop({
+          model,
+          complete,
+          systemPrompt: buildVerifySystemPrompt({ hasTools: true }),
+          userPrompt: prompt,
+          maxTokens: Math.min(1536, model.maxTokens),
+          compactionThresholdBytes: 24_000,
+          maxTurns: 3,
+          provider: model.provider,
+          modelId: model.id,
+          repoTools,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+        });
+        if (loop.usage) usageDelta = addVerifierUsage(usageDelta, loop.usage);
+        return loop.text;
+      } catch {
+        return null;
       }
     }
-
-    const verified: Finding[] = [];
-    let droppedCount = 0;
-    for (let i = 0; i < findings.length; i++) {
-      const f = findings[i]!;
-      const decision = decisionByIndex.get(i);
-      if (decision && !decision.keep) {
-        droppedCount++;
-        continue;
+    try {
+      const result = await complete(
+        model,
+        {
+          systemPrompt: buildVerifySystemPrompt(),
+          messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+        },
+        {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+          maxTokens: Math.min(1536, model.maxTokens),
+          timeoutMs: 25_000,
+          maxRetries: 0,
+        },
+      );
+      if (result.stopReason !== "stop") return null;
+      const text = result.content
+        .filter((c) => c.type === "text")
+        .map((c) => c.text)
+        .join("\n");
+      const u = result.usage;
+      if (u && u.input + u.output + u.cacheRead + u.cacheWrite > 0) {
+        usageDelta = addVerifierUsage(usageDelta, {
+          provider: model.provider,
+          model: model.id,
+          resolvedModel: result.responseModel ?? result.model,
+          inputTokens: u.input,
+          outputTokens: u.output,
+          cacheReadTokens: u.cacheRead,
+          cacheWriteTokens: u.cacheWrite,
+        });
       }
-      verified.push(decision?.severity ? { ...f, severity: decision.severity } : f);
+      return text;
+    } catch {
+      return null;
     }
-    const u = result.usage;
-    const usageDelta =
-      u && u.input + u.output + u.cacheRead + u.cacheWrite > 0
-        ? {
-            provider: model.provider,
-            model: model.id,
-            resolvedModel: result.responseModel ?? result.model,
-            inputTokens: u.input,
-            outputTokens: u.output,
-            cacheReadTokens: u.cacheRead,
-            cacheWriteTokens: u.cacheWrite,
-          }
-        : null;
-    return { findings: verified, droppedCount, usageDelta };
-  } catch {
-    return { findings, droppedCount: 0, usageDelta: null };
   }
+
+  function decisionMapFromText(text: string): Map<number, VerifierDecision> | null {
+    let parsed: unknown;
+    try {
+      parsed = extractJsonObject(text);
+    } catch {
+      return null;
+    }
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !Array.isArray((parsed as { decisions?: unknown }).decisions)
+    )
+      return null;
+    return mapDecisions(text);
+  }
+
+  let firstText = await invokeOnce(userPrompt, Boolean(repoTools));
+  if (signal.aborted) {
+    return { findings, droppedCount: 0, usageDelta, degraded: true, status: "degraded" };
+  }
+  let decisions = firstText === null ? null : decisionMapFromText(firstText);
+  if (!decisions) {
+    if (firstText !== null) {
+      // Malformed verifier JSON: retry once with an explicit repair reminder.
+      const repaired = `${userPrompt}\n\nYour previous response was malformed. Return ONLY the valid JSON decision object described in the system prompt.`;
+      firstText = await invokeOnce(repaired, false);
+      decisions = firstText === null ? null : decisionMapFromText(firstText);
+    }
+    if (!decisions) {
+      logInfo("verifier_degraded:findings_published_unverified");
+      return { findings, droppedCount: 0, usageDelta, degraded: true, status: "degraded" };
+    }
+  }
+
+  const verified: Finding[] = [];
+  let droppedCount = 0;
+  for (let i = 0; i < findings.length; i++) {
+    const f = findings[i]!;
+    const decision = decisions.get(i);
+    if (decision && !decision.keep) {
+      droppedCount++;
+      continue;
+    }
+    const updated: Finding = { ...f };
+    if (decision?.severity) updated.severity = decision.severity;
+    if (decision?.confidence) updated.confidence = decision.confidence;
+    verified.push(updated);
+  }
+  return { findings: verified, droppedCount, usageDelta, degraded: false, status: "applied" };
+}
+
+function addVerifierUsage(base: ModelUsage | null, extra: ModelUsage): ModelUsage {
+  if (!base) return extra;
+  const sum = (a: number | null, b: number | null) =>
+    a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+  return {
+    provider: base.provider,
+    model: base.model,
+    resolvedModel: extra.resolvedModel || base.resolvedModel,
+    inputTokens: sum(base.inputTokens, extra.inputTokens),
+    outputTokens: sum(base.outputTokens, extra.outputTokens),
+    cacheReadTokens: sum(base.cacheReadTokens, extra.cacheReadTokens),
+    cacheWriteTokens: sum(base.cacheWriteTokens, extra.cacheWriteTokens),
+  };
 }

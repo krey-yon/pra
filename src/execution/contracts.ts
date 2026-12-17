@@ -25,6 +25,7 @@ export type RunInput = {
   commentLine?: number | null;
   reviewMode?: "review" | "improve" | "full" | "cancel" | null;
 };
+export type FindingConfidence = "low" | "medium" | "high";
 export type Finding = {
   path: string;
   line: number;
@@ -32,6 +33,9 @@ export type Finding = {
   severity: "low" | "medium" | "high";
   category?: string;
   title?: string;
+  confidence?: FindingConfidence;
+  startLine?: number;
+  anchorScope?: "hunk" | "file";
 };
 export type MergeSignalSummary = {
   score: number;
@@ -67,6 +71,8 @@ export type GeneratedOutput = {
   findings: Finding[];
   partial: boolean;
   usage: ModelUsage | null;
+  verificationStatus?: "applied" | "degraded" | "skipped";
+  degradedVerification?: boolean;
   mergeSignal?: MergeSignalSummary;
   diagram?: DiagramOutput;
   riskCategories?: string[];
@@ -114,6 +120,7 @@ export type RepoPolicy = {
   failOnSeverity?: "none" | Finding["severity"];
   verifyFindings: boolean;
   enableSuggestions: boolean;
+  minConfidence?: FindingConfidence;
   enableFixLinks?: boolean;
   enableTriggerButtons?: boolean;
 };

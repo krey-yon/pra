@@ -376,6 +376,8 @@ async function generateReview(options: {
     findings = verifyCitationsDeterministically(findings, snapshot, collectedEvidence).findings;
   }
 
+  let verificationStatus: GeneratedOutput["verificationStatus"];
+  let degradedVerification = false;
   if (hasTools && policy.verifyFindings && findings.length > 0 && !signal.aborted) {
     const reflected = await reflectOnFindings({
       findings,
@@ -387,6 +389,10 @@ async function generateReview(options: {
     });
     findings = reflected.findings;
     totalUsage = addUsage(totalUsage, reflected.usageDelta);
+    if (reflected.status !== "skipped") {
+      verificationStatus = reflected.degraded ? "degraded" : "applied";
+      degradedVerification = reflected.degraded;
+    }
   }
 
   const uniqueSummaries = [...new Set(bundleSummaries.map((s) => s.trim()).filter(Boolean))];
@@ -411,6 +417,8 @@ async function generateReview(options: {
     findings,
     partial,
     usage: totalUsage,
+    ...(verificationStatus ? { verificationStatus } : {}),
+    ...(degradedVerification ? { degradedVerification: true } : {}),
     mergeSignal,
     riskCategories: riskProfile.categories,
     ...(policy.enableFixLinks === false || policy.enableTriggerButtons === false

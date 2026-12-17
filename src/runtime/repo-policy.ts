@@ -1,4 +1,4 @@
-import type { Finding, RepoPolicy } from "../execution/contracts.ts";
+import type { Finding, FindingConfidence, RepoPolicy } from "../execution/contracts.ts";
 
 export const DEFAULT_REPO_POLICY: RepoPolicy = {
   ignorePatterns: [],
@@ -8,6 +8,7 @@ export const DEFAULT_REPO_POLICY: RepoPolicy = {
   failOnSeverity: "none",
   verifyFindings: true,
   enableSuggestions: true,
+  minConfidence: "low",
 };
 
 const severityOrder: Record<Finding["severity"], number> = {
@@ -21,6 +22,20 @@ export function severityAtLeast(
   minimum: Finding["severity"],
 ): boolean {
   return severityOrder[severity] >= severityOrder[minimum];
+}
+
+const confidenceOrder: Record<FindingConfidence, number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+};
+
+export function confidenceAtLeast(
+  confidence: FindingConfidence | undefined,
+  minimum: FindingConfidence,
+): boolean {
+  if (!confidence) return minimum === "low";
+  return confidenceOrder[confidence] >= confidenceOrder[minimum];
 }
 
 /**
@@ -96,6 +111,9 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
       if (lower === "none" || lower === "off") policy.failOnSeverity = "none";
       else if (lower === "low" || lower === "medium" || lower === "high")
         policy.failOnSeverity = lower;
+    } else if (key === "min_confidence") {
+      const lower = unquote(val).toLowerCase();
+      if (lower === "low" || lower === "medium" || lower === "high") policy.minConfidence = lower;
     } else if (key === "verify_findings") {
       if (val === "false") policy.verifyFindings = false;
       else if (val === "true") policy.verifyFindings = true;
