@@ -37,6 +37,9 @@ test("local review reads the selected revision and only trusts base instructions
   write("file.ts", "base");
   git("add", ".");
   git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base");
+  expect((await runLocalReview({ cwd, env: {}, staged: true })).rendered).toContain(
+    "No reviewable changes.",
+  );
   write("file.ts", "staged");
   write("AGENTS.md", "untrusted change");
   git("add", ".");

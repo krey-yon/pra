@@ -166,6 +166,20 @@ export async function runLocalReview(options: {
   const snapshot = await scm.snapshot(run, signal);
   run.headSha = snapshot.headSha;
   run.requestedHead = snapshot.headSha;
+  if (!snapshot.files.length) {
+    const output: GeneratedOutput = {
+      body: "No reviewable changes.",
+      findings: [],
+      partial: Boolean(snapshot.skippedFiles?.length),
+      usage: null,
+    };
+    return {
+      output,
+      snapshot,
+      exitCode: 0,
+      rendered: renderLocalOutput(output, { json: options.json }),
+    };
+  }
   const memory: MemoryGateway = options.memory ?? new NoopAgentMemory();
   snapshot.memory = await memory.loadContext(run, snapshot.files).catch(() => ({
     prFindings: [],

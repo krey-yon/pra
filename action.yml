@@ -10,13 +10,13 @@ inputs:
     required: false
     default: high
   model-provider:
-    description: "Model provider (openai, anthropic, custom, ollama, ...)"
+    description: "Model provider ID, such as openai or anthropic"
     required: true
   model-id:
     description: "Model ID"
     required: true
   model-api-key:
-    description: "Model API key (optional for allowlisted local endpoints)"
+    description: "Model API key if required by the endpoint"
     required: false
     default: ""
   model-base-url:
