@@ -52,6 +52,7 @@ const maxRepoFileReadBytes = 128_000;
 
 export function createGithub(config: GithubConfig, request: Fetch = globalThis.fetch): ScmGateway {
   const tokens = new Map<string, { token: string; expires: number }>();
+  const orgPolicies = new Map<string, { policy: RepoPolicy; expires: number }>();
   let botLogin: string | undefined;
 
   async function json(
@@ -76,6 +77,8 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       if (response.status === 404 && allow404) return null;
+      if ((response.status === 422 || response.status === 404) && path.endsWith("/access_tokens"))
+        throw new AppError("scm_repository_unavailable", "Repository unavailable to installation");
       if (response.status === 401) throw new AppError("scm_auth", "GitHub authentication failed");
       if (response.status === 429 || response.headers.get("x-ratelimit-remaining") === "0")
         throw new AppError("scm_rate_limit", "GitHub request rate limited");
@@ -177,14 +180,14 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
   async function readBaseTextFile(
     run: Run,
     path: string,
-    ref: string,
+    ref: string | null,
     signal: AbortSignal,
     maxBytes = 8_000,
   ): Promise<{ content: string; oversized: boolean } | null> {
     if (!safePath(path)) return null;
     const raw = await api(
       run,
-      `${base(run)}/contents/${encodeRepoPath(path)}?ref=${encodeURIComponent(ref)}`,
+      `${base(run)}/contents/${encodeRepoPath(path)}${ref === null ? "" : `?ref=${encodeURIComponent(ref)}`}`,
       signal,
       "GET",
       undefined,
@@ -205,6 +208,32 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     if (decoded.byteLength > maxBytes || decoded.includes(0))
       return { content: "", oversized: true };
     return { content: decoded.toString("utf8"), oversized: false };
+  }
+
+  async function organizationPolicy(run: Run, signal: AbortSignal): Promise<RepoPolicy> {
+    if (run.repository.toLowerCase() === ".github") return DEFAULT_REPO_POLICY;
+    const key = `${run.installationId}:${run.owner.toLowerCase()}`;
+    const cached = orgPolicies.get(key);
+    if (cached && cached.expires > Date.now()) return cached.policy;
+    let policy = DEFAULT_REPO_POLICY;
+    try {
+      const file = await readBaseTextFile(
+        { ...run, repository: ".github" },
+        ".strivon.yml",
+        null,
+        signal,
+        16_000,
+      );
+      if (file && !file.oversized) policy = parseRepoPolicyYaml(file.content);
+    } catch (error) {
+      if (
+        !(error instanceof AppError) ||
+        !["scm_repository_unavailable", "scm_permission"].includes(error.code)
+      )
+        throw error;
+    }
+    orgPolicies.set(key, { policy, expires: Date.now() + 60_000 });
+    return policy;
   }
 
   async function listBaseDirectory(
@@ -703,13 +732,11 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       }
 
       // Load trusted repo policy & root instructions from baseSha before filtering diffs.
-      let repoPolicy: RepoPolicy = { ...DEFAULT_REPO_POLICY, ignorePatterns: [] };
+      const orgPolicy = await organizationPolicy(run, signal);
       const policyYaml =
         (await readBaseTextFile(run, ".strivon.yml", current.baseSha, signal, 16_000)) ??
         (await readBaseTextFile(run, ".strivon.yaml", current.baseSha, signal, 16_000));
-      if (policyYaml && !policyYaml.oversized && policyYaml.content) {
-        repoPolicy = parseRepoPolicyYaml(policyYaml.content);
-      }
+      const repoPolicy = parseRepoPolicyYaml(policyYaml?.content ?? "", orgPolicy);
 
       const candidateFiles: Snapshot["files"] = [];
       const skippedFiles: SkippedFile[] = [];

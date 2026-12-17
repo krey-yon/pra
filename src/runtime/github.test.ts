@@ -504,3 +504,33 @@ test("fork PR publication is allowed only when approvedBy is recorded", async ()
     ),
   ).toBe("47");
 });
+
+test("org policy uses only the installation's .github default branch and caches per installation", async () => {
+  const file = (text: string) => ({
+    type: "file",
+    size: text.length,
+    encoding: "base64",
+    content: Buffer.from(text).toString("base64"),
+  });
+  const { gateway, fetcher } = setup((path) => {
+    if (path === "/repos/acme/.github/contents/.strivon.yml")
+      return file("extends: preset:strict\nignore: [generated]\nmax_findings: 3");
+    if (path.endsWith("/contents/.strivon.yml?ref=base"))
+      return file("extends: https://example.com/yml\nmax_findings: 8");
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    if (path.includes("/files?"))
+      return [{ filename: "generated/a.ts", patch: "@@ -1 +1 @@\n-old\n+new" }];
+    return pr();
+  });
+  for (const installationId of [1, 1, 2]) {
+    const snapshot = await gateway.snapshot({ ...run, installationId }, AbortSignal.timeout(1000));
+    expect(snapshot.repoPolicy).toMatchObject({ maxFindings: 8, failOnSeverity: "medium" });
+    expect(snapshot.files).toEqual([]);
+  }
+  const calls = fetcher.mock.calls;
+  expect(calls.filter(([url]) => String(url).includes("/.github/contents/"))).toHaveLength(2);
+  expect(
+    calls.filter(([, init]) => init?.body === JSON.stringify({ repositories: [".github"] })),
+  ).toHaveLength(2);
+  expect(calls.every(([url]) => String(url).startsWith("https://api.github.com/"))).toBe(true);
+});
