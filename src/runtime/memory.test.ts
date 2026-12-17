@@ -235,3 +235,85 @@ test("recordReview resolves an open finding after rename when flagged content di
   const resolved = queries.find((q) => q.sql.includes("SET status='resolved'"));
   expect(resolved?.params[5]).toBe("src/old.ts#stale");
 });
+
+test("linkFindingThread stores GitHub comment/thread ids and syncReviewThread mirrors human state", async () => {
+  const { pool, queries } = fakePool([]);
+  const memory = new PostgresAgentMemory(pool);
+  await memory.linkFindingThread(run, "src/new.ts", 10, "555", "PRRT_1");
+  expect(queries[0]?.sql).toContain("external_comment_id=COALESCE($8");
+  expect(queries[0]?.params.slice(5, 9)).toEqual(["src/new.ts", 10, "555", "PRRT_1"]);
+
+  const ignored = await memory.syncReviewThread({
+    action: "resolved",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 5,
+    threadNodeId: "PRRT_1",
+    commentId: "555",
+    actorLogin: "strivon[bot]",
+    isBotActor: true,
+  });
+  expect(ignored.updated).toBe(false);
+
+  const resolved = await memory.syncReviewThread({
+    action: "resolved",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 5,
+    threadNodeId: "PRRT_1",
+    commentId: "555",
+    actorLogin: "alice",
+    isBotActor: false,
+  });
+  expect(resolved.updated).toBe(true);
+  const update = queries.at(-1)!;
+  expect(update.sql).toContain("thread_node_id=$6");
+  expect(update.sql).toContain("status='dismissed'");
+  expect(update.params[6]).toContain("alice");
+});
+
+test("recordReview returns resolvedFindings with stored thread identifiers", async () => {
+  const { pool } = fakePool([
+    {
+      id: "row-3",
+      fingerprint: "src/old.ts#bug",
+      file_path: "src/old.ts",
+      line: 9,
+      severity: "high",
+      status: "open",
+      body: "Old bug",
+      head_sha: "head-1",
+      resolution_note: null,
+      code_line_hash: "f".repeat(24),
+      rule_key: "security",
+      external_comment_id: "777",
+      thread_node_id: "PRRT_777",
+    },
+  ]);
+  const memory = new PostgresAgentMemory(pool);
+  const result = await memory.recordReview(
+    run,
+    "head-2",
+    [],
+    [
+      {
+        path: "src/old.ts",
+        patch: "@@ -8,3 +8,3 @@\n a\n-bad\n+good\n c",
+        changedLines: [9],
+        hunkRightLines: [8, 9, 10],
+      },
+    ],
+  );
+  expect(result.resolvedCount).toBe(1);
+  expect(result.resolvedFindings?.[0]).toMatchObject({
+    fingerprint: "src/old.ts#bug",
+    status: "resolved",
+    path: "src/old.ts",
+    externalCommentId: "777",
+    threadNodeId: "PRRT_777",
+  });
+});

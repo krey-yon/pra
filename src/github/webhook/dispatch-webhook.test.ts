@@ -73,3 +73,34 @@ function minimalPullRequest(): Record<string, unknown> {
     sender: { login: "octocat" },
   };
 }
+
+test("pull_request_review_thread webhook dispatches parsed thread payload", () => {
+  const rawBody = Buffer.from(
+    JSON.stringify({
+      action: "resolved",
+      installation: { id: 11 },
+      repository: { owner: { login: "acme" }, name: "widget" },
+      pull_request: { number: 42 },
+      thread: {
+        id: "PRRT_42",
+        is_resolved: true,
+        path: "src/a.ts",
+        line: 3,
+        comments: {
+          nodes: [{ databaseId: 9, body: "Finding", author: { login: "strivon[bot]" } }],
+        },
+      },
+      sender: { login: "alice" },
+    }),
+  );
+  const result = dispatchWebhook({
+    event: "pull_request_review_thread",
+    signatureHeader: signedHeader(rawBody),
+    rawBody,
+    secret,
+  });
+  expect(result).toMatchObject({
+    kind: "pull_request_review_thread",
+    payload: { threadId: "PRRT_42", commentId: 9, actorLogin: "alice" },
+  });
+});

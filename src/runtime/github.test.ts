@@ -316,3 +316,103 @@ test("snapshot preserves previous_filename for renamed files", async () => {
     status: "renamed",
   });
 });
+
+test("resolveReviewThreads resolves only bot-authored matching threads via GraphQL", async () => {
+  const fetcher = vi.fn(async (url: string | URL | Request, init: RequestInit = {}) => {
+    const value = await (async () => {
+      const u = new URL(String(url));
+      if (u.pathname === "/app") return { id: 123, slug: "fixture-agent" };
+      if (u.pathname.endsWith("/access_tokens"))
+        return {
+          token: "installation-fixture-token",
+          expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        };
+      if (u.pathname === "/graphql") {
+        const body = JSON.parse(String(init.body)) as {
+          query: string;
+          variables?: Record<string, unknown>;
+        };
+        if (body.query.includes("resolveReviewThread")) {
+          return {
+            data: {
+              resolveReviewThread: { thread: { id: body.variables?.threadId, isResolved: true } },
+            },
+          };
+        }
+        return {
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      id: "PRRT_bot",
+                      isResolved: false,
+                      path: "a.ts",
+                      line: 2,
+                      comments: {
+                        nodes: [
+                          {
+                            databaseId: 90,
+                            body: "Defect finding",
+                            author: { login: "fixture-agent[bot]" },
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      id: "PRRT_human",
+                      isResolved: false,
+                      path: "a.ts",
+                      line: 2,
+                      comments: {
+                        nodes: [
+                          { databaseId: 91, body: "Human comment", author: { login: "alice" } },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        };
+      }
+      return pr();
+    })();
+    return new Response(JSON.stringify(value), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  const gateway = createGithub(config, fetcher as Fetch);
+  const findings = [
+    {
+      fingerprint: "fp",
+      path: "a.ts",
+      line: 2,
+      severity: "high" as const,
+      body: "Defect finding",
+      status: "resolved" as const,
+      headSha: "old",
+    },
+  ];
+  expect(await gateway.listBotReviewThreads?.(run, AbortSignal.timeout(1000))).toEqual([
+    {
+      threadNodeId: "PRRT_bot",
+      commentId: "90",
+      path: "a.ts",
+      line: 2,
+      isResolved: false,
+      body: "Defect finding",
+    },
+  ]);
+  expect(await gateway.resolveReviewThreads?.(run, findings, AbortSignal.timeout(1000))).toBe(1);
+  const mutationCalls = fetcher.mock.calls.filter(([url, init]) => {
+    const u = new URL(String(url));
+    return u.pathname === "/graphql" && String(init?.body).includes("resolveReviewThread");
+  });
+  expect(mutationCalls).toHaveLength(1);
+  expect(String(mutationCalls[0]?.[1]?.body)).toContain("PRRT_bot");
+});

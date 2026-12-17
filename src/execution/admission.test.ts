@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { loadConfig } from "../config/config.ts";
-import { planRuns } from "./admission.ts";
+import { extractReviewThreadUpdate, planRuns } from "./admission.ts";
 const policy = loadConfig({
   DATABASE_URL: "postgres://fixture@localhost/fixture",
   WEBHOOK_SECRET: "fixture",
@@ -231,4 +231,34 @@ test("supports /improve, /remember, /forget, and pull_request_review_comment rep
     actor: null,
     dedupeKey: "trigger:n123:improve",
   });
+});
+
+test("extractReviewThreadUpdate normalizes review-thread webhook state changes", () => {
+  const update = extractReviewThreadUpdate("github.com", {
+    kind: "pull_request_review_thread",
+    payload: {
+      action: "resolved",
+      installationId: 11,
+      repositoryOwner: "acme",
+      repositoryName: "repo",
+      pullRequestNumber: 5,
+      threadId: "PRRT_1",
+      commentId: 88,
+      commentAuthorLogin: "strivon[bot]",
+      actorLogin: "alice",
+    },
+  });
+  expect(update).toEqual({
+    action: "resolved",
+    sourceHost: "github.com",
+    installationId: 11,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 5,
+    threadNodeId: "PRRT_1",
+    commentId: "88",
+    actorLogin: "alice",
+    isBotActor: false,
+  });
+  expect(extractReviewThreadUpdate("github.com", { kind: "pull_request" })).toBeNull();
 });
