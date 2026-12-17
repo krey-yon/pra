@@ -1,10 +1,17 @@
 import { generateKeyPairSync } from "node:crypto";
 import { expect, test, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  allowedLocalAddress,
   createConnectionServices,
   createManagedGeneration,
+  isMetadataAddress,
   listModels,
+  localPresetProviders,
   orderPublicAddresses,
+  parsePrivateHostAllowlist,
   publicAddress,
   requireGithubCapabilities,
   publicModelEndpoint,
@@ -14,7 +21,7 @@ import {
 const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ format: "pem", type: "pkcs8" })
   .toString();
-test.each(providerChoices.filter((p) => p.id !== "custom"))(
+test.each(providerChoices.filter((p) => p.id !== "custom" && !localPresetProviders.has(p.id)))(
   "$name catalog choices can construct the actual worker runtime",
   ({ id }) => {
     const models = listModels(id);
@@ -297,7 +304,9 @@ test("all 17 native providers expose supported HTTPS endpoints and API protocols
     "anthropic-messages",
     "google-generative-ai",
   ]);
-  for (const choice of providerChoices.filter((p) => p.id !== "custom")) {
+  for (const choice of providerChoices.filter(
+    (p) => p.id !== "custom" && !localPresetProviders.has(p.id),
+  )) {
     const models = listModels(choice.id);
     expect(models.length).toBeGreaterThan(0);
     for (const entry of models) {
@@ -306,4 +315,80 @@ test("all 17 native providers expose supported HTTPS endpoints and API protocols
       expect(parsed.protocol).toBe("https:");
     }
   }
+});
+
+test("local endpoint allowlist permits http/custom ports only for allowlisted hosts and never metadata IPs", async () => {
+  await expect(
+    publicModelEndpoint("http://127.0.0.1:11434/v1", { STRIVON_ALLOW_PRIVATE_MODEL_HOSTS: "" }),
+  ).rejects.toMatchObject({ code: "invalid_connection" });
+
+  const allowed = await publicModelEndpoint("http://127.0.0.1:11434/v1", {
+    STRIVON_ALLOW_PRIVATE_MODEL_HOSTS: "127.0.0.1:11434",
+  });
+  expect(allowed.privateAllowed).toBe(true);
+  expect(allowed.url.port).toBe("11434");
+  expect(allowed.addresses).toEqual([{ address: "127.0.0.1", family: 4 }]);
+
+  await expect(
+    publicModelEndpoint("http://127.0.0.1:11434/v1", {
+      STRIVON_ALLOW_PRIVATE_MODEL_HOSTS: "127.0.0.1:8000",
+    }),
+  ).rejects.toMatchObject({ code: "invalid_connection" });
+
+  await expect(
+    publicModelEndpoint("https://169.254.169.254/latest", {
+      STRIVON_ALLOW_PRIVATE_MODEL_HOSTS: "169.254.169.254",
+    }),
+  ).rejects.toMatchObject({ code: "invalid_connection" });
+  expect(isMetadataAddress("::ffff:169.254.169.254")).toBe(true);
+  expect(allowedLocalAddress("127.0.0.1")).toBe(true);
+  expect(allowedLocalAddress("192.168.1.20")).toBe(true);
+  expect(allowedLocalAddress("169.254.169.254")).toBe(false);
+  expect(allowedLocalAddress("8.8.8.8")).toBe(false);
+  expect(
+    parsePrivateHostAllowlist({ STRIVON_ALLOW_PRIVATE_MODEL_HOSTS: "localhost:11434, 10.0.0.5" }),
+  ).toEqual([{ host: "localhost", port: "11434" }, { host: "10.0.0.5" }]);
+});
+
+test("custom CA bundle is loaded only for allowlisted private HTTPS endpoints", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "strivon-ca-"));
+  const caPath = join(dir, "ca.pem");
+  writeFileSync(caPath, "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n");
+  try {
+    const endpoint = await publicModelEndpoint("https://127.0.0.1:8443/v1", {
+      STRIVON_ALLOW_PRIVATE_MODEL_HOSTS: "127.0.0.1",
+      STRIVON_MODEL_CA_BUNDLE_PATH: caPath,
+    });
+    expect(endpoint.ca?.toString("utf8")).toContain("BEGIN CERTIFICATE");
+    const publicEndpoint = await publicModelEndpoint("https://8.8.8.8/v1", {
+      STRIVON_MODEL_CA_BUNDLE_PATH: caPath,
+    });
+    expect(publicEndpoint.ca).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Ollama and vLLM presets are exposed with optional allowlisted local API keys", async () => {
+  expect(providerChoices).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: "ollama", auth: "optional_api_key" }),
+      expect.objectContaining({ id: "vllm", auth: "optional_api_key" }),
+    ]),
+  );
+  expect(listModels("ollama")).toEqual([]);
+  expect(listModels("vllm")).toEqual([]);
+  const localConfig = {
+    provider: "ollama",
+    modelId: "llama3.2",
+    apiKey: "",
+    api: "openai-completions",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    contextWindow: 32_000,
+    maxTokens: 4096,
+  };
+  expect(typeof createManagedGeneration(localConfig).generate).toBe("function");
+  await expect(
+    createConnectionServices().testModel(localConfig, AbortSignal.timeout(1000)),
+  ).rejects.toMatchObject({ code: "invalid_connection" });
 });

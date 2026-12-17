@@ -1,13 +1,13 @@
 import { expect, test } from "vitest";
-import { providerChoices, listModels } from "../console/connections.ts";
+import { providerChoices, listModels, localPresetProviders } from "../console/connections.ts";
 import { createGeneration } from "./generation.ts";
 import { factories } from "./provider-catalog.ts";
 
-test("provider catalog matches console providerChoices 1:1 and validates budgets for every provider", () => {
+test("provider catalog matches native console choices and validates budgets for every provider", () => {
   const catalogIds = Object.keys(factories).sort();
   const consoleIds = providerChoices
     .map((c) => c.id)
-    .filter((id) => id !== "custom")
+    .filter((id) => id !== "custom" && !localPresetProviders.has(id))
     .sort();
 
   expect(catalogIds).toEqual(consoleIds);
