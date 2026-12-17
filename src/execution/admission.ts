@@ -1,5 +1,5 @@
 import type { Config } from "../config/config.ts";
-import type { Command, RunInput } from "./contracts.ts";
+import type { Command, ReviewThreadUpdate, RunInput } from "./contracts.ts";
 
 type ObjectRecord = Record<string, unknown>;
 function record(value: unknown): ObjectRecord | null {
@@ -204,6 +204,37 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
   }
 
   return [];
+}
+
+/** Extracts normalized review-thread webhook state changes for memory synchronization. */
+export function extractReviewThreadUpdate(
+  sourceHost: string,
+  value: unknown,
+): ReviewThreadUpdate | null {
+  const dispatch = record(value);
+  if (!dispatch || dispatch.kind !== "pull_request_review_thread") return null;
+  const p = record(dispatch.payload);
+  if (!p || !positive(p.installationId) || !positive(p.pullRequestNumber)) return null;
+  const owner = text(p.repositoryOwner),
+    repository = text(p.repositoryName),
+    action = text(p.action),
+    actorLogin = text(p.actorLogin),
+    threadNodeId = text(p.threadId, 300);
+  if (!owner || !repository || !action || !actorLogin || !threadNodeId) return null;
+  return {
+    action,
+    sourceHost,
+    installationId: p.installationId,
+    owner,
+    repository,
+    prNumber: p.pullRequestNumber,
+    threadNodeId,
+    commentId: positive(p.commentId) ? String(p.commentId) : null,
+    actorLogin,
+    isBotActor:
+      actorLogin.endsWith("[bot]") ||
+      (typeof p.commentAuthorLogin === "string" && actorLogin === p.commentAuthorLogin),
+  };
 }
 
 function mapSlashCommand(

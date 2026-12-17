@@ -4,11 +4,18 @@ import {
   type CheckRunPayload,
   type CheckSuitePayload,
 } from "../parse/parse-check-payload.ts";
-import { parseIssueCommentPayload, type IssueCommentPayload } from "../parse/parse-issue-comment.ts";
+import {
+  parseIssueCommentPayload,
+  type IssueCommentPayload,
+} from "../parse/parse-issue-comment.ts";
 import {
   parsePullRequestReviewCommentPayload,
   type PullRequestReviewCommentPayload,
 } from "../parse/parse-pull-request-review-comment.ts";
+import {
+  parsePullRequestReviewThreadPayload,
+  type PullRequestReviewThreadPayload,
+} from "../parse/parse-pull-request-review-thread.ts";
 import {
   parsePullRequestReviewPayload,
   type PullRequestReviewPayload,
@@ -29,6 +36,7 @@ export type WebhookDispatch =
   | { kind: "issue_comment"; payload: IssueCommentPayload }
   | { kind: "pull_request_review"; payload: PullRequestReviewPayload }
   | { kind: "pull_request_review_comment"; payload: PullRequestReviewCommentPayload }
+  | { kind: "pull_request_review_thread"; payload: PullRequestReviewThreadPayload }
   | { kind: "check_run"; payload: CheckRunPayload }
   | { kind: "check_suite"; payload: CheckSuitePayload }
   | { kind: "workflow_run"; payload: WorkflowRunPayload }
@@ -60,6 +68,11 @@ export function dispatchWebhook(input: {
       return {
         kind: "pull_request_review_comment",
         payload: parsePullRequestReviewCommentPayload(input.rawBody),
+      };
+    case "pull_request_review_thread":
+      return {
+        kind: "pull_request_review_thread",
+        payload: parsePullRequestReviewThreadPayload(input.rawBody),
       };
     case "check_run":
       return { kind: "check_run", payload: parseCheckRunPayload(input.rawBody) };

@@ -3,7 +3,7 @@ import type { PgBoss } from "pg-boss";
 import { AppError } from "../errors/app-error.ts";
 import type { Config } from "../config/config.ts";
 import { logError } from "../log/log.ts";
-import { planRuns } from "./admission.ts";
+import { extractReviewThreadUpdate, planRuns } from "./admission.ts";
 import type { RuntimeDependencies } from "./contracts.ts";
 import { executeRun } from "./orchestrator.ts";
 import { ExecutionStore } from "./store.ts";
@@ -40,6 +40,10 @@ export async function startExecutionWorker(
       for (const job of jobs) {
         const id = requireId(job.data.outboxId);
         const envelope = await store.loadEnvelope(id);
+        const threadUpdate = extractReviewThreadUpdate(envelope.sourceHost, envelope.dispatch);
+        if (threadUpdate && effectiveDeps.memory?.syncReviewThread) {
+          await effectiveDeps.memory.syncReviewThread(threadUpdate);
+        }
         const runs = await store.accept(
           id,
           planRuns(envelope.sourceHost, envelope.dispatch, policy),

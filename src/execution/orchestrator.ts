@@ -201,6 +201,30 @@ async function performRun(
   await store.acknowledge(lease, externalId);
   logInfo(`run_completed:${runTag(run)}:findings=${run.output?.findings.length ?? 0}`);
   if (run.command === "review" && run.output) {
+    if (deps.scm.listBotReviewThreads && deps.memory?.linkFindingThread) {
+      await deps.scm
+        .listBotReviewThreads(run, signal)
+        .then(async (threads) => {
+          for (const finding of run.output!.findings) {
+            const thread = threads.find(
+              (candidate) =>
+                candidate.path === finding.path &&
+                candidate.line !== null &&
+                Math.abs(candidate.line - finding.line) <= 1,
+            );
+            if (thread) {
+              await deps.memory!.linkFindingThread!(
+                run,
+                finding.path,
+                finding.line,
+                thread.commentId,
+                thread.threadNodeId,
+              );
+            }
+          }
+        })
+        .catch(() => {});
+    }
     await deps.scm.publishCheckRun?.(
       run,
       "completed",
@@ -209,9 +233,12 @@ async function performRun(
     );
   }
   if (run.command === "review" && deps.memory && run.output && run.headSha) {
-    await deps.memory
+    const recorded = await deps.memory
       .recordReview(run, run.headSha, run.output.findings, snapshot.files)
-      .catch(() => {});
+      .catch(() => null);
+    if (recorded?.resolvedFindings?.length && deps.scm.resolveReviewThreads) {
+      await deps.scm.resolveReviewThreads(run, recorded.resolvedFindings, signal).catch(() => {});
+    }
   }
 }
 

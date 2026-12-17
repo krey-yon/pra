@@ -2,9 +2,11 @@ import { AppError } from "../errors/app-error.ts";
 import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
 import { PublicationNotSent } from "../execution/publication-error.ts";
 import type {
+  BotReviewThread,
   CheckSummary,
   PriorComment,
   Reconciliation,
+  RememberedFinding,
   RepoPolicy,
   RepoToolGateway,
   Run,
@@ -350,6 +352,85 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         }
       },
     };
+  }
+
+  const botThreadsQuery = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){
+    repository(owner:$owner,name:$name){
+      pullRequest(number:$number){
+        reviewThreads(first:100, after:$cursor){
+          pageInfo{hasNextPage endCursor}
+          nodes{
+            id
+            isResolved
+            path
+            line
+            comments(first:20){ nodes{ databaseId body author{ login } } }
+          }
+        }
+      }
+    }
+  }`;
+  const resolveThreadMutation = `mutation($threadId:ID!){
+    resolveReviewThread(input:{threadId:$threadId}){ thread{ id isResolved } }
+  }`;
+
+  async function botReviewThreads(run: Run, signal: AbortSignal): Promise<BotReviewThread[]> {
+    const auth = await token(run, signal);
+    const threads: BotReviewThread[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 5; page++) {
+      const raw = record(
+        await json("/graphql", "POST", auth, signal, {
+          query: botThreadsQuery,
+          variables: { owner: run.owner, name: run.repository, number: run.prNumber, cursor },
+        }),
+      );
+      if (Array.isArray(raw.errors) && raw.errors.length > 0)
+        throw new AppError("scm_request_failed", "GitHub request failed");
+      const data = record(raw.data);
+      const repository = record(data.repository);
+      const pullRequest = record(repository.pullRequest);
+      const reviewThreads = record(pullRequest.reviewThreads);
+      const nodes = Array.isArray(reviewThreads.nodes) ? reviewThreads.nodes : [];
+      for (const nodeRaw of nodes) {
+        if (!nodeRaw || typeof nodeRaw !== "object") continue;
+        const node = nodeRaw as Record<string, unknown>;
+        const comments =
+          node.comments && typeof node.comments === "object"
+            ? (node.comments as Record<string, unknown>)
+            : null;
+        const commentNodes = comments && Array.isArray(comments.nodes) ? comments.nodes : [];
+        const first =
+          commentNodes[0] && typeof commentNodes[0] === "object"
+            ? (commentNodes[0] as Record<string, unknown>)
+            : null;
+        const author =
+          first?.author && typeof first.author === "object"
+            ? (first.author as Record<string, unknown>)
+            : null;
+        const authorLogin = typeof author?.login === "string" ? author.login : "";
+        if (!botLogin || authorLogin !== botLogin) continue;
+        if (typeof node.id !== "string" || !node.id) continue;
+        threads.push({
+          threadNodeId: node.id,
+          commentId:
+            typeof first?.databaseId === "number" && Number.isSafeInteger(first.databaseId)
+              ? String(first.databaseId)
+              : null,
+          path: typeof node.path === "string" ? node.path : "",
+          line: typeof node.line === "number" ? node.line : null,
+          isResolved: node.isResolved === true,
+          body: typeof first?.body === "string" ? first.body : "",
+        });
+      }
+      const pageInfo =
+        reviewThreads.pageInfo && typeof reviewThreads.pageInfo === "object"
+          ? (reviewThreads.pageInfo as Record<string, unknown>)
+          : null;
+      if (pageInfo?.hasNextPage !== true || typeof pageInfo.endCursor !== "string") break;
+      cursor = pageInfo.endCursor;
+    }
+    return threads;
   }
 
   return {
@@ -719,6 +800,45 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       return { kind: "unknown" };
     },
 
+    async listBotReviewThreads(run, signal): Promise<BotReviewThread[]> {
+      return botReviewThreads(run, signal);
+    },
+
+    async resolveReviewThreads(
+      run,
+      findings: readonly RememberedFinding[],
+      signal,
+    ): Promise<number> {
+      if (findings.length === 0) return 0;
+      const auth = await token(run, signal);
+      const threads = await botReviewThreads(run, signal);
+      const used = new Set<string>();
+      let resolved = 0;
+      for (const finding of findings) {
+        const match = threads.find(
+          (thread) =>
+            !thread.isResolved &&
+            !used.has(thread.threadNodeId) &&
+            thread.path === finding.path &&
+            (thread.line === finding.line ||
+              (thread.line !== null && Math.abs(thread.line - finding.line) <= 4) ||
+              threadBodyOverlap(thread.body, finding.body) >= 0.5),
+        );
+        if (!match) continue;
+        const raw = record(
+          await json("/graphql", "POST", auth, signal, {
+            query: resolveThreadMutation,
+            variables: { threadId: match.threadNodeId },
+          }),
+        );
+        if (Array.isArray(raw.errors) && raw.errors.length > 0)
+          throw new AppError("scm_request_failed", "GitHub request failed");
+        used.add(match.threadNodeId);
+        resolved++;
+      }
+      return resolved;
+    },
+
     async publishCheckRun(
       run,
       status,
@@ -830,4 +950,21 @@ function integer(value: unknown, zero = false): number {
 
 function malformed(): AppError {
   return new AppError("scm_response_invalid", "GitHub returned an invalid response");
+}
+
+function threadBodyOverlap(a: string, b: string): number {
+  const words = (text: string) =>
+    new Set(
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length >= 4),
+    );
+  const setA = words(a);
+  const setB = words(b);
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let shared = 0;
+  for (const word of setA) if (setB.has(word)) shared++;
+  return shared / Math.min(setA.size, setB.size);
 }

@@ -6,6 +6,7 @@ import type {
   PrMemoryContext,
   RepoRule,
   RememberedFinding,
+  ReviewThreadUpdate,
   Run,
   SnapshotFile,
 } from "../execution/contracts.ts";
@@ -144,8 +145,8 @@ export class NoopAgentMemory implements MemoryGateway {
   async loadContext(): Promise<PrMemoryContext> {
     return { prFindings: [], repoRules: [] };
   }
-  async recordReview(): Promise<{ resolvedCount: number }> {
-    return { resolvedCount: 0 };
+  async recordReview(): Promise<{ resolvedCount: number; resolvedFindings: RememberedFinding[] }> {
+    return { resolvedCount: 0, resolvedFindings: [] };
   }
   async applyFeedback(): Promise<{ handled: boolean }> {
     return { handled: false };
@@ -172,8 +173,10 @@ export class PostgresAgentMemory implements MemoryGateway {
         resolution_note: string | null;
         code_line_hash: string | null;
         rule_key: string | null;
+        external_comment_id: string | null;
+        thread_node_id: string | null;
       }>(
-        `SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key
+        `SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id
          FROM strivon.pr_finding_memory
          WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
          ORDER BY updated_at DESC LIMIT 40`,
@@ -204,6 +207,8 @@ export class PostgresAgentMemory implements MemoryGateway {
         resolutionNote: row.resolution_note,
         codeLineHash: row.code_line_hash,
         ruleKey: row.rule_key,
+        externalCommentId: row.external_comment_id,
+        threadNodeId: row.thread_node_id,
       })),
       repoRules: ruleRows.rows.map((row) => ({
         kind: row.kind,
@@ -222,19 +227,24 @@ export class PostgresAgentMemory implements MemoryGateway {
       SnapshotFile,
       "path" | "changedLines" | "hunkRightLines" | "patch" | "previousPath"
     >[],
-  ): Promise<{ resolvedCount: number }> {
+  ): Promise<{ resolvedCount: number; resolvedFindings: RememberedFinding[] }> {
     const scope = [run.sourceHost, run.installationId, run.owner, run.repository, run.prNumber];
     const existing = await this.pool.query<{
       id: string;
       fingerprint: string;
       file_path: string;
       line: number;
+      severity: Finding["severity"];
       status: RememberedFinding["status"];
       body: string;
+      head_sha: string;
+      resolution_note: string | null;
       code_line_hash: string | null;
       rule_key: string | null;
+      external_comment_id: string | null;
+      thread_node_id: string | null;
     }>(
-      `SELECT id,fingerprint,file_path,line,status,body,code_line_hash,rule_key FROM strivon.pr_finding_memory
+      `SELECT id,fingerprint,file_path,line,severity,status,body,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id FROM strivon.pr_finding_memory
        WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
        ORDER BY updated_at DESC LIMIT 250`,
       scope,
@@ -329,6 +339,7 @@ export class PostgresAgentMemory implements MemoryGateway {
     }
 
     let resolvedCount = 0;
+    const resolvedFindings: RememberedFinding[] = [];
     for (const old of existing.rows) {
       if (old.status !== "open" || activeIds.has(old.id) || activeFingerprints.has(old.fingerprint))
         continue;
@@ -350,15 +361,100 @@ export class PostgresAgentMemory implements MemoryGateway {
         return false;
       });
       if (!touched) continue;
+      const resolutionNote = `Addressed around commit ${headSha.slice(0, 7)}`;
       const updated = await this.pool.query(
         `UPDATE strivon.pr_finding_memory
          SET status='resolved',resolution_note=$7,updated_at=clock_timestamp()
          WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5 AND fingerprint=$6 AND status='open'`,
-        [...scope, old.fingerprint, `Addressed around commit ${headSha.slice(0, 7)}`],
+        [...scope, old.fingerprint, resolutionNote],
       );
-      if (updated.rowCount) resolvedCount += updated.rowCount;
+      if (updated.rowCount) {
+        resolvedCount += updated.rowCount;
+        resolvedFindings.push({
+          fingerprint: old.fingerprint,
+          path: old.file_path,
+          line: old.line,
+          severity: old.severity,
+          body: old.body,
+          status: "resolved",
+          headSha: old.head_sha,
+          resolutionNote,
+          codeLineHash: old.code_line_hash,
+          ruleKey: old.rule_key,
+          externalCommentId: old.external_comment_id,
+          threadNodeId: old.thread_node_id,
+        });
+      }
     }
-    return { resolvedCount };
+    return { resolvedCount, resolvedFindings };
+  }
+
+  /** Stores the GitHub inline review comment / GraphQL thread ids for a published finding. */
+  async linkFindingThread(
+    run: Run,
+    path: string,
+    line: number,
+    externalCommentId: string | null,
+    threadNodeId: string | null,
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE strivon.pr_finding_memory
+       SET external_comment_id=COALESCE($8,external_comment_id),
+           thread_node_id=COALESCE($9,thread_node_id),
+           updated_at=clock_timestamp()
+       WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
+         AND file_path=$6 AND line=$7 AND status='open'`,
+      [
+        run.sourceHost,
+        run.installationId,
+        run.owner,
+        run.repository,
+        run.prNumber,
+        path,
+        line,
+        externalCommentId,
+        threadNodeId,
+      ],
+    );
+  }
+
+  /** Syncs human GitHub review-thread resolution/dismissal state back into finding memory. */
+  async syncReviewThread(update: ReviewThreadUpdate): Promise<{ updated: boolean }> {
+    if (update.isBotActor) return { updated: false };
+    const scope = [
+      update.sourceHost,
+      update.installationId,
+      update.owner,
+      update.repository,
+      update.prNumber,
+    ];
+    const target = update.threadNodeId
+      ? { clause: "thread_node_id=$6", value: update.threadNodeId }
+      : update.commentId
+        ? { clause: "external_comment_id=$6", value: update.commentId }
+        : null;
+    if (!target) return { updated: false };
+    if (update.action === "resolved") {
+      const result = await this.pool.query(
+        `UPDATE strivon.pr_finding_memory
+         SET status='dismissed',resolution_note=$7,updated_at=clock_timestamp()
+         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
+           AND ${target.clause} AND status <> 'dismissed'`,
+        [...scope, target.value, `Resolved in GitHub review thread by ${update.actorLogin}`],
+      );
+      return { updated: (result.rowCount ?? 0) > 0 };
+    }
+    if (update.action === "unresolved") {
+      const result = await this.pool.query(
+        `UPDATE strivon.pr_finding_memory
+         SET status='open',resolution_note=NULL,updated_at=clock_timestamp()
+         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
+           AND ${target.clause} AND status IN ('resolved','dismissed')`,
+        [...scope, target.value],
+      );
+      return { updated: (result.rowCount ?? 0) > 0 };
+    }
+    return { updated: false };
   }
 
   async applyFeedback(run: Run): Promise<{ handled: boolean; responseBody?: string }> {

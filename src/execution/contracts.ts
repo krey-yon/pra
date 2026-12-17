@@ -201,6 +201,26 @@ export type Reconciliation =
   | { kind: "found"; externalId: string }
   | { kind: "absent" }
   | { kind: "unknown" };
+export type BotReviewThread = {
+  threadNodeId: string;
+  commentId: string | null;
+  path: string;
+  line: number | null;
+  isResolved: boolean;
+  body: string;
+};
+export type ReviewThreadUpdate = {
+  action: string;
+  sourceHost: string;
+  installationId: number;
+  owner: string;
+  repository: string;
+  prNumber: number;
+  threadNodeId: string | null;
+  commentId: string | null;
+  actorLogin: string;
+  isBotActor: boolean;
+};
 export type CheckRunOutcome = {
   conclusion: "success" | "failure" | "neutral" | "cancelled";
   title: string;
@@ -221,6 +241,12 @@ export interface ScmGateway {
     outcome?: CheckRunOutcome,
     signal?: AbortSignal,
   ): Promise<void>;
+  listBotReviewThreads?(run: Run, signal: AbortSignal): Promise<BotReviewThread[]>;
+  resolveReviewThreads?(
+    run: Run,
+    findings: readonly RememberedFinding[],
+    signal: AbortSignal,
+  ): Promise<number>;
 }
 export interface GenerationGateway {
   generate(run: Run, snapshot: Snapshot, signal: AbortSignal): Promise<GeneratedOutput>;
@@ -235,7 +261,15 @@ export interface MemoryGateway {
       SnapshotFile,
       "path" | "changedLines" | "hunkRightLines" | "patch" | "previousPath"
     >[],
-  ): Promise<{ resolvedCount: number }>;
+  ): Promise<{ resolvedCount: number; resolvedFindings?: RememberedFinding[] }>;
+  linkFindingThread?(
+    run: Run,
+    path: string,
+    line: number,
+    externalCommentId: string | null,
+    threadNodeId: string | null,
+  ): Promise<void>;
+  syncReviewThread?(update: ReviewThreadUpdate): Promise<{ updated: boolean }>;
   applyFeedback(run: Run): Promise<{ handled: boolean; responseBody?: string }>;
 }
 export type RuntimeDependencies = {
