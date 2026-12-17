@@ -293,3 +293,26 @@ test("publishCheckRun posts check run status and degrades gracefully on 403 perm
     ),
   ).resolves.toBeUndefined();
 });
+
+test("snapshot preserves previous_filename for renamed files", async () => {
+  const { gateway } = setup((path) =>
+    path.includes("/files?")
+      ? [
+          {
+            filename: "src/new.ts",
+            previous_filename: "src/old.ts",
+            status: "renamed",
+            patch: "@@ -1 +1 @@\n-a\n+b",
+          },
+        ]
+      : path.includes("/contents/")
+        ? new Response("", { status: 404 })
+        : pr(),
+  );
+  const snapshot = await gateway.snapshot(run, AbortSignal.timeout(1000));
+  expect(snapshot.files[0]).toMatchObject({
+    path: "src/new.ts",
+    previousPath: "src/old.ts",
+    status: "renamed",
+  });
+});
