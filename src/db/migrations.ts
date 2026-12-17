@@ -26,6 +26,7 @@ const migrationFiles = [
   "0019_team.sql",
   "0020_publication_recovery.sql",
   "0021_reconciliation_schedule.sql",
+  "0022_run_starts.sql",
 ] as const;
 const migrationLock = "736498237401";
 

@@ -220,12 +220,8 @@ export class ExecutionStore {
         installation_id: string;
         owner: string;
         repository: string;
-        status: RunStatus;
-        recovering: boolean;
       }>(
-        `SELECT r.source_host,r.installation_id,r.owner,r.repository,r.status,
-         EXISTS(SELECT 1 FROM strivon.publication_intent p
-                WHERE p.run_id=r.id AND p.status<>'acknowledged') AS recovering
+        `SELECT r.source_host,r.installation_id,r.owner,r.repository
          FROM strivon.review_run r WHERE r.id=$1`,
         [runId],
       );
@@ -234,6 +230,32 @@ export class ExecutionStore {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         `${scope.source_host}:${scope.installation_id}:${scope.owner}:${scope.repository}`,
       ]);
+      // Reload under the repository lock: terminal, owned or not-yet-eligible work is
+      // rejected before any throttle decision is recorded.
+      const candidate = await client.query<{
+        status: RunStatus;
+        execution_generation: number;
+        leased: boolean;
+        eligible: boolean;
+        recovering: boolean;
+      }>(
+        `SELECT r.status,r.execution_generation,
+         (r.lease_expires_at IS NOT NULL AND r.lease_expires_at>clock_timestamp()) AS leased,
+         (r.schedule_after<=clock_timestamp()) AS eligible,
+         EXISTS(SELECT 1 FROM strivon.publication_intent p
+                WHERE p.run_id=r.id AND p.status<>'acknowledged') AS recovering
+         FROM strivon.review_run r WHERE r.id=$1 FOR UPDATE`,
+        [runId],
+      );
+      const current = candidate.rows[0];
+      if (
+        !current ||
+        ["completed", "held", "superseded", "failed"].includes(current.status) ||
+        current.leased ||
+        !current.eligible
+      ) {
+        return null;
+      }
       const limits = await client.query<{
         max_concurrent_runs: number;
         hourly_run_limit: number;
@@ -244,7 +266,7 @@ export class ExecutionStore {
       );
       const maxConcurrent = limits.rows[0]?.max_concurrent_runs ?? 2;
       const hourlyLimit = limits.rows[0]?.hourly_run_limit ?? 0;
-      if (scope.recovering) {
+      if (current.recovering) {
         // Recovery is a read-only lane: it never occupies a generation slot, even when
         // the intent still carries a live-looking run status.
         const recovery = await client.query<{ count: number }>(
@@ -306,19 +328,56 @@ export class ExecutionStore {
         }
         if (hourlyLimit > 0) {
           const hourly = await client.query<{ count: number }>(
-            `SELECT count(*)::int AS count FROM strivon.review_run
+            `SELECT count(*)::int AS count FROM strivon.run_start
              WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
-               AND id<>$5 AND queued_at >= clock_timestamp()-interval '1 hour'`,
-            [scope.source_host, scope.installation_id, scope.owner, scope.repository, runId],
+               AND started_at > clock_timestamp()-interval '1 hour'
+               AND NOT (run_id=$5 AND execution_generation=$6)`,
+            [
+              scope.source_host,
+              scope.installation_id,
+              scope.owner,
+              scope.repository,
+              runId,
+              current.execution_generation,
+            ],
           );
-          if (Number(hourly.rows[0]?.count ?? 0) >= hourlyLimit) {
-            await client.query(
-              `UPDATE strivon.review_run SET schedule_after=GREATEST(schedule_after,clock_timestamp()+interval '60 seconds')
-               WHERE id=$1 AND status IN ('queued','running') AND output IS NULL
-                 AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
-              [runId],
+          const used = Number(hourly.rows[0]?.count ?? 0);
+          if (used >= hourlyLimit) {
+            // Wait for the start whose expiry actually opens a slot: with N counted
+            // starts and limit L, N-L+1 must expire, so target the (N-L)-th oldest.
+            const wait = await client.query<{ wait_seconds: string | null }>(
+              `SELECT EXTRACT(EPOCH FROM (
+                 (SELECT started_at FROM strivon.run_start
+                  WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4
+                    AND started_at > clock_timestamp()-interval '1 hour'
+                    AND NOT (run_id=$5 AND execution_generation=$6)
+                  ORDER BY started_at OFFSET $7 LIMIT 1)
+                 + interval '1 hour' - clock_timestamp()))::text AS wait_seconds`,
+              [
+                scope.source_host,
+                scope.installation_id,
+                scope.owner,
+                scope.repository,
+                runId,
+                current.execution_generation,
+                Math.max(0, used - hourlyLimit),
+              ],
             );
-            await event(client, runId, "throttled", { code: "hourly_run_limit_exceeded" });
+            const parsedWait = Number(wait.rows[0]?.wait_seconds);
+            const base = Number.isFinite(parsedWait) && parsedWait > 0 ? parsedWait : 60;
+            const jitter =
+              createHash("sha256").update(`${runId}:hourly:${used}`).digest()[0]! % 5;
+            const delay = Math.max(1, Math.ceil(base) + jitter);
+            await client.query(
+              `UPDATE strivon.review_run SET schedule_after=GREATEST(schedule_after,clock_timestamp()+make_interval(secs=>$2))
+               WHERE id=$1 AND status NOT IN (${terminal})
+                 AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`,
+              [runId, delay],
+            );
+            await event(client, runId, "throttled", {
+              code: "hourly_run_limit_exceeded",
+              retryAfterSeconds: delay,
+            });
             return null;
           }
         }
@@ -335,6 +394,22 @@ export class ExecutionStore {
       );
       const row = result.rows[0];
       if (!row) return null;
+      // The start is recorded in the same transaction as the claim. Automatic retries and
+      // recovery reuse the generation row; an explicit replay increments the generation.
+      await client.query(
+        `INSERT INTO strivon.run_start
+         (run_id,execution_generation,source_host,installation_id,owner,repository)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (run_id,execution_generation) DO NOTHING`,
+        [
+          runId,
+          current.execution_generation,
+          scope.source_host,
+          scope.installation_id,
+          scope.owner,
+          scope.repository,
+        ],
+      );
       await event(client, runId, "claimed", { fence: Number(row.fence) });
       return { run: mapRun(row), token: row.owner_token, fence: Number(row.fence) };
     });
@@ -837,6 +912,7 @@ export class ExecutionStore {
          SET status='queued',approved_by=$2,approved_at=clock_timestamp(),
              last_error_code=NULL,terminal_at=NULL,published_at=NULL,
              attempts=0,publication_attempts=0,publication_retry_at=NULL,
+             execution_generation=execution_generation+1,
              owner_token=NULL,lease_expires_at=NULL,schedule_after=clock_timestamp()
          WHERE id=$1 AND status='held'`,
         [runId, actor.slice(0, 300)],
@@ -927,6 +1003,7 @@ export class ExecutionStore {
         `UPDATE strivon.review_run
          SET status='queued',last_error_code=NULL,terminal_at=NULL,published_at=NULL,
              head_sha=NULL,output=NULL,attempts=0,publication_attempts=0,publication_retry_at=NULL,
+             execution_generation=execution_generation+1,
              owner_token=NULL,lease_expires_at=NULL,
              schedule_after=clock_timestamp()
          WHERE id=$1 AND status IN ('failed','held')`,

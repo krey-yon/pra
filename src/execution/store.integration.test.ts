@@ -641,6 +641,80 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
       expect((await store.getPublication(lease.run.id))?.status).toBe("acknowledged");
     }
   });
+
+  async function setLimits(hourly: number, concurrent = 2): Promise<string> {
+    const org = (
+      await pool.query<{ id: string }>(
+        "INSERT INTO strivon.organization(id) VALUES (gen_random_uuid()) RETURNING id",
+      )
+    ).rows[0]!;
+    await pool.query(
+      `INSERT INTO strivon.console_repository
+       (org_id,github_id,installation_id,owner,name,url,private,default_branch,max_concurrent_runs,hourly_run_limit)
+       VALUES ($1,'1',11,'fixture','repo','https://example.test',false,'main',$2,$3)`,
+      [org.id, concurrent, hourly],
+    );
+    return org.id;
+  }
+
+  test("six-run burst at hourly limit five starts five, defers one with zero attempts, then admits it after the window", async () => {
+    await setLimits(5);
+    const ids = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        run({ ...fixture(`hourly-${i}`), prNumber: 100 + i }),
+      ),
+    );
+    for (const id of ids.slice(0, 5)) {
+      const lease = await claim(id);
+      await store.finish(lease, "failed", "fixture_done");
+    }
+    const sixth = ids[5]!;
+    expect(await store.claimRun(sixth)).toBeNull();
+    const deferred = (
+      await pool.query<{ attempts: number; schedule_after: Date }>(
+        "SELECT attempts,schedule_after FROM strivon.review_run WHERE id=$1",
+        [sixth],
+      )
+    ).rows[0]!;
+    expect(deferred.attempts).toBe(0);
+    expect(deferred.schedule_after.getTime()).toBeGreaterThan(Date.now());
+    // Another repository is not starved by this window.
+    const otherRepo = await run({ ...fixture("hourly-other"), repository: "other" });
+    expect(await store.claimRun(otherRepo)).not.toBeNull();
+    // The window rolls over and the sixth run is admitted.
+    await pool.query("UPDATE strivon.run_start SET started_at=started_at-interval '61 minutes'");
+    await makeDue(sixth);
+    expect(await store.claimRun(sixth)).not.toBeNull();
+  });
+
+  test("simultaneous claims cannot oversubscribe the hourly window", async () => {
+    await setLimits(1);
+    const ids = await Promise.all([
+      run({ ...fixture("race-a"), prNumber: 110 }),
+      run({ ...fixture("race-b"), prNumber: 111 }),
+    ]);
+    const results = await Promise.all(ids.map((id) => store.claimRun(id)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  test("a replay begins one fresh counted execution while an automatic retry reuses its start", async () => {
+    const orgId = await setLimits(2);
+    const id = await run({ ...fixture("replay-start"), prNumber: 120 });
+    const first = await claim(id);
+    const starts = async () =>
+      (await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM strivon.run_start")).rows[0]!
+        .n;
+    expect(await starts()).toBe(1);
+    await store.releaseRun(first, "transient_failure");
+    await makeDue(id);
+    const retry = await claim(id);
+    expect(await starts()).toBe(1);
+    await store.finish(retry, "failed", "fixture_done");
+    await store.replayRun(orgId, id);
+    await makeDue(id);
+    expect(await store.claimRun(id)).not.toBeNull();
+    expect(await starts()).toBe(2);
+  });
 });
 const output: GeneratedOutput = {
   body: "Verified result",

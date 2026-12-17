@@ -14,6 +14,9 @@ function fakeExecutionPool(options: {
   claimRow?: Record<string, unknown> | null;
   replayRowCount?: number;
   unresolvedPublication?: boolean;
+  leased?: boolean;
+  eligible?: boolean;
+  waitSeconds?: string;
 }) {
   const queries: { sql: string; params: unknown[] }[] = [];
   const client = {
@@ -25,7 +28,7 @@ function fakeExecutionPool(options: {
       if (sql.includes("last_error_code='attempts_exhausted'")) {
         return { rows: [], rowCount: 0 };
       }
-      if (sql.startsWith("SELECT r.source_host,r.installation_id,r.owner,r.repository,r.status")) {
+      if (sql.startsWith("SELECT r.source_host,r.installation_id,r.owner,r.repository")) {
         return options.scopeExists === false
           ? { rows: [], rowCount: 0 }
           : {
@@ -35,12 +38,24 @@ function fakeExecutionPool(options: {
                   installation_id: "11",
                   owner: "acme",
                   repository: "repo",
-                  status: options.runStatus ?? "queued",
-                  recovering: options.recovering ?? false,
                 },
               ],
               rowCount: 1,
             };
+      }
+      if (sql.startsWith("SELECT r.status,r.execution_generation")) {
+        return {
+          rows: [
+            {
+              status: options.runStatus ?? "queued",
+              execution_generation: 1,
+              leased: options.leased ?? false,
+              eligible: options.eligible ?? true,
+              recovering: options.recovering ?? false,
+            },
+          ],
+          rowCount: 1,
+        };
       }
       if (sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
       if (sql.includes("SELECT max_concurrent_runs")) {
@@ -53,10 +68,16 @@ function fakeExecutionPool(options: {
         if (sql.includes("EXISTS(SELECT 1 FROM strivon.publication_intent")) {
           return { rows: [{ count: options.recoveryCount ?? 0 }], rowCount: 1 };
         }
+        if (sql.includes("FROM strivon.run_start")) {
+          return { rows: [{ count: options.hourlyCount ?? 0 }], rowCount: 1 };
+        }
         if (sql.includes("status IN ('running','prepared','publishing')")) {
           return { rows: [{ count: options.activeCount ?? 0 }], rowCount: 1 };
         }
         return { rows: [{ count: options.hourlyCount ?? 0 }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT EXTRACT(EPOCH FROM (")) {
+        return { rows: [{ wait_seconds: options.waitSeconds ?? "30" }], rowCount: 1 };
       }
       if (sql.includes("RETURNING *")) {
         return options.claimRow === undefined || options.claimRow === null
@@ -111,7 +132,11 @@ test("claimRun enforces hourly repo limits and defers without retry consumption"
   });
   const store = new ExecutionStore(pool);
   expect(await store.claimRun("run-1")).toBeNull();
-  expect(queries.some((query) => query.sql.includes("interval '60 seconds'"))).toBe(true);
+  expect(
+    queries.some((query) => query.sql.includes("make_interval(secs=>$2)")),
+  ).toBe(true);
+  const wait = queries.find((query) => query.sql.includes("SELECT EXTRACT(EPOCH FROM ("));
+  expect(wait?.params[6]).toBe(0);
   expect(queries.some((query) => query.sql.includes("attempts=attempts+CASE"))).toBe(false);
   const event = queries.find((query) => query.sql.includes("INSERT INTO strivon.run_event"));
   expect(JSON.parse(String(event?.params[2]))).toMatchObject({
