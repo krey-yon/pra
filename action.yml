@@ -1,0 +1,46 @@
+name: "Strivon Review"
+description: "Run Strivon's PR review engine directly against the local git diff with zero database or webhook infrastructure."
+inputs:
+  base:
+    description: "Base git ref to diff against"
+    required: false
+    default: origin/main
+  fail-on:
+    description: "Minimum finding severity that fails CI (none, low, medium, high)"
+    required: false
+    default: high
+  model-provider:
+    description: "Model provider (openai, anthropic, custom, ollama, ...)"
+    required: true
+  model-id:
+    description: "Model ID"
+    required: true
+  model-api-key:
+    description: "Model API key (optional for allowlisted local endpoints)"
+    required: false
+    default: ""
+  model-base-url:
+    description: "Custom or local model base URL"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: "24.22.2"
+    - name: Install review engine
+      shell: bash
+      run: npm ci --prefix "$GITHUB_ACTION_PATH" --ignore-scripts --omit=dev
+    - name: Run Strivon review
+      shell: bash
+      env:
+        BASE_REF: ${{ inputs.base }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        MODEL_PROVIDER: ${{ inputs.model-provider }}
+        MODEL_ID: ${{ inputs.model-id }}
+        MODEL_API_KEY: ${{ inputs.model-api-key }}
+        MODEL_BASE_URL: ${{ inputs.model-base-url }}
+      run: |
+        node "$GITHUB_ACTION_PATH/src/cli/review.ts" ci --base "$BASE_REF" --fail-on "$FAIL_ON"
