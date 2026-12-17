@@ -138,7 +138,9 @@ export type CiFailureContext = {
   logTail?: string;
   jobUrl?: string;
 };
+export type PolicyPreset = "preset:strict" | "preset:security";
 export type RepoPolicy = {
+  extends?: PolicyPreset[];
   ignorePatterns: string[];
   extraInstructions: string;
   maxFindings: number;

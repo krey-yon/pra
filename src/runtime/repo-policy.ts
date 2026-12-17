@@ -1,4 +1,9 @@
-import type { Finding, FindingConfidence, RepoPolicy } from "../execution/contracts.ts";
+import type {
+  Finding,
+  FindingConfidence,
+  PolicyPreset,
+  RepoPolicy,
+} from "../execution/contracts.ts";
 
 export const DEFAULT_REPO_POLICY: RepoPolicy = {
   ignorePatterns: [],
@@ -40,17 +45,27 @@ export function confidenceAtLeast(
   return confidenceOrder[confidence] >= confidenceOrder[minimum];
 }
 
-/**
- * Lightweight, safe parser for `.strivon.yml` / `.strivon.yaml` fetched from baseSha.
- * Avoids executing YAML tags or complex regexes on untrusted repository content.
- */
-export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
-  const policy: RepoPolicy = {
-    ...DEFAULT_REPO_POLICY,
-    ignorePatterns: [],
-  };
+const presets: Record<PolicyPreset, Partial<RepoPolicy>> = {
+  "preset:strict": { failOnSeverity: "medium", verifyFindings: true, minConfidence: "medium" },
+  "preset:security": {
+    failOnSeverity: "high",
+    verifyFindings: true,
+    extraInstructions: "Prioritize authorization boundaries, injection risks, and secret exposure.",
+  },
+};
+
+export function parseRepoPolicyYaml(
+  rawText: string,
+  base: RepoPolicy = DEFAULT_REPO_POLICY,
+): RepoPolicy {
+  const policy: Partial<RepoPolicy> = {};
+  function addPreset(value: string) {
+    if (value !== "preset:strict" && value !== "preset:security") return;
+    policy.extends ??= [];
+    if (!policy.extends.includes(value)) policy.extends.push(value);
+  }
   const lines = rawText.slice(0, 16_000).split(/\r?\n/);
-  let currentList: "ignore" | "excluded_checks" | null = null;
+  let currentList: "extends" | "ignore" | "excluded_checks" | null = null;
   let multilineBlock: "extra_instructions" | null = null;
   const instructionLines: string[] = [];
 
@@ -69,12 +84,13 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
       multilineBlock = null;
     }
 
-    if (currentList === "ignore" || currentList === "excluded_checks") {
+    if (currentList) {
       const item = /^\s*-\s+(.+)$/.exec(lineWithoutComment);
       if (item) {
         const cleaned = unquote(item[1]!.trim());
         if (cleaned && cleaned.length <= 200) {
-          if (currentList === "ignore") policy.ignorePatterns.push(cleaned);
+          if (currentList === "extends") addPreset(cleaned);
+          else if (currentList === "ignore") policy.ignorePatterns!.push(cleaned);
           else {
             policy.excludedChecks ??= [];
             policy.excludedChecks.push(cleaned);
@@ -90,7 +106,13 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     const key = kv[1]!.toLowerCase();
     const val = kv[2]!.trim();
 
-    if (key === "ignore" || key === "ignore_paths" || key === "exclude") {
+    if (key === "extends") {
+      if (!val) currentList = "extends";
+      else if (val.startsWith("[") && val.endsWith("]")) {
+        for (const entry of val.slice(1, -1).split(",")) addPreset(unquote(entry.trim()));
+      } else addPreset(unquote(val));
+    } else if (key === "ignore" || key === "ignore_paths" || key === "exclude") {
+      policy.ignorePatterns ??= [];
       if (!val) {
         currentList = "ignore";
       } else if (val.startsWith("[") && val.endsWith("]")) {
@@ -103,6 +125,7 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
         if (cleaned && cleaned.length <= 200) policy.ignorePatterns.push(cleaned);
       }
     } else if (key === "extra_instructions" || key === "instructions" || key === "rules") {
+      policy.extraInstructions = "";
       if (val === "|" || val === ">") {
         multilineBlock = "extra_instructions";
       } else {
@@ -165,10 +188,19 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     }
   }
 
-  policy.extraInstructions = instructionLines.join("\n").trim().slice(0, 6_000);
-  policy.ignorePatterns = policy.ignorePatterns.slice(0, 50);
-  if (policy.excludedChecks) policy.excludedChecks = policy.excludedChecks.slice(0, 50);
-  return policy;
+  const resolved = { ...base };
+  for (const preset of policy.extends ?? []) Object.assign(resolved, presets[preset]);
+  if (policy.extraInstructions !== undefined)
+    policy.extraInstructions = instructionLines.join("\n").trim().slice(0, 6_000);
+  Object.assign(resolved, policy);
+  resolved.ignorePatterns = [
+    ...new Set([...base.ignorePatterns, ...(policy.ignorePatterns ?? [])]),
+  ].slice(0, 50);
+  if (resolved.excludedChecks)
+    resolved.excludedChecks = [
+      ...new Set([...(base.excludedChecks ?? []), ...(policy.excludedChecks ?? [])]),
+    ].slice(0, 50);
+  return resolved;
 }
 
 /** Deterministic glob matcher supporting `*`, `**`, `?` without backtracking blowups. */
