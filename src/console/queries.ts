@@ -81,6 +81,88 @@ export class ConsoleQueries {
     }));
   }
 
+  async feedbackScores(orgId: string, days = 30) {
+    const result = await this.pool.query<{
+      owner: string;
+      repository: string;
+      model: string;
+      resolved: number;
+      dismissed: number;
+      open: number;
+      total: number;
+    }>(
+      `SELECT m.owner,m.repository,
+              COALESCE(r.output->'usage'->>'resolvedModel',r.output->'usage'->>'model','unknown') AS model,
+              count(*) FILTER (WHERE m.status='resolved')::int AS resolved,
+              count(*) FILTER (WHERE m.status='dismissed')::int AS dismissed,
+              count(*) FILTER (WHERE m.status='open')::int AS open,
+              count(*)::int AS total
+       FROM strivon.pr_finding_memory m
+       LEFT JOIN strivon.review_run r ON r.id=m.run_id
+       WHERE EXISTS (
+         SELECT 1 FROM strivon.console_repository cr
+         WHERE cr.org_id=$1 AND cr.installation_id=m.installation_id
+           AND cr.owner=m.owner AND cr.name=m.repository
+       ) AND m.updated_at >= clock_timestamp()-make_interval(days=>$2)
+       GROUP BY m.owner,m.repository,3`,
+      [orgId, days],
+    );
+    const rows = result.rows.map((row) => {
+      const closed = row.resolved + row.dismissed;
+      return {
+        owner: row.owner,
+        repository: row.repository,
+        model: String(row.model || "unknown"),
+        resolved: Number(row.resolved),
+        dismissed: Number(row.dismissed),
+        open: Number(row.open),
+        total: Number(row.total),
+        resolutionRate: closed > 0 ? Number((row.resolved / closed).toFixed(3)) : null,
+        dismissalRate: closed > 0 ? Number((row.dismissed / closed).toFixed(3)) : null,
+      };
+    });
+    const resolved = rows.reduce((sum, row) => sum + row.resolved, 0);
+    const dismissed = rows.reduce((sum, row) => sum + row.dismissed, 0);
+    const open = rows.reduce((sum, row) => sum + row.open, 0);
+    const closed = resolved + dismissed;
+    const byModelMap = new Map<
+      string,
+      { model: string; resolved: number; dismissed: number; open: number; total: number }
+    >();
+    for (const row of rows) {
+      const current = byModelMap.get(row.model) ?? {
+        model: row.model,
+        resolved: 0,
+        dismissed: 0,
+        open: 0,
+        total: 0,
+      };
+      current.resolved += row.resolved;
+      current.dismissed += row.dismissed;
+      current.open += row.open;
+      current.total += row.total;
+      byModelMap.set(row.model, current);
+    }
+    const byModel = [...byModelMap.values()].map((entry) => {
+      const closedForModel = entry.resolved + entry.dismissed;
+      return {
+        ...entry,
+        resolutionRate:
+          closedForModel > 0 ? Number((entry.resolved / closedForModel).toFixed(3)) : null,
+        dismissalRate:
+          closedForModel > 0 ? Number((entry.dismissed / closedForModel).toFixed(3)) : null,
+      };
+    });
+    return {
+      resolved,
+      dismissed,
+      open,
+      resolutionRate: closed > 0 ? Number((resolved / closed).toFixed(3)) : null,
+      dismissalRate: closed > 0 ? Number((dismissed / closed).toFixed(3)) : null,
+      byRepo: rows,
+      byModel,
+    };
+  }
   async runTimeline(orgId: string, runId: string, limit = 500) {
     if (!/^[a-f0-9-]{36}$/i.test(runId)) return [];
     const result = await this.pool.query<{
@@ -197,6 +279,7 @@ export class ConsoleQueries {
       severityDistribution: severities.rows,
       queue: queue.rows,
       recentRuns: (await this.reviews(orgId, days)).slice(0, 12),
+      feedback: await this.feedbackScores(orgId, days),
       monthlySpendUsd:
         (monthlySpend.rows[0]?.priced_runs ?? 0) > 0
           ? Number(monthlySpend.rows[0]?.month_cost ?? 0)

@@ -179,8 +179,31 @@ export interface QueueCount {
   count: number;
 }
 
+export interface FeedbackScoreRow {
+  owner?: string;
+  repository?: string;
+  model?: string;
+  resolved: number;
+  dismissed: number;
+  open: number;
+  total: number;
+  resolutionRate: number | null;
+  dismissalRate: number | null;
+}
+
+export interface DashboardFeedback {
+  resolved: number;
+  dismissed: number;
+  open: number;
+  resolutionRate: number | null;
+  dismissalRate: number | null;
+  byRepo: FeedbackScoreRow[];
+  byModel: FeedbackScoreRow[];
+}
+
 export interface DashboardData {
   kpis: DashboardKpis;
+  feedback?: DashboardFeedback;
   dailyReviews: DailyReviewPoint[];
   severityDistribution: SeverityCount[];
   queue: QueueCount[];
