@@ -3,12 +3,21 @@ import { isIP } from "node:net";
 import { request as httpsRequest } from "node:https";
 import { Readable, Transform } from "node:stream";
 import { createPrivateKey } from "node:crypto";
-import { createModels, createProvider, type Api, type Model } from "@earendil-works/pi-ai";
+import {
+  createModels,
+  createProvider,
+  type Api,
+  type AssistantMessage,
+  type Context,
+  type Model,
+  type SimpleStreamOptions,
+} from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
+import type { GenerationGateway } from "../execution/contracts.ts";
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
 import { createGeneration } from "../runtime/generation.ts";
@@ -618,33 +627,195 @@ function githubRepoUrl(value: unknown): string {
   return url;
 }
 
-/** Browser-managed endpoint policy also applies to every worker request, not only its setup probe. */
-export function createManagedGeneration(input: ModelConfig) {
-  const selected = model(input);
+export type ManagedGenerationOptions = {
+  fallbackConnections?: ModelConfig[];
+  contextFallbackConnection?: ModelConfig;
+  initialCooldowns?: Record<string, number>;
+  onConnectionFailure?: (connection: ModelConfig, error: unknown) => void | Promise<void>;
+  onConnectionSuccess?: (connection: ModelConfig) => void | Promise<void>;
+  now?: () => number;
+  completeFor?: (
+    config: ModelConfig,
+    model: Model<Api>,
+    context: Context,
+    options: SimpleStreamOptions,
+  ) => Promise<AssistantMessage>;
+};
+
+export function connectionKey(config: ModelConfig): string {
+  return `${config.provider}:${config.modelId}:${config.baseUrl ?? ""}`;
+}
+
+function providerErrorText(error: unknown): string {
+  return error instanceof Error ? error.message : typeof error === "string" ? error : "";
+}
+
+/** Auth/permission failures must never trigger silent failover to another provider. */
+export function isTransientProviderError(error: unknown): boolean {
+  const message = providerErrorText(error);
+  if (
+    /\b(401|403)\b|invalid[_ ]?api[_ ]?key|authentication|unauthorized|permission[_ ]?denied|forbidden/i.test(
+      message,
+    )
+  ) {
+    return false;
+  }
+  return /\b(408|409|429|500|502|503|504)\b|rate[_ ]?limit|quota|RESOURCE_EXHAUSTED|too many requests|overloaded|high demand|UNAVAILABLE|timeout|timed out|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|ECONNRESET|socket hang up|network/i.test(
+    message,
+  );
+}
+
+export function isContextOverflowError(error: unknown): boolean {
+  if (error instanceof AppError && error.code === "model_context_limit") return true;
+  const message = providerErrorText(error);
+  return /context[_ ]?(length|window)?[_ ]?(exceeded|limit)|maximum context length|too many tokens|prompt is too long|exceeds (the )?(model'?s )?context|reduce the length of the messages|input token count/i.test(
+    message,
+  );
+}
+
+function buildManagedConnection(config: ModelConfig) {
+  const selected = model(config);
   if (!Object.hasOwn(protocols, selected.api))
     throw invalid("This model protocol is not supported.");
   const models = createModels();
   models.setProvider(
     createProvider({
-      id: input.provider,
+      id: config.provider,
       models: [selected],
       baseUrl: selected.baseUrl,
       auth: {
         apiKey: {
           name: "Instance credential",
-          resolve: async () => ({ auth: { apiKey: input.apiKey } }),
+          resolve: async () => ({ auth: { apiKey: config.apiKey } }),
         },
       },
       api: protocols[selected.api as keyof typeof protocols](),
     }),
   );
   const usePinnedFetch = selected.api !== "google-generative-ai";
-  return createGeneration(input, async (m, context, options) => {
-    const endpoint = await publicModelEndpoint(selected.baseUrl);
-    return models.completeSimple(m, context, {
-      ...options,
-      ...(usePinnedFetch ? { fetch: pinnedFetch(endpoint) } : {}),
-    });
+  return {
+    config,
+    model: selected,
+    async complete(
+      m: Model<Api>,
+      context: Context,
+      options: SimpleStreamOptions,
+    ): Promise<AssistantMessage> {
+      const endpoint = await publicModelEndpoint(selected.baseUrl);
+      return models.completeSimple(m, context, {
+        ...options,
+        ...(usePinnedFetch ? { fetch: pinnedFetch(endpoint) } : {}),
+      });
+    },
+  };
+}
+
+/** Browser-managed endpoint policy also applies to every worker request, not only its setup probe. */
+export function createManagedGeneration(
+  input: ModelConfig,
+  options: ManagedGenerationOptions = {},
+): GenerationGateway {
+  const primary = buildManagedConnection(input);
+  const seenKeys = new Set<string>();
+  const list = [
+    primary,
+    ...(options.fallbackConnections ?? [])
+      .slice(0, 3)
+      .map((config) => buildManagedConnection(config)),
+  ].filter((connection) => {
+    const key = connectionKey(connection.config);
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
+  });
+  const contextFallback = options.contextFallbackConnection
+    ? buildManagedConnection(options.contextFallbackConnection)
+    : undefined;
+  const now = options.now ?? (() => Date.now());
+  const cooldownUntil = new Map<string, number>();
+  for (const [key, until] of Object.entries(options.initialCooldowns ?? {})) {
+    if (typeof until === "number" && Number.isFinite(until) && until > now()) {
+      cooldownUntil.set(key, until);
+    }
+  }
+  const failures = new Map<string, number>();
+
+  function recordFailure(connection: ReturnType<typeof buildManagedConnection>, error: unknown) {
+    const key = connectionKey(connection.config);
+    const count = (failures.get(key) ?? 0) + 1;
+    failures.set(key, count);
+    const cooldownMs = Math.min(300_000, 15_000 * 2 ** Math.min(count - 1, 5));
+    cooldownUntil.set(key, now() + cooldownMs);
+    void Promise.resolve(options.onConnectionFailure?.(connection.config, error)).catch(() => {});
+  }
+
+  function recordSuccess(connection: ReturnType<typeof buildManagedConnection>) {
+    const key = connectionKey(connection.config);
+    failures.delete(key);
+    cooldownUntil.delete(key);
+    void Promise.resolve(options.onConnectionSuccess?.(connection.config)).catch(() => {});
+  }
+
+  async function invoke(
+    connection: ReturnType<typeof buildManagedConnection>,
+    context: Context,
+    streamOptions: SimpleStreamOptions,
+  ): Promise<AssistantMessage> {
+    if (options.completeFor) {
+      return options.completeFor(connection.config, connection.model, context, streamOptions);
+    }
+    return connection.complete(connection.model, context, streamOptions);
+  }
+
+  async function attempt(
+    connection: ReturnType<typeof buildManagedConnection>,
+    context: Context,
+    streamOptions: SimpleStreamOptions,
+    allowContextFallback: boolean,
+  ): Promise<AssistantMessage> {
+    const key = connectionKey(connection.config);
+    try {
+      const result = await invoke(connection, context, streamOptions);
+      recordSuccess(connection);
+      return result;
+    } catch (error) {
+      if (isContextOverflowError(error)) {
+        if (allowContextFallback && contextFallback) {
+          const contextKey = connectionKey(contextFallback.config);
+          if (contextKey !== key && (cooldownUntil.get(contextKey) ?? 0) <= now()) {
+            return attempt(contextFallback, context, streamOptions, false);
+          }
+        }
+        throw error;
+      }
+      if (isTransientProviderError(error)) {
+        recordFailure(connection, error);
+        throw error;
+      }
+      throw error;
+    }
+  }
+
+  return createGeneration(input, async (_m, context, streamOptions) => {
+    const available = list.filter(
+      (connection) => (cooldownUntil.get(connectionKey(connection.config)) ?? 0) <= now(),
+    );
+    if (available.length === 0) {
+      throw new AppError("model_unavailable", "all configured model connections are cooling down");
+    }
+    let lastError: unknown;
+    for (const connection of available) {
+      try {
+        return await attempt(connection, context, streamOptions, true);
+      } catch (error) {
+        if (isTransientProviderError(error)) {
+          lastError = error;
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw lastError ?? new AppError("model_request_failed", "model request failed");
   });
 }
 

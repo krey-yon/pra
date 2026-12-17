@@ -1,8 +1,9 @@
 import type { Pool } from "pg";
 import { AppError } from "../errors/app-error.ts";
 import { PublicationNotSent } from "../execution/publication-error.ts";
-import type { Run, RuntimeDependencies } from "../execution/contracts.ts";
-import { createManagedGeneration } from "./connections.ts";
+import type { GenerationGateway, Run, RuntimeDependencies } from "../execution/contracts.ts";
+import type { ModelConfig } from "../runtime/config.ts";
+import { connectionKey, createManagedGeneration, isContextOverflowError } from "./connections.ts";
 import { createGithub } from "../runtime/github.ts";
 import { PostgresAgentMemory } from "../runtime/memory.ts";
 import { indexRepository, searchRepoCodeIndex } from "../runtime/repo-index.ts";
@@ -14,44 +15,101 @@ import type { SavedConfiguration } from "./types.ts";
 export function createDatabaseRuntime(
   pool: Pool,
   key: string,
-  factory?: (settings: SavedConfiguration) => RuntimeDependencies,
+  factory?: (settings: SavedConfiguration) => RuntimeDependencies | Promise<RuntimeDependencies>,
 ): RuntimeDependencies {
   const store = new ConsoleStore(pool, key);
   const network = new NetworkStore(pool);
   const memory = new PostgresAgentMemory(pool);
-  const defaultFactory = (settings: SavedConfiguration): RuntimeDependencies => ({
-    scm: createGithub({
-      ...settings.github!,
-      triggerSecret: key,
-      getPublicBaseUrl: async () => {
-        const net = await network.get().catch(() => null);
-        return (
-          net?.publicUrl ??
-          ((process.env.PUBLIC_BASE_URL || process.env.STRIVON_PUBLIC_URL || "").trim() || null)
-        );
+  const defaultFactory = async (settings: SavedConfiguration): Promise<RuntimeDependencies> => {
+    const connections = await store.connections(settings.orgId).catch(() => []);
+    const byId = new Map(connections.map((connection) => [connection.id, connection.model]));
+    const fallbackConnections = (settings.fallbackConnectionIds ?? [])
+      .map((id) => byId.get(id))
+      .filter((candidate): candidate is ModelConfig => Boolean(candidate))
+      .slice(0, 3);
+    const contextModel = settings.contextFallbackConnectionId
+      ? byId.get(settings.contextFallbackConnectionId)
+      : undefined;
+    const initialCooldowns: Record<string, number> = {};
+    for (const connection of connections) {
+      if (!connection.cooldownUntil) continue;
+      const until = Date.parse(connection.cooldownUntil);
+      if (Number.isFinite(until) && until > Date.now()) {
+        initialCooldowns[connectionKey(connection.model)] = until;
+      }
+    }
+    const callbacks = {
+      onConnectionFailure: (config: ModelConfig) => {
+        void store.recordConnectionFailure(settings.orgId, config).catch(() => {});
       },
-      searchRepositoryCode: async (run, query, pathPrefix, _signal) => {
+      onConnectionSuccess: (config: ModelConfig) => {
+        void store.recordConnectionSuccess(settings.orgId, config).catch(() => {});
+      },
+    };
+    const managed = createManagedGeneration(settings.model!, {
+      fallbackConnections,
+      contextFallbackConnection: contextModel,
+      initialCooldowns,
+      ...callbacks,
+    });
+    const contextManaged = contextModel
+      ? createManagedGeneration(contextModel, {
+          initialCooldowns: Object.fromEntries(
+            Object.entries(initialCooldowns).filter(
+              ([keyName]) => keyName === connectionKey(contextModel),
+            ),
+          ),
+          ...callbacks,
+        })
+      : undefined;
+    const generation: GenerationGateway = {
+      generate: async (run, snapshot, signal) => {
         try {
-          return await searchRepoCodeIndex(
-            pool,
-            {
-              sourceHost: run.sourceHost,
-              installationId: run.installationId,
-              owner: run.owner,
-              repository: run.repository,
-            },
-            query,
-            pathPrefix,
-            10,
-          );
-        } catch {
-          return [];
+          return await managed.generate(run, snapshot, signal);
+        } catch (error) {
+          if (contextManaged && isContextOverflowError(error)) {
+            return contextManaged.generate(run, snapshot, signal);
+          }
+          throw error;
         }
       },
-    }),
-    generation: createManagedGeneration(settings.model!),
-  });
-  const resolveFactory = factory ?? defaultFactory;
+    };
+    return {
+      scm: createGithub({
+        ...settings.github!,
+        triggerSecret: key,
+        getPublicBaseUrl: async () => {
+          const net = await network.get().catch(() => null);
+          return (
+            net?.publicUrl ??
+            ((process.env.PUBLIC_BASE_URL || process.env.STRIVON_PUBLIC_URL || "").trim() || null)
+          );
+        },
+        searchRepositoryCode: async (run, query, pathPrefix, _signal) => {
+          try {
+            return await searchRepoCodeIndex(
+              pool,
+              {
+                sourceHost: run.sourceHost,
+                installationId: run.installationId,
+                owner: run.owner,
+                repository: run.repository,
+              },
+              query,
+              pathPrefix,
+              10,
+            );
+          } catch {
+            return [];
+          }
+        },
+      }),
+      generation,
+    };
+  };
+  const resolveFactory: (
+    settings: SavedConfiguration,
+  ) => RuntimeDependencies | Promise<RuntimeDependencies> = factory ?? defaultFactory;
   let cached: { orgId: string; version: number; deps: RuntimeDependencies } | undefined;
   async function resolve(run: Run): Promise<RuntimeDependencies> {
     const settings = await store.runtimeConfiguration();
@@ -71,8 +129,13 @@ export function createDatabaseRuntime(
       settings.github.installationId !== run.installationId
     )
       throw new AppError("repository_disabled", "repository is not enabled for this instance");
-    if (!cached || cached.orgId !== settings.orgId || cached.version !== settings.version)
-      cached = { orgId: settings.orgId, version: settings.version, deps: resolveFactory(settings) };
+    if (!cached || cached.orgId !== settings.orgId || cached.version !== settings.version) {
+      cached = {
+        orgId: settings.orgId,
+        version: settings.version,
+        deps: await resolveFactory(settings),
+      };
+    }
     return cached.deps;
   }
   return {

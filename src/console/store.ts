@@ -14,6 +14,8 @@ type ConfigurationRow = {
   github_tested_at: Date | null;
   model_tested_at: Date | null;
   completed_at: Date | null;
+  fallback_connection_ids?: string[] | null;
+  context_fallback_connection_id?: string | null;
 };
 type RepositoryRow = {
   github_id: string;
@@ -64,6 +66,8 @@ export class ConsoleStore {
       githubTestedAt: row.github_tested_at?.toISOString() ?? null,
       modelTestedAt: row.model_tested_at?.toISOString() ?? null,
       completedAt: row.completed_at?.toISOString() ?? null,
+      fallbackConnectionIds: row.fallback_connection_ids ?? [],
+      contextFallbackConnectionId: row.context_fallback_connection_id ?? null,
     };
   }
   async saveGithub(orgId: string, value: GithubConnection, tested: boolean): Promise<number> {
@@ -160,15 +164,83 @@ export class ConsoleStore {
     });
   }
   async connections(orgId: string) {
-    const rows = await this.pool.query<{ id: string; ciphertext: string; tested_at: Date }>(
-      "SELECT id,ciphertext,tested_at FROM strivon.model_connection WHERE org_id=$1 ORDER BY tested_at DESC",
+    const rows = await this.pool.query<{
+      id: string;
+      ciphertext: string;
+      tested_at: Date;
+      cooldown_until: Date | null;
+      consecutive_failures: number;
+    }>(
+      "SELECT id,ciphertext,tested_at,cooldown_until,consecutive_failures FROM strivon.model_connection WHERE org_id=$1 ORDER BY tested_at DESC",
       [orgId],
     );
     return rows.rows.map((row) => ({
       id: row.id,
       model: decryptValue<ModelConfig>(this.key, orgId, "model", row.ciphertext),
       testedAt: row.tested_at.toISOString(),
+      cooldownUntil: row.cooldown_until?.toISOString() ?? null,
+      consecutiveFailures: row.consecutive_failures,
     }));
+  }
+  async saveFallbackConnections(
+    orgId: string,
+    input: { fallbackConnectionIds: string[]; contextFallbackConnectionId: string | null },
+  ): Promise<void> {
+    const uuid = /^[a-f0-9-]{36}$/i;
+    if (
+      !Array.isArray(input.fallbackConnectionIds) ||
+      input.fallbackConnectionIds.length > 3 ||
+      input.fallbackConnectionIds.some((id) => typeof id !== "string" || !uuid.test(id)) ||
+      new Set(input.fallbackConnectionIds).size !== input.fallbackConnectionIds.length ||
+      (input.contextFallbackConnectionId !== null &&
+        (typeof input.contextFallbackConnectionId !== "string" ||
+          !uuid.test(input.contextFallbackConnectionId)))
+    ) {
+      throw new AppError(
+        "invalid_connection",
+        "Choose up to 3 distinct saved connections for the fallback chain.",
+      );
+    }
+    const ids = [...input.fallbackConnectionIds];
+    if (input.contextFallbackConnectionId) ids.push(input.contextFallbackConnectionId);
+    if (ids.length > 0) {
+      const known = await this.pool.query<{ id: string }>(
+        "SELECT id FROM strivon.model_connection WHERE org_id=$1 AND id=ANY($2::uuid[])",
+        [orgId, ids],
+      );
+      if (known.rowCount !== new Set(ids).size) {
+        throw new AppError(
+          "invalid_connection",
+          "Fallback connections must be saved connections from this instance.",
+        );
+      }
+    }
+    const result = await this.pool.query(
+      `UPDATE strivon.app_configuration
+       SET fallback_connection_ids=$2::uuid[],context_fallback_connection_id=$3,
+           version=version+1,updated_at=clock_timestamp()
+       WHERE org_id=$1`,
+      [orgId, input.fallbackConnectionIds, input.contextFallbackConnectionId],
+    );
+    if (result.rowCount !== 1) throw invalidConfiguration();
+  }
+  async recordConnectionFailure(orgId: string, model: ModelConfig): Promise<void> {
+    await this.pool.query(
+      `UPDATE strivon.model_connection
+       SET consecutive_failures=consecutive_failures+1,
+           cooldown_until=clock_timestamp()+make_interval(secs=>LEAST(300,15*power(2,LEAST(consecutive_failures,4))::int))
+       WHERE org_id=$1 AND provider=$2 AND model_id=$3 AND base_url=$4`,
+      [orgId, model.provider, model.modelId, model.baseUrl ?? ""],
+    );
+  }
+  async recordConnectionSuccess(orgId: string, model: ModelConfig): Promise<void> {
+    await this.pool.query(
+      `UPDATE strivon.model_connection
+       SET consecutive_failures=0,cooldown_until=NULL
+       WHERE org_id=$1 AND provider=$2 AND model_id=$3 AND base_url=$4
+         AND (consecutive_failures<>0 OR cooldown_until IS NOT NULL)`,
+      [orgId, model.provider, model.modelId, model.baseUrl ?? ""],
+    );
   }
   async activateConnection(orgId: string, id: string) {
     const connection = (await this.connections(orgId)).find((row) => row.id === id);

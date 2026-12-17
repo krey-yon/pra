@@ -46,6 +46,8 @@ export interface ProviderSummary {
 export interface SavedConnection extends ProviderSummary {
   id: string;
   active: boolean;
+  cooldownUntil?: string | null;
+  consecutiveFailures?: number;
 }
 
 export interface ProviderChoice {
@@ -76,6 +78,10 @@ export interface SetupPayload {
   provider: ProviderSummary | null;
   providers: ProviderChoice[];
   connections: SavedConnection[];
+  fallbackChain?: {
+    connectionIds: string[];
+    contextFallbackConnectionId: string | null;
+  };
   network: NetworkSettings;
 }
 

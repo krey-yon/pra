@@ -135,6 +135,26 @@ export function SettingsScreen({
     setDialogOpen(true);
   }
 
+  async function handleFallbackChange(
+    connectionIds: string[],
+    contextFallbackConnectionId: string | null,
+  ) {
+    setConnectionMsg({ kind: "idle", text: "" });
+    try {
+      await apiFetch("/api/connections/fallback", {
+        method: "POST",
+        body: { fallbackConnectionIds: connectionIds, contextFallbackConnectionId },
+      });
+      await reloadSetup();
+      setConnectionMsg({ kind: "success", text: "Fallback routing updated." });
+    } catch (err) {
+      setConnectionMsg({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not update fallback routing.",
+      });
+    }
+  }
+
   async function handleConnectionAction(action: "activate" | "remove", id: string) {
     setConnectionActionBusy(id);
     setConnectionMsg({ kind: "idle", text: "" });
@@ -261,9 +281,18 @@ export function SettingsScreen({
                                 {conn.modelId}
                               </Text>
                             </HStack>
-                            <Text size="sm" color="secondary" hasTabularNumbers>
-                              Tested {fmtDateTime(conn.testedAt)}
-                            </Text>
+                            <HStack gap={2} vAlign="center" wrap="wrap">
+                              <Text size="sm" color="secondary" hasTabularNumbers>
+                                Tested {fmtDateTime(conn.testedAt)}
+                              </Text>
+                              {conn.cooldownUntil && Date.parse(conn.cooldownUntil) > Date.now() ? (
+                                <StatusToken
+                                  value="held"
+                                  size="sm"
+                                  label={`Cooling down${conn.consecutiveFailures ? ` · ${conn.consecutiveFailures} failures` : ""}`}
+                                />
+                              ) : null}
+                            </HStack>
                           </VStack>
                         </HStack>
 
@@ -280,6 +309,48 @@ export function SettingsScreen({
                               onClick={() => void handleConnectionAction("activate", conn.id)}
                             />
                           )}
+                          {!conn.active ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              label={
+                                (setup.fallbackChain?.connectionIds ?? []).includes(conn.id)
+                                  ? "Remove fallback"
+                                  : "Add fallback"
+                              }
+                              data-fallback-connection={conn.id}
+                              onClick={() => {
+                                const current = setup.fallbackChain?.connectionIds ?? [];
+                                const next = current.includes(conn.id)
+                                  ? current.filter((id) => id !== conn.id)
+                                  : [...current, conn.id].slice(0, 3);
+                                void handleFallbackChange(
+                                  next,
+                                  setup.fallbackChain?.contextFallbackConnectionId ?? null,
+                                );
+                              }}
+                            />
+                          ) : null}
+                          {!conn.active ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              label={
+                                setup.fallbackChain?.contextFallbackConnectionId === conn.id
+                                  ? "Unset context fallback"
+                                  : "Use on context overflow"
+                              }
+                              data-context-fallback-connection={conn.id}
+                              onClick={() =>
+                                void handleFallbackChange(
+                                  setup.fallbackChain?.connectionIds ?? [],
+                                  setup.fallbackChain?.contextFallbackConnectionId === conn.id
+                                    ? null
+                                    : conn.id,
+                                )
+                              }
+                            />
+                          ) : null}
                           <Button
                             variant="ghost"
                             size="sm"

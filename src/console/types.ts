@@ -16,6 +16,8 @@ export type SavedConfiguration = {
   githubTestedAt: string | null;
   modelTestedAt: string | null;
   completedAt: string | null;
+  fallbackConnectionIds?: string[];
+  contextFallbackConnectionId?: string | null;
 };
 export type Repository = {
   githubId: string;
@@ -49,9 +51,7 @@ export type ConnectionServices = {
     signal: AbortSignal,
   ): Promise<GithubSetupResult>;
   testModel(input: ModelConfig, signal: AbortSignal): Promise<void>;
-  models(
-    provider: string,
-  ): {
+  models(provider: string): {
     id: string;
     name: string;
     contextWindow: number;

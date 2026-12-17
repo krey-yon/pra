@@ -334,7 +334,13 @@ export class ConsoleServer {
             row.model.provider === c.model?.provider &&
             row.model.modelId === c.model?.modelId &&
             (row.model.baseUrl ?? "") === (c.model?.baseUrl ?? ""),
+          cooldownUntil: row.cooldownUntil,
+          consecutiveFailures: row.consecutiveFailures,
         })),
+        fallbackChain: {
+          connectionIds: c.fallbackConnectionIds ?? [],
+          contextFallbackConnectionId: c.contextFallbackConnectionId ?? null,
+        },
         budget: await this.store.budget(org),
         network: {
           ...(await this.network.get()),
@@ -409,6 +415,39 @@ export class ConsoleServer {
       if (path.endsWith("activate")) await this.store.activateConnection(org, id);
       else await this.store.removeConnection(org, id);
       this.json(res, 200, { ok: true });
+      return;
+    }
+    if (method === "POST" && path === "/api/connections/fallback") {
+      const data = await body(req);
+      if (
+        !Array.isArray(data.fallbackConnectionIds) ||
+        data.fallbackConnectionIds.length > 3 ||
+        data.fallbackConnectionIds.some((id) => typeof id !== "string")
+      ) {
+        throw invalid("Choose up to 3 saved connections for the fallback chain.");
+      }
+      const contextFallback = data.contextFallbackConnectionId;
+      if (
+        contextFallback !== undefined &&
+        contextFallback !== null &&
+        typeof contextFallback !== "string"
+      ) {
+        throw invalid("Choose a valid context fallback connection.");
+      }
+      const fallbackConnectionIds = data.fallbackConnectionIds as string[];
+      const contextFallbackConnectionId =
+        typeof contextFallback === "string" && contextFallback ? contextFallback : null;
+      await this.store.saveFallbackConnections(org, {
+        fallbackConnectionIds,
+        contextFallbackConnectionId,
+      });
+      const c = await this.store.configuration(org);
+      this.json(res, 200, {
+        fallbackChain: {
+          connectionIds: c.fallbackConnectionIds ?? [],
+          contextFallbackConnectionId: c.contextFallbackConnectionId ?? null,
+        },
+      });
       return;
     }
     if (method === "GET" && path === "/api/models") {
