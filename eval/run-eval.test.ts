@@ -1,0 +1,175 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import { EVAL_CASES } from "./fixtures.ts";
+import {
+  filterCases,
+  parseEvalArgs,
+  parseKValues,
+  parseTolerances,
+  resolveEvalSpecs,
+  resolveJudge,
+} from "./run-eval.ts";
+
+test("parseEvalArgs defaults to one offline epoch", () => {
+  const opts = parseEvalArgs([]);
+  expect(opts.matrix).toBeUndefined();
+  expect(opts.provider).toBeUndefined();
+  expect(opts.judge).toBe("none");
+  expect(opts.epochs).toBe(1);
+  expect(opts.kValues).toEqual([1]);
+  expect(opts.seed).toBe(0);
+  expect(opts.jsonPath).toBeNull();
+  expect(opts.manifestPath).toBeNull();
+  expect(opts.baselinePath).toBeNull();
+  expect(opts.failOnRegression).toBe(false);
+  expect(opts.tolerances).toEqual({});
+  expect(opts.quiet).toBe(false);
+});
+
+test("parseEvalArgs accepts additive flags and validates them", () => {
+  const opts = parseEvalArgs([
+    "--epochs=3",
+    "--k=3,1,3",
+    "--seed=7",
+    "--judge",
+    "--case=sec-*,clean-*",
+    "--json",
+    "--manifest=/tmp/manifest.json",
+    "--baseline=eval/baseline.json",
+    "--tolerance=recall=0.05,precision=0.02",
+    "--fail-on-regression",
+    "--save-baseline",
+    "--quiet",
+  ]);
+  expect(opts.epochs).toBe(3);
+  expect(opts.kValues).toEqual([1, 3]);
+  expect(opts.seed).toBe(7);
+  expect(opts.judge).toBe("heuristic");
+  expect(opts.caseFilters).toEqual(["sec-*", "clean-*"]);
+  expect(opts.jsonPath).toBe("eval/results/report.json");
+  expect(opts.manifestPath).toBe("/tmp/manifest.json");
+  expect(opts.baselinePath).toBe("eval/baseline.json");
+  expect(opts.tolerances).toEqual({ recall: 0.05, precision: 0.02 });
+  expect(opts.saveBaselinePath).toBe("eval/baseline.json");
+  expect(opts.failOnRegression).toBe(true);
+  expect(opts.quiet).toBe(true);
+
+  expect(() => parseEvalArgs(["--epochs=0"])).toThrow(/epochs/);
+  expect(() => parseEvalArgs(["--epochs=2", "--k=3"])).toThrow(/--k/);
+  expect(() => parseEvalArgs(["--judge=maybe"])).toThrow(/judge/);
+  expect(() => parseEvalArgs(["--provider=openai"])).toThrow(/together/);
+});
+
+test("parseKValues sorts, dedupes and bounds k", () => {
+  expect(parseKValues("3,1,3", 3)).toEqual([1, 3]);
+  expect(() => parseKValues("0", 3)).toThrow();
+  expect(() => parseKValues("4", 3)).toThrow();
+  expect(() => parseKValues("x", 3)).toThrow();
+});
+
+test("parseTolerances accepts known metrics and rejects unknown or negative ones", () => {
+  expect(parseTolerances(undefined)).toEqual({});
+  expect(parseTolerances("recall=0.05,casesPassedRate=0")).toEqual({
+    recall: 0.05,
+    casesPassedRate: 0,
+  });
+  expect(() => parseTolerances("bogus=1")).toThrow(/unknown/);
+  expect(() => parseTolerances("recall=-1")).toThrow(/invalid/);
+  expect(() => parseTolerances("recall")).toThrow(/invalid/);
+});
+
+test("filterCases supports exact ids and a trailing star", () => {
+  expect(filterCases(EVAL_CASES, []).length).toBe(20);
+  expect(filterCases(EVAL_CASES, ["sec-tenant-idor"]).map((c) => c.id)).toEqual([
+    "sec-tenant-idor",
+  ]);
+  expect(filterCases(EVAL_CASES, ["clean-*"]).every((c) => c.id.startsWith("clean-"))).toBe(true);
+  expect(filterCases(EVAL_CASES, ["nope"])).toEqual([]);
+});
+
+test("resolveEvalSpecs keeps the offline default but rejects keyless live requests", () => {
+  expect(resolveEvalSpecs(parseEvalArgs([]))).toEqual([
+    { provider: "offline", modelId: "offline-candidates" },
+  ]);
+  expect(() =>
+    resolveEvalSpecs(parseEvalArgs(["--provider=openai", "--model=gpt-5-mini"])),
+  ).toThrow(/MODEL_API_KEY/);
+  expect(
+    resolveEvalSpecs(parseEvalArgs(["--provider=openai", "--model=gpt-5-mini"]), "key"),
+  ).toEqual([{ provider: "openai", modelId: "gpt-5-mini" }]);
+  expect(() => resolveEvalSpecs(parseEvalArgs(["--matrix=openai/gpt-5-mini"]))).toThrow(
+    /MODEL_API_KEY/,
+  );
+});
+
+test("resolveJudge never silently falls back from the llm judge", () => {
+  expect(resolveJudge({ judge: "none" }, false)).toBeNull();
+  expect(resolveJudge({ judge: "heuristic" }, false)).toBeTypeOf("function");
+  expect(() => resolveJudge({ judge: "llm" }, false)).toThrow(/requires a live/);
+  expect(() => resolveJudge({ judge: "llm" }, true, "key")).toThrow(/not enabled/);
+});
+
+test("offline CLI produces a deterministic report and keeps the legacy exit code", () => {
+  const dir = mkdtempSync(join(tmpdir(), "strivon-cli-"));
+  try {
+    const first = join(dir, "a.json");
+    const second = join(dir, "b.json");
+    const args = ["eval/run-eval.ts", "--epochs=2", "--seed=7", "--quiet"];
+    execFileSync(process.execPath, [...args, `--json=${first}`], { cwd: process.cwd() });
+    execFileSync(process.execPath, [...args, "--json", second], { cwd: process.cwd() });
+    const a = JSON.parse(readFileSync(first, "utf8")) as {
+      generatedAt: string;
+      schemaVersion: number;
+      specs: {
+        metrics: { casesTotal: number; passHatK: Record<string, number> };
+        model: { epochs: number; seed: number; judge: { kind: string } };
+      }[];
+    };
+    const b = JSON.parse(readFileSync(second, "utf8")) as typeof a;
+    a.generatedAt = "pinned";
+    b.generatedAt = "pinned";
+    expect(a).toEqual(b);
+    expect(a.schemaVersion).toBe(2);
+    expect(a.specs[0]!.metrics.casesTotal).toBe(20);
+    expect(a.specs[0]!.metrics.passHatK["2"]).toBe(1);
+    expect(a.specs[0]!.model).toMatchObject({ epochs: 2, seed: 7, judge: { kind: "none" } });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("baseline gate exits nonzero on a dataset mismatch and zero on a clean baseline", () => {
+  const dir = mkdtempSync(join(tmpdir(), "strivon-gate-"));
+  try {
+    const baseline = join(dir, "baseline.json");
+    // One run both saves and checks the baseline: saving happens before the comparison.
+    execFileSync(
+      process.execPath,
+      [
+        "eval/run-eval.ts",
+        `--save-baseline=${baseline}`,
+        `--baseline=${baseline}`,
+        "--fail-on-regression",
+        "--quiet",
+      ],
+      { cwd: process.cwd(), timeout: 120_000 },
+    );
+
+    const parsed = JSON.parse(readFileSync(baseline, "utf8")) as { datasetHash: string };
+    parsed.datasetHash = "stale-dataset";
+    writeFileSync(baseline, JSON.stringify(parsed));
+    const stale = spawnSync(
+      process.execPath,
+      ["eval/run-eval.ts", `--baseline=${baseline}`, "--fail-on-regression", "--quiet"],
+      { cwd: process.cwd(), encoding: "utf8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    expect(stale.error).toBeUndefined();
+    expect(stale.status).toBe(1);
+    expect(stale.stdout).toContain("MISMATCH");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

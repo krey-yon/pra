@@ -37,6 +37,8 @@
     "test:integration": "vitest run src/db/durable-intake.integration.test.ts src/app/webhook.integration.test.ts src/execution/store.integration.test.ts src/execution/worker.integration.test.ts src/console/identity.integration.test.ts src/console/server.integration.test.ts src/console/worker-runtime.integration.test.ts",
     "check:runtime": "node --input-type=module -e \"await import('./src/app/index.ts'); console.log('Runtime module imports passed');\"",
     "eval": "node eval/run-eval.ts",
+    "eval:gate": "node eval/run-eval.ts --baseline=eval/baseline.json --fail-on-regression",
+    "eval:report": "node eval/run-eval.ts --json",
     "try:docker": "bash scripts/try-strivon.sh",
     "install:stack": "bash scripts/install.sh"
   },

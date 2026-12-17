@@ -170,3 +170,7 @@ themes/strivon/*.html
 themes/strivon/*.png
 themes/strivon/*.pictures.json
 temp/
+
+# Generated eval artifacts (baseline and fixtures are committed)
+eval/results/
+eval/manifest.json

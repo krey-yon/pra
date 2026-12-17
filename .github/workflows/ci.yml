@@ -28,7 +28,7 @@ jobs:
           node-version: "24.22.2"
           cache: npm
       - run: npm ci
-      - run: npm run eval
+      - run: npm run eval:gate
       - run: npx vitest run --exclude '**/*.integration.test.ts'
 
   postgres-integration:
