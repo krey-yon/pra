@@ -1,3 +1,5 @@
+import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { AuditLog, InviteForm } from "./Team.tsx";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Check, Copy, File, Folder, RefreshCw, Search, X } from "lucide-react";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
@@ -926,7 +928,21 @@ interface ActivityRow extends Record<string, unknown> {
   event: ActivityEvent;
 }
 
-export function ActivityScreen() {
+export function ActivityScreen({ canManage }: { canManage: boolean }) {
+  const [tab, setTab] = useState("reviews");
+  if (!canManage) return <ReviewActivity />;
+  return (
+    <VStack gap={4}>
+      <TabList value={tab} onChange={setTab} hasDivider>
+        <Tab value="reviews" label="Reviews" />
+        <Tab value="audit" label="Admin audit" />
+        <Tab value="invite" label="Invite teammate" />
+      </TabList>
+      {tab === "reviews" ? <ReviewActivity /> : tab === "audit" ? <AuditLog /> : <InviteForm />}
+    </VStack>
+  );
+}
+function ReviewActivity() {
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

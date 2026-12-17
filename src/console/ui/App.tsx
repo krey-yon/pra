@@ -64,7 +64,12 @@ export function App() {
   const [session, setSession] = useState<SessionState | null>(null);
   const [setup, setSetup] = useState<SetupPayload | null>(null);
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [route, setRoute] = useState<ConsoleRoute>(() => routeFromHash());
+  const [requestedRoute, setRoute] = useState<ConsoleRoute>(() => routeFromHash());
+  const member = session?.user?.role === "member";
+  const route =
+    member && (requestedRoute === "settings" || requestedRoute === "repositories")
+      ? "dashboard"
+      : requestedRoute;
   const [notice, setNotice] = useState("");
   const [navigationVersion, setNavigationVersion] = useState(0);
   const [sideNavCollapsed, setSideNavCollapsed] = useState(false);
@@ -98,7 +103,7 @@ export function App() {
       setBootMessage("Opening your instance…");
       const nextSession = await apiFetch<SessionState>("/api/session");
       setSession(nextSession);
-      if (nextSession.authenticated) {
+      if (nextSession.authenticated && nextSession.user?.role !== "member") {
         const nextSetup = await apiFetch<SetupPayload>("/api/setup");
         setSetup(nextSetup);
         if (nextSetup.setup.complete) {
@@ -126,6 +131,12 @@ export function App() {
 
   async function handleAuthenticated(nextSession: SessionState) {
     setApiAuthContext(nextSession.csrfToken ?? null, handleUnauthorized);
+    if (nextSession.user?.role === "member") {
+      setSession(nextSession);
+      setSetup(null);
+      setRoute(routeFromHash());
+      return;
+    }
     const nextSetup = await apiFetch<SetupPayload>("/api/setup");
     setSession(nextSession);
     setSetup(nextSetup);
@@ -169,8 +180,12 @@ export function App() {
   const activeNav = NAV_ITEMS.find((item) => item.id === route) ?? NAV_ITEMS[0]!;
   const activeConnection =
     setup?.connections.find((c) => c.active) ?? setup?.connections[0] ?? null;
-  const workspaceItems = NAV_ITEMS.filter((item) => item.section === "workspace");
-  const operationsItems = NAV_ITEMS.filter((item) => item.section === "operations");
+  const workspaceItems = NAV_ITEMS.filter(
+    (item) => item.section === "workspace" && (!member || item.id !== "repositories"),
+  );
+  const operationsItems = NAV_ITEMS.filter(
+    (item) => item.section === "operations" && (!member || item.id !== "settings"),
+  );
 
   return (
     <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? "light"}>
@@ -221,7 +236,7 @@ export function App() {
             setSession(nextSession);
           }}
         />
-      ) : !setup ? (
+      ) : !setup && !member ? (
         <VStack hAlign="start" vAlign="center" padding={8} maxWidth={720} className="strivon-boot">
           <VStack gap={4}>
             <BrandMark showTag />
@@ -230,7 +245,7 @@ export function App() {
             </Text>
           </VStack>
         </VStack>
-      ) : !setup.setup.complete ? (
+      ) : setup && !setup.setup.complete && !member ? (
         <OnboardingScreen
           session={session}
           setup={setup}
@@ -290,30 +305,32 @@ export function App() {
                   </VStack>
                 ) : (
                   <VStack gap={3} paddingBlock={1}>
-                    <ClickableCard
-                      label="Open model settings"
-                      padding={2}
-                      onClick={() => navigate("settings")}
-                    >
-                      <VStack gap={1}>
-                        <HStack hAlign="between" vAlign="center" gap={2}>
-                          <StatusToken
-                            value={activeConnection ? "active" : "unknown"}
-                            label={activeConnection ? "Active model" : "No model"}
-                            size="sm"
-                            showDot
-                          />
-                          <Text size="sm" color="secondary" aria-hidden="true">
-                            ↗
+                    {!member && (
+                      <ClickableCard
+                        label="Open model settings"
+                        padding={2}
+                        onClick={() => navigate("settings")}
+                      >
+                        <VStack gap={1}>
+                          <HStack hAlign="between" vAlign="center" gap={2}>
+                            <StatusToken
+                              value={activeConnection ? "active" : "unknown"}
+                              label={activeConnection ? "Active model" : "No model"}
+                              size="sm"
+                              showDot
+                            />
+                            <Text size="sm" color="secondary" aria-hidden="true">
+                              ↗
+                            </Text>
+                          </HStack>
+                          <Text size="sm" weight="medium" maxLines={1}>
+                            {activeConnection
+                              ? `${providerDisplayName(activeConnection.provider)} · ${activeConnection.modelId || "Configured model"}`
+                              : "Configure a provider"}
                           </Text>
-                        </HStack>
-                        <Text size="sm" weight="medium" maxLines={1}>
-                          {activeConnection
-                            ? `${providerDisplayName(activeConnection.provider)} · ${activeConnection.modelId || "Configured model"}`
-                            : "Configure a provider"}
-                        </Text>
-                      </VStack>
-                    </ClickableCard>
+                        </VStack>
+                      </ClickableCard>
+                    )}
                     <Divider />
                     <HStack gap={2} vAlign="center">
                       <Avatar name={session.user?.email || "Owner"} size="sm" />
@@ -322,7 +339,7 @@ export function App() {
                           {session.user?.email}
                         </Text>
                         <Text size="sm" color="secondary">
-                          Instance owner
+                          {session.user?.role}
                         </Text>
                       </VStack>
                     </HStack>
@@ -402,10 +419,15 @@ export function App() {
                       endContent={<ArrowRight size={14} aria-hidden="true" />}
                       onClick={() => navigate("activity")}
                     />
+                    <WorkerStatus />
                     <StatusToken
-                      value={setup.setup.githubConfigured ? "verified" : "unverified"}
+                      value={
+                        (setup?.setup ?? session.setup).githubConfigured ? "verified" : "unverified"
+                      }
                       label={
-                        setup.setup.githubConfigured ? "GitHub connected" : "GitHub unverified"
+                        (setup?.setup ?? session.setup).githubConfigured
+                          ? "GitHub connected"
+                          : "GitHub unverified"
                       }
                       size="sm"
                       showDot
@@ -435,8 +457,8 @@ export function App() {
                   {route === "repositories" ? <RepositoriesScreen onNavigate={navigate} /> : null}
                   {route === "reviews" ? <ReviewsScreen onNavigate={navigate} /> : null}
                   {route === "findings" ? <FindingsScreen onNavigate={navigate} /> : null}
-                  {route === "activity" ? <ActivityScreen /> : null}
-                  {route === "settings" ? (
+                  {route === "activity" ? <ActivityScreen canManage={!member} /> : null}
+                  {route === "settings" && setup ? (
                     <SettingsScreen session={session} setup={setup} onSetupUpdated={setSetup} />
                   ) : null}
                 </VStack>
@@ -446,5 +468,35 @@ export function App() {
         </AppShell>
       )}
     </Theme>
+  );
+}
+
+function WorkerStatus() {
+  type Status = { worker: "online" | "missing" | "stale"; deadLetters: number };
+  const [status, setStatus] = useState<Status | null>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+      const next = await apiFetch<Status>("/api/system/status", { signal }).catch(() => null);
+      if (controller.signal.aborted) return;
+      setStatus(next);
+      timer = setTimeout(refresh, 30_000);
+    }
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, []);
+  if (status === undefined) return null;
+  if (!status) return <StatusToken value="unknown" label="Worker unknown" />;
+  const failed = status.deadLetters > 0;
+  return (
+    <StatusToken
+      value={status.worker !== "online" || failed ? "failed" : "verified"}
+      label={`Worker ${status.worker}${failed ? ` · ${status.deadLetters} failed deliveries` : ""}`}
+    />
   );
 }

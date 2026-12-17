@@ -17,7 +17,7 @@ export interface SetupProgress {
 export interface SessionState {
   hasOwner: boolean;
   authenticated: boolean;
-  user: { id: string; email: string; orgId: string } | null;
+  user: { role: "owner" | "admin" | "member"; id: string; email: string; orgId: string } | null;
   csrfToken: string | null;
   setup: SetupProgress;
   bootstrapClaimed: boolean;

@@ -28,6 +28,8 @@ export function AuthScreen({
   const [bootstrapToken, setBootstrapToken] = useState("");
   const [claiming, setClaiming] = useState(false);
   const [claimError, setClaimError] = useState("");
+  const [invite, setInvite] = useState(false);
+  const [token, setToken] = useState("");
   const [resetMode, setResetMode] = useState(false);
   const [resetEmail, setResetEmail] = useState("");
   const [resetToken, setResetToken] = useState("");
@@ -100,14 +102,17 @@ export function AuthScreen({
     setBusy(true);
     setError("");
     try {
-      const next = await apiFetch<SessionState>(isFirstRun ? "/api/register" : "/api/login", {
-        method: "POST",
-        body: {
-          email: domEmail.trim(),
-          password: domPassword,
-          remember,
+      const next = await apiFetch<SessionState>(
+        invite ? "/api/invite/accept" : isFirstRun ? "/api/register" : "/api/login",
+        {
+          method: "POST",
+          body: {
+            ...(invite ? { token: token.trim() } : { email: domEmail.trim() }),
+            password: domPassword,
+            remember,
+          },
         },
-      });
+      );
       await onAuthenticated(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed. Please try again.");
@@ -139,12 +144,18 @@ export function AuthScreen({
             <BrandMark showTag={false} />
             <VStack gap={1}>
               <Heading level={1} type="display-3">
-                {isFirstRun ? "Create your owner account" : "Sign in to Strivon"}
+                {invite
+                  ? "Join this instance"
+                  : isFirstRun
+                    ? "Create your owner account"
+                    : "Sign in to Strivon"}
               </Heading>
               <Text size="sm" color="secondary">
                 {isFirstRun
                   ? "Start with your email and password. Next you’ll connect GitHub and a model provider."
-                  : "Use the owner credentials created for this instance."}
+                  : invite
+                    ? "Enter the invitation token and choose a password of at least 12 characters."
+                    : "Use your account for this instance."}
               </Text>
             </VStack>
 
@@ -262,17 +273,28 @@ export function AuthScreen({
                   ) : null}
 
                   <FormLayout>
-                    <TextInput
-                      id="email"
-                      htmlName="email"
-                      type="email"
-                      label="Email address"
-                      value={email}
-                      onChange={setEmail}
-                      placeholder="you@company.com"
-                      autoComplete="username"
-                      isRequired
-                    />
+                    {invite ? (
+                      <TextInput
+                        label="Invitation token"
+                        type="password"
+                        autoComplete="off"
+                        value={token}
+                        onChange={setToken}
+                        isRequired
+                      />
+                    ) : (
+                      <TextInput
+                        id="email"
+                        htmlName="email"
+                        type="email"
+                        label="Email address"
+                        value={email}
+                        onChange={setEmail}
+                        placeholder="you@company.com"
+                        autoComplete="username"
+                        isRequired
+                      />
+                    )}
                     <TextInput
                       id="password"
                       htmlName="password"
@@ -280,7 +302,7 @@ export function AuthScreen({
                       label="Password"
                       value={password}
                       onChange={setPassword}
-                      autoComplete={isFirstRun ? "new-password" : "current-password"}
+                      autoComplete={isFirstRun || invite ? "new-password" : "current-password"}
                       description={
                         isFirstRun
                           ? "At least 12 characters. This account owns your instance."
@@ -307,16 +329,31 @@ export function AuthScreen({
                     isLoading={busy}
                     isDisabled={isFirstRun && !claimed}
                     label={
-                      busy
-                        ? isFirstRun
-                          ? "Creating account…"
-                          : "Signing in…"
-                        : isFirstRun
-                          ? "Create account →"
-                          : "Sign in →"
+                      invite
+                        ? "Accept invitation"
+                        : busy
+                          ? isFirstRun
+                            ? "Creating account…"
+                            : "Signing in…"
+                          : isFirstRun
+                            ? "Create account →"
+                            : "Sign in →"
                     }
                   />
-                  {!isFirstRun ? (
+                  {!isFirstRun && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      label={invite ? "Back to sign in" : "Use an invitation"}
+                      onClick={() => {
+                        setInvite(!invite);
+                        setToken("");
+                        setPassword("");
+                        setError("");
+                      }}
+                    />
+                  )}
+                  {!isFirstRun && !invite ? (
                     <Button
                       id="forgot-password-toggle"
                       type="button"
