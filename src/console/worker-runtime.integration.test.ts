@@ -22,6 +22,7 @@ describe.skipIf(!url)(
       bootstrap = randomBytes(32).toString("hex");
     const output = { body: "Fixture", findings: [], partial: false, usage: null };
     const publish = vi.fn(async () => "remote-id");
+    const publishCheckRun = vi.fn(async () => {});
     const factory = vi.fn((): RuntimeDependencies => ({
       generation: { generate: async () => output },
       scm: {
@@ -30,6 +31,7 @@ describe.skipIf(!url)(
         currentHead: async () => ({ headSha: "head", open: true, isFork: false }),
         publish,
         reconcile: async () => ({ kind: "absent" }),
+        publishCheckRun,
       },
     }));
     let runtime: RuntimeDependencies;
@@ -146,7 +148,7 @@ describe.skipIf(!url)(
       expect(diagnostics.status).toMatchObject({ worker: "stale", deadLetters: 1 });
       expect(diagnostics.queue.pending).toBe(0);
       expect(diagnostics.migrations).toContainEqual(
-        expect.objectContaining({ id: "0017_worker_heartbeat.sql" }),
+        expect.objectContaining({ id: "0018_worker_heartbeat.sql" }),
       );
       for (const secret of [key, bootstrap, "private-secret", "private-payload"])
         expect(JSON.stringify(diagnostics)).not.toContain(secret);
@@ -171,6 +173,19 @@ describe.skipIf(!url)(
           ]
         )[1][0].model.modelId,
       ).toBe("model-two");
+    });
+    test("forwards publishCheckRun through the worker SCM proxy", async () => {
+      const outcome = {
+        conclusion: "failure" as const,
+        title: "1 blocking finding",
+        summary: "Strivon review completed.",
+      };
+      const signal = AbortSignal.timeout(1000);
+      expect(runtime.scm.publishCheckRun).toBeTypeOf("function");
+      await runtime.scm.publishCheckRun!(run, "in_progress", undefined, signal);
+      await runtime.scm.publishCheckRun!(run, "completed", outcome, signal);
+      expect(publishCheckRun).toHaveBeenCalledWith(run, "in_progress", undefined, signal);
+      expect(publishCheckRun).toHaveBeenCalledWith(run, "completed", outcome, signal);
     });
     test("unselected repositories and other installations cannot reach the provider", async () => {
       await expect(

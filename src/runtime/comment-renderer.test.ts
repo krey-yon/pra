@@ -49,7 +49,58 @@ test("renderPrComment renders Merge Signal, file grades, and signed triggers on 
   expect(body).not.toContain("[ MERGE SIGNAL ]"); // Never emit both SVG card and ASCII meter.
   expect(body).toContain("/actions/trigger?token=");
   expect(body).toContain("Important Files Changed");
+  expect(body).not.toContain("### PR Hygiene Gates");
   expect(body.endsWith(marker)).toBe(true);
+});
+
+test("renderPrComment renders compact PR Hygiene Gates table when checks exist and omits when empty", () => {
+  const withChecks = renderPrComment({
+    run: baseRun,
+    headSha: "abcdef1",
+    marker,
+    output: {
+      body: "Summary body.",
+      findings: [],
+      partial: false,
+      usage: null,
+      hygiene: {
+        checks: [
+          { id: "diff_files", label: "Changed files", status: "pass", detail: "2 / 10 max files" },
+          {
+            id: "lockfile_sync",
+            label: "Lockfile sync",
+            status: "fail",
+            detail: "Missing lockfile update for: package.json",
+          },
+        ],
+        failedCount: 1,
+        warnCount: 0,
+        bypassed: false,
+      },
+    },
+  });
+
+  expect(withChecks).toContain("### PR Hygiene Gates");
+  expect(withChecks).toContain("| Gate | Status | Details |");
+  expect(withChecks).toContain("| Changed files | ✅ Pass | 2 / 10 max files |");
+  expect(withChecks).toContain(
+    "| Lockfile sync | ❌ Fail | Missing lockfile update for: package.json |",
+  );
+  expect(withChecks.endsWith(marker)).toBe(true);
+
+  const withEmptyChecks = renderPrComment({
+    run: baseRun,
+    headSha: "abcdef1",
+    marker,
+    output: {
+      body: "Summary body.",
+      findings: [],
+      partial: false,
+      usage: null,
+      hygiene: { checks: [], failedCount: 0, warnCount: 0, bypassed: false },
+    },
+  });
+  expect(withEmptyChecks).not.toContain("### PR Hygiene Gates");
 });
 
 test("renderInlineFindingComment omits broken img URLs locally and keeps Prompt To Fix + Claude/Codex links", () => {

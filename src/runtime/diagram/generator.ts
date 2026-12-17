@@ -175,6 +175,8 @@ export async function generatePrDiagram(options: {
       provider,
       modelId,
       repoTools: snapshot.repoTools,
+      sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`,
+      cacheRetention: "short",
       signal,
     });
     totalUsage = addUsage(totalUsage, res.usage);

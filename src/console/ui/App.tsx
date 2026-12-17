@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@astryxdesign/core/AppShell";
+import { profileAvatarUrl } from "../avatars.ts";
 import { Avatar } from "@astryxdesign/core/Avatar";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -301,7 +302,12 @@ export function App() {
               footer={
                 sideNavCollapsed ? (
                   <VStack hAlign="center" paddingBlock={1}>
-                    <Avatar name={session.user?.email || "Owner"} size="sm" />
+                    <Avatar
+                      src={profileAvatarUrl(session.user?.id ?? "")}
+                      alt=""
+                      name={session.user?.email || "Owner"}
+                      size="sm"
+                    />
                   </VStack>
                 ) : (
                   <VStack gap={3} paddingBlock={1}>
@@ -333,7 +339,12 @@ export function App() {
                     )}
                     <Divider />
                     <HStack gap={2} vAlign="center">
-                      <Avatar name={session.user?.email || "Owner"} size="sm" />
+                      <Avatar
+                        src={profileAvatarUrl(session.user?.id ?? "")}
+                        alt=""
+                        name={session.user?.email || "Owner"}
+                        size="sm"
+                      />
                       <VStack gap={0} className="strivon-flex-min0">
                         <Text size="sm" weight="medium" maxLines={1}>
                           {session.user?.email}
@@ -437,7 +448,13 @@ export function App() {
               </LayoutHeader>
             }
             content={
-              <LayoutContent id="page-content" padding={6} role="main" tabIndex={-1}>
+              <LayoutContent
+                id="page-content"
+                padding={6}
+                role="main"
+                tabIndex={-1}
+                className={route === "dashboard" ? "strivon-dashboard-content" : undefined}
+              >
                 <VStack
                   key={`${route}-${navigationVersion}`}
                   gap={5}

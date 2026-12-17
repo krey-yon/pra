@@ -43,7 +43,7 @@ export function PanelTitle({
       <VStack gap={1}>
         <Heading level={2}>{title}</Heading>
         {description ? (
-          <Text size="sm" color="secondary">
+          <Text size="sm" color="secondary" className="strivon-panel-description">
             {description}
           </Text>
         ) : null}
@@ -121,7 +121,7 @@ export function ReviewSummary({ data }: { readonly data: DashboardData }) {
         <Text size="3xl" weight="semibold" hasTabularNumbers className="strivon-metric-value">
           {item.value}
         </Text>
-        <Text size="sm" color="secondary">
+        <Text size="sm" color="secondary" className="strivon-metric-note">
           {item.note}
         </Text>
       </VStack>
@@ -137,7 +137,7 @@ export function ReviewSummary({ data }: { readonly data: DashboardData }) {
             <Text weight="semibold" hasTabularNumbers className="strivon-hero-value">
               {fmtNumber(k.publishedReviews)}
             </Text>
-            <Text size="sm" color="secondary">
+            <Text size="sm" color="secondary" className="strivon-metric-note">
               Completed review runs
             </Text>
           </VStack>
@@ -213,7 +213,7 @@ export function ActivityFeed({
         <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
           <PanelTitle title="Activity log" icon={Activity} />
           <Button
-            label="View full logs"
+            label="Full logs"
             variant="ghost"
             size="sm"
             endContent={<Icon icon={ArrowRight} size="sm" />}

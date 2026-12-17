@@ -1,5 +1,6 @@
 import { AppError } from "../errors/app-error.ts";
 import { logError, logInfo } from "../log/log.ts";
+import { evaluateHygieneGates, hasHygieneBypassKeyword } from "../runtime/hygiene-gates.ts";
 import { confidenceAtLeast, matchGlob, severityAtLeast } from "../runtime/repo-policy.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import type {
@@ -8,6 +9,7 @@ import type {
   Finding,
   GeneratedOutput,
   RepoPolicy,
+  Run,
   RuntimeDependencies,
   RunLease,
   Snapshot,
@@ -123,8 +125,13 @@ async function performRun(
     await store.finish(lease, "superseded", "head_changed_or_closed");
     return;
   }
-  if (snapshot.draft) {
+  if (snapshot.draft && snapshot.repoPolicy?.skipDrafts !== false) {
     await store.finish(lease, "held", "untrusted_fork_or_draft");
+    return;
+  }
+  const holdReason = policyHoldReason(run, snapshot);
+  if (holdReason) {
+    await store.finish(lease, "held", holdReason);
     return;
   }
   let precheckedCanExecute: boolean | undefined;
@@ -211,6 +218,7 @@ async function performRun(
     await store.finish(lease, "superseded", "prepared_head_changed");
     return;
   }
+  const isDryRun = snapshot.repoPolicy?.dryRun === true;
   if (!run.output) {
     await store.setHead(lease, snapshot.headSha);
     if (run.reviewMode === "cancel") {
@@ -223,8 +231,9 @@ async function performRun(
         findings: [],
         partial: false,
         usage: null,
+        ...(isDryRun ? { dryRun: true } : {}),
       });
-    } else if (run.command === "review") {
+    } else if (run.command === "review" && !isDryRun) {
       await deps.scm.publishCheckRun?.(run, "in_progress", undefined, signal);
     }
     if (!run.output && deps.memory) {
@@ -238,6 +247,7 @@ async function performRun(
           findings: [],
           partial: false,
           usage: null,
+          ...(isDryRun ? { dryRun: true } : {}),
         });
       } else {
         snapshot.memory = await deps.memory.loadContext(run, snapshot.files).catch(() => ({
@@ -256,18 +266,30 @@ async function performRun(
         return;
       }
       const generationStartedAt = Date.now();
-      const output = await deps.generation.generate(run, snapshot, signal);
+      const generated = await deps.generation.generate(run, snapshot, signal);
       emitStage("generation", generationStartedAt, {
-        findings: output.findings.length,
-        annotations: output.annotationFindings?.length ?? 0,
-        inputTokens: output.usage?.inputTokens ?? null,
-        outputTokens: output.usage?.outputTokens ?? null,
-        costUsd: output.usage?.costUsd ?? null,
+        findings: generated.findings.length,
+        annotations: generated.annotationFindings?.length ?? 0,
+        inputTokens: generated.usage?.inputTokens ?? null,
+        outputTokens: generated.usage?.outputTokens ?? null,
+        costUsd: generated.usage?.costUsd ?? null,
       });
       await flushTrace();
       signal.throwIfAborted();
-      await store.saveOutput(lease, output);
+      let finalOutput = generated;
+      if (run.command === "review" && !finalOutput.hygiene) {
+        const hygiene = evaluateHygieneGates(snapshot, snapshot.repoPolicy);
+        if (hygiene.checks.length > 0) {
+          finalOutput = { ...finalOutput, hygiene };
+        }
+      }
+      await store.saveOutput(lease, isDryRun ? { ...finalOutput, dryRun: true } : finalOutput);
     }
+  }
+  if (isDryRun || run.output?.dryRun) {
+    await store.completeDryRun(lease);
+    logInfo(`run_dry_run_completed:${runTag(run)}:findings=${run.output?.findings.length ?? 0}`);
+    return;
   }
   const head = await deps.scm.currentHead(run, signal);
   if (!head.open || head.headSha !== run.headSha || (head.isFork && !run.approvedBy)) {
@@ -331,6 +353,39 @@ async function performRun(
   }
 }
 
+export function policyHoldReason(run: Run, snapshot: Snapshot): string | null {
+  if (run.actor !== null) return null;
+  const policy = snapshot.repoPolicy;
+
+  if (hasHygieneBypassKeyword(snapshot, policy)) {
+    return "policy_bypass_keyword";
+  }
+
+  if (!policy) return null;
+
+  if (policy.ignoreAuthors?.length && snapshot.authorLogin) {
+    const author = snapshot.authorLogin.trim().toLowerCase();
+    if (policy.ignoreAuthors.some((entry) => entry.trim().toLowerCase() === author)) {
+      return "policy_ignored_author";
+    }
+  }
+
+  if (policy.ignoreLabels?.length && snapshot.labels?.length) {
+    const ignored = new Set(policy.ignoreLabels.map((l) => l.trim().toLowerCase()).filter(Boolean));
+    if (snapshot.labels.some((label) => ignored.has(label.trim().toLowerCase()))) {
+      return "policy_ignored_label";
+    }
+  }
+
+  if (policy.targetBranches?.length && snapshot.baseBranch) {
+    if (!policy.targetBranches.some((pattern) => matchGlob(pattern, snapshot.baseBranch!))) {
+      return "policy_excluded_branch";
+    }
+  }
+
+  return null;
+}
+
 export function buildCheckRunOutcome(
   output: GeneratedOutput,
   policy?: RepoPolicy,
@@ -344,20 +399,35 @@ export function buildCheckRunOutcome(
           (f) =>
             severityAtLeast(f.severity, failOn) && confidenceAtLeast(f.confidence, minConfidence),
         );
+  const hygieneFailures = output.hygiene?.checks.filter((c) => c.status === "fail") ?? [];
   const total = output.findings.length;
   const signalTag = output.mergeSignal
     ? ` · Grade ${output.mergeSignal.grade} (${output.mergeSignal.score}/100)`
     : "";
-  const title =
-    (blockingFindings.length > 0
+  const hygieneTag =
+    hygieneFailures.length > 0 && total > 0
+      ? ` · ${hygieneFailures.length} hygiene failure${hygieneFailures.length === 1 ? "" : "s"}`
+      : "";
+  const baseTitle =
+    blockingFindings.length > 0
       ? `${blockingFindings.length} blocking finding${blockingFindings.length === 1 ? "" : "s"} (${total} total)`
       : total > 0
         ? `${total} advisory finding${total === 1 ? "" : "s"}`
-        : "No findings") + signalTag;
+        : hygieneFailures.length > 0
+          ? `${hygieneFailures.length} hygiene gate failure${hygieneFailures.length === 1 ? "" : "s"}`
+          : "No findings";
+  const title = `${baseTitle}${hygieneTag}${signalTag}`;
 
   const conclusion: CheckRunOutcome["conclusion"] =
-    blockingFindings.length > 0 ? "failure" : output.partial ? "neutral" : "success";
+    blockingFindings.length > 0 || hygieneFailures.length > 0
+      ? "failure"
+      : output.partial
+        ? "neutral"
+        : "success";
 
+  const hygieneLines = hygieneFailures.map(
+    (c) => `- **Hygiene failed**: **${c.label}** — ${c.detail}`,
+  );
   const lines = output.findings
     .slice(0, 12)
     .map((f) => `- **${f.severity}** \`${f.path}:${f.line}\` — ${f.body}`);
@@ -365,6 +435,7 @@ export function buildCheckRunOutcome(
     output.partial
       ? "Partial review completed under diff budget limits."
       : "Strivon review completed.",
+    ...(hygieneLines.length ? ["", ...hygieneLines] : []),
     ...(lines.length ? ["", ...lines] : []),
   ];
   const annotationSources: Finding[] = [

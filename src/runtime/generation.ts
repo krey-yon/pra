@@ -3,7 +3,9 @@ import {
   createProvider,
   type Api,
   type AssistantMessage,
+  type CacheRetention,
   type Context,
+  type Message,
   type Model,
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
@@ -19,8 +21,10 @@ import type {
   ModelUsage,
   Run,
   Snapshot,
+  SnapshotFile,
 } from "../execution/contracts.ts";
-import { runBoundedAgentLoop } from "./agent-loop.ts";
+import { logError } from "../log/log.ts";
+import { mergeUsage, runBoundedAgentLoop } from "./agent-loop.ts";
 import { endpoint, invalid, type ModelConfig } from "./config.ts";
 import { generatePrDiagram } from "./diagram/generator.ts";
 import { buildTestContextSummary, groupFilesForReview } from "./diff-context.ts";
@@ -40,6 +44,7 @@ import {
 } from "./prompts.ts";
 import { factories, normalizeModelBaseUrl, withModelCompat } from "./provider-catalog.ts";
 import { resolveModelCost, roundCostUsd } from "./pricing.ts";
+import { evaluateHygieneGates } from "./hygiene-gates.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
@@ -314,6 +319,8 @@ export function createGeneration(
         modelId: activeConfig.modelId,
         repoTools: snapshot.repoTools,
         trace: snapshot.trace,
+        sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`,
+        cacheRetention: "short",
         signal,
       });
 
@@ -405,81 +412,46 @@ async function generateReview(options: {
   let partial = snapshot.partial || omittedBundles;
   let totalUsage: ModelUsage | null = null;
 
-  if (bundles.length === 0) {
-    // PR had only ignored files (e.g. lockfiles/assets). Run single metadata-level summary cleanly.
-    const packed = formatContextPrompt({
+  const bundleSpecs: Array<{
+    bundleFiles: SnapshotFile[];
+    bundleLabel?: string;
+    maxTurns: number;
+    allowPartialDropOnRepair: boolean;
+  }> =
+    bundles.length === 0
+      ? [{ bundleFiles: [], maxTurns: 2, allowPartialDropOnRepair: false }]
+      : bundles.map((bundleFiles, i) => ({
+          bundleFiles,
+          bundleLabel: bundles.length > 1 ? `Batch ${i + 1} of ${bundles.length}` : undefined,
+          maxTurns: hasTools ? (bundles.length > 1 ? 4 : 6) : 1,
+          allowPartialDropOnRepair: true,
+        }));
+
+  for (const spec of bundleSpecs) {
+    const result = await runAndAnchorBundle({
       run,
       snapshot,
-      files: [],
-      budgetBytes: budget,
+      bundleFiles: spec.bundleFiles,
+      bundleLabel: spec.bundleLabel,
       relatedTests,
-    });
-    const res = await runBoundedAgentLoop({
+      maxTurns: spec.maxTurns,
+      allowPartialDropOnRepair: spec.allowPartialDropOnRepair,
+      allowOutOfDiff: hasTools,
       model,
       complete,
+      config,
       systemPrompt,
-      userPrompt: packed.text,
+      budget,
       maxTokens,
       compactionThresholdBytes,
-      maxTurns: 2,
-      provider: config.provider,
-      modelId: config.modelId,
-      repoTools: snapshot.repoTools,
-      trace: snapshot.trace,
+      maxFindings: policy.maxFindings,
       signal,
     });
-    if (!res.text.trim() || res.text.length > 30_000) throw outputError();
-    const parsed = parseAndAnchorReview(res.text, [], policy.maxFindings, {
-      allowOutOfDiff: hasTools,
-    });
-    totalUsage = res.usage;
-    partial = partial || packed.partial;
-    collectedEvidence.push(...res.toolEvidence);
-    bundleSummaries.push(parsed.body);
-    rawFindings.push(...parsed.findings);
-  } else {
-    for (let i = 0; i < bundles.length; i++) {
-      const bundleFiles = bundles[i]!;
-      const bundleLabel = bundles.length > 1 ? `Batch ${i + 1} of ${bundles.length}` : undefined;
-      const packed = formatContextPrompt({
-        run,
-        snapshot,
-        files: bundleFiles,
-        budgetBytes: budget,
-        bundleLabel,
-        relatedTests,
-      });
-      if (
-        Buffer.byteLength(packed.text, "utf8") > budget ||
-        (bundleFiles.length > 0 && packed.includedFiles.length === 0)
-      ) {
-        throw new AppError("model_context_limit", "review context exceeds selected model budget");
-      }
-      if (packed.partial) partial = true;
-
-      const res = await runBoundedAgentLoop({
-        model,
-        complete,
-        systemPrompt,
-        userPrompt: packed.text,
-        maxTokens,
-        compactionThresholdBytes,
-        maxTurns: hasTools ? (bundles.length > 1 ? 4 : 6) : 1,
-        provider: config.provider,
-        modelId: config.modelId,
-        repoTools: snapshot.repoTools,
-        trace: snapshot.trace,
-        signal,
-      });
-      if (!res.text.trim() || res.text.length > 30_000) throw outputError();
-      const parsed = parseAndAnchorReview(res.text, packed.includedFiles, policy.maxFindings, {
-        allowOutOfDiff: hasTools,
-      });
-      totalUsage = addUsage(totalUsage, res.usage);
-      collectedEvidence.push(...res.toolEvidence);
-      bundleSummaries.push(parsed.body);
-      rawFindings.push(...parsed.findings);
-    }
+    totalUsage = addUsage(totalUsage, result.usage);
+    partial = partial || result.partial;
+    collectedEvidence.push(...result.toolEvidence);
+    bundleSummaries.push(result.body);
+    rawFindings.push(...result.findings);
   }
 
   let { findings } = filterFindings(rawFindings, snapshot, policy);
@@ -539,6 +511,8 @@ async function generateReview(options: {
   if (policy.describeMode && policy.describeMode !== "comment") {
     renderOptions.describeMode = policy.describeMode;
   }
+  const hygiene = evaluateHygieneGates(snapshot, policy);
+
   return {
     body,
     findings,
@@ -549,8 +523,289 @@ async function generateReview(options: {
     ...(annotationFindings.length ? { annotationFindings } : {}),
     mergeSignal,
     riskCategories: riskProfile.categories,
+    ...(hygiene.checks.length > 0 ? { hygiene } : {}),
     ...(Object.keys(renderOptions).length ? { renderOptions } : {}),
   };
+}
+
+type BundleRunResult = {
+  body: string;
+  findings: Finding[];
+  partial: boolean;
+  usage: ModelUsage | null;
+  toolEvidence: string[];
+};
+
+async function runAndAnchorBundle(options: {
+  run: Run;
+  snapshot: Snapshot;
+  bundleFiles: SnapshotFile[];
+  bundleLabel?: string;
+  relatedTests?: string;
+  maxTurns: number;
+  allowPartialDropOnRepair: boolean;
+  allowOutOfDiff?: boolean;
+  model: Model<Api>;
+  complete: Completion;
+  config: ModelConfig;
+  systemPrompt: string;
+  budget: number;
+  maxTokens: number;
+  compactionThresholdBytes: number;
+  maxFindings: number;
+  signal: AbortSignal;
+}): Promise<BundleRunResult> {
+  const {
+    run,
+    snapshot,
+    bundleFiles,
+    bundleLabel,
+    relatedTests,
+    maxTurns,
+    allowPartialDropOnRepair,
+    allowOutOfDiff = false,
+    model,
+    complete,
+    config,
+    systemPrompt,
+    budget,
+    maxTokens,
+    compactionThresholdBytes,
+    maxFindings,
+    signal,
+  } = options;
+
+  const packed = formatContextPrompt({
+    run,
+    snapshot,
+    files: bundleFiles,
+    budgetBytes: budget,
+    bundleLabel,
+    relatedTests,
+  });
+  if (
+    Buffer.byteLength(packed.text, "utf8") > budget ||
+    (bundleFiles.length > 0 && packed.includedFiles.length === 0)
+  ) {
+    throw new AppError("model_context_limit", "review context exceeds selected model budget");
+  }
+
+  const sessionId = `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`;
+  const res = await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt,
+    userPrompt: packed.text,
+    maxTokens,
+    compactionThresholdBytes,
+    maxTurns,
+    provider: config.provider,
+    modelId: config.modelId,
+    repoTools: snapshot.repoTools,
+    trace: snapshot.trace,
+    sessionId,
+    cacheRetention: "short",
+    signal,
+  });
+
+  const anchorFiles = bundleFiles.length === 0 ? [] : packed.includedFiles;
+  let usage = res.usage;
+
+  try {
+    const parsed = validateAndAnchorReview(
+      res.text,
+      anchorFiles,
+      maxFindings,
+      false,
+      allowOutOfDiff,
+    );
+    return {
+      body: parsed.body,
+      findings: parsed.findings,
+      partial: packed.partial,
+      usage,
+      toolEvidence: res.toolEvidence,
+    };
+  } catch (err) {
+    if (!(err instanceof AppError) || err.code !== "invalid_model_output") {
+      throw err;
+    }
+
+    const repair = await runRepairTurn({
+      model,
+      complete,
+      systemPrompt,
+      initialUserPrompt: packed.text,
+      priorAssistantText: res.text,
+      errorReason: err.message,
+      anchorFiles,
+      maxTokens,
+      provider: config.provider,
+      modelId: config.modelId,
+      sessionId,
+      cacheRetention: "short",
+      signal,
+    });
+    usage = addUsage(usage, repair.usage);
+
+    const parsed = validateAndAnchorReview(
+      repair.text,
+      anchorFiles,
+      maxFindings,
+      allowPartialDropOnRepair,
+      allowOutOfDiff,
+    );
+    return {
+      body: parsed.body,
+      findings: parsed.findings,
+      partial: packed.partial,
+      usage,
+      toolEvidence: res.toolEvidence,
+    };
+  }
+}
+
+function validateAndAnchorReview(
+  text: string,
+  files: SnapshotFile[],
+  maxFindings: number,
+  allowPartialDrop: boolean,
+  allowOutOfDiff = false,
+): { body: string; findings: Finding[] } {
+  if (!text.trim()) {
+    throw new AppError("invalid_model_output", "model returned empty output");
+  }
+  if (text.length > 30_000) {
+    throw new AppError("invalid_model_output", "model output exceeded 30,000 character limit");
+  }
+  return parseAndAnchorReview(text, files, maxFindings, {
+    allowPartialDrop,
+    allowOutOfDiff,
+  });
+}
+
+function formatAnchorHints(files: readonly SnapshotFile[]): string {
+  if (files.length === 0) {
+    return "No diff files are available; return an empty `findings` array (`[]`) with a concise `summary`.";
+  }
+  return files
+    .slice(0, 20)
+    .map((f) => {
+      const hunkLines = f.hunkRightLines?.length ? f.hunkRightLines : f.changedLines;
+      const preview = hunkLines.slice(0, 40).join(", ");
+      const suffix = hunkLines.length > 40 ? ", ..." : "";
+      return `- ${f.path}: [${preview}${suffix}]`;
+    })
+    .join("\n");
+}
+
+async function runRepairTurn(options: {
+  model: Model<Api>;
+  complete: Completion;
+  systemPrompt: string;
+  initialUserPrompt: string;
+  priorAssistantText: string;
+  errorReason: string;
+  anchorFiles: readonly SnapshotFile[];
+  maxTokens: number;
+  provider: string;
+  modelId: string;
+  sessionId?: string;
+  cacheRetention?: CacheRetention;
+  signal: AbortSignal;
+}): Promise<{ text: string; usage: ModelUsage | null }> {
+  const {
+    model,
+    complete,
+    systemPrompt,
+    initialUserPrompt,
+    priorAssistantText,
+    errorReason,
+    anchorFiles,
+    maxTokens,
+    provider,
+    modelId,
+    sessionId,
+    cacheRetention = "short",
+    signal,
+  } = options;
+  if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+
+  const now = Date.now();
+  const messages: Message[] = [{ role: "user", content: initialUserPrompt, timestamp: now }];
+  const trimmedPrior = priorAssistantText.trim();
+  if (trimmedPrior) {
+    const priorMessage: AssistantMessage = {
+      role: "assistant",
+      api: model.api,
+      provider,
+      model: modelId,
+      content: [{ type: "text", text: trimmedPrior.slice(0, 12_000) }],
+      stopReason: "stop",
+      timestamp: now,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    };
+    messages.push(priorMessage);
+  }
+
+  const repairInstructions = [
+    "Your previous review response failed validation and could not be published.",
+    `Error: ${errorReason}`,
+    ...(trimmedPrior ? [] : ["Previous output was empty."]),
+    "",
+    "Valid file paths and diff hunk line numbers you may anchor findings to:",
+    formatAnchorHints(anchorFiles),
+    "",
+    'Return ONLY a single valid JSON object matching {"summary":"...","findings":[{"path":"exact repo path","line":1,"title":"short headline","category":"security|concurrency|reliability|contract","body":"evidence and fix","severity":"low|medium|high"}]} with no extra prose.',
+  ].join("\n");
+
+  messages.push({ role: "user", content: repairInstructions, timestamp: now });
+
+  let result: AssistantMessage;
+  try {
+    result = await complete(
+      model,
+      { systemPrompt, messages },
+      {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+        maxTokens,
+        timeoutMs: 45_000,
+        maxRetries: 0,
+        cacheRetention,
+        ...(sessionId ? { sessionId } : {}),
+        toolChoice: "none",
+      },
+    );
+  } catch {
+    logError(`model_repair_error:${provider}:${modelId}`);
+    throw new AppError("model_request_failed", "model request failed");
+  }
+
+  if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+  if (result.stopReason === "error") {
+    logError(`model_repair_stop_error:${provider}:${modelId}`);
+    throw new AppError("model_request_failed", "model request failed");
+  }
+  if (result.stopReason !== "stop") {
+    throw new AppError(
+      result.stopReason === "aborted" ? "model_aborted" : "invalid_model_output",
+      "model did not produce a complete response",
+    );
+  }
+
+  const text = result.content
+    .filter((c) => c.type === "text")
+    .map((c) => c.text)
+    .join("\n");
+  const usage = mergeUsage(null, result, provider, modelId, model);
+  return { text, usage };
 }
 
 function outputError(): AppError {

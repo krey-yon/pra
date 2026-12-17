@@ -118,11 +118,12 @@ export function normalizePatternKey(text: string): string {
 export type LearningIntent =
   | { kind: "remember"; ruleText: string }
   | { kind: "forget"; patternText: string }
-  | { kind: "dismiss"; reason: string }
+  | { kind: "dismiss"; disposition: "false_positive" | "wontfix"; reason: string }
   | { kind: "none" };
 
-const dismissalPattern =
-  /\b(false\s+positive|not\s+a\s+bug|not\s+an\s+issue|by\s+design|intentional(?:ly)?|won'?t\s*fix|ignore\s+this|expected\s+behavior)\b/i;
+const falsePositivePattern = /\b(false\s+positive|not\s+a\s+bug|not\s+an\s+issue)\b/i;
+const wontfixPattern =
+  /\b(by\s+design|intentional(?:ly)?|won'?t\s*fix|expected\s+behavior|accepted\s+risk|ignore\s+this)\b/i;
 
 export function parseLearningIntent(question: string | null | undefined): LearningIntent {
   const text = question?.trim();
@@ -137,8 +138,11 @@ export function parseLearningIntent(question: string | null | undefined): Learni
     const patternText = forget[1]!.trim().slice(0, 500);
     if (patternText) return { kind: "forget", patternText };
   }
-  if (dismissalPattern.test(text)) {
-    return { kind: "dismiss", reason: text.slice(0, 500) };
+  if (falsePositivePattern.test(text)) {
+    return { kind: "dismiss", disposition: "false_positive", reason: text.slice(0, 500) };
+  }
+  if (wontfixPattern.test(text)) {
+    return { kind: "dismiss", disposition: "wontfix", reason: text.slice(0, 500) };
   }
   return { kind: "none" };
 }
@@ -298,7 +302,7 @@ export class PostgresAgentMemory implements MemoryGateway {
           `UPDATE strivon.pr_finding_memory
            SET run_id=$2,file_path=$3,line=$4,severity=$5,body=$6,head_sha=$7,
                code_line_hash=$8,rule_key=$9,
-               status=CASE WHEN status='dismissed' THEN 'dismissed' ELSE 'open' END,
+               status=CASE WHEN status IN ('dismissed', 'false_positive', 'wontfix') THEN status ELSE 'open' END,
                resolution_note=CASE WHEN status='resolved' THEN NULL ELSE resolution_note END,
                updated_at=clock_timestamp()
            WHERE id=$1`,
@@ -331,7 +335,11 @@ export class PostgresAgentMemory implements MemoryGateway {
            head_sha=EXCLUDED.head_sha,
            code_line_hash=EXCLUDED.code_line_hash,
            rule_key=EXCLUDED.rule_key,
-           status=CASE WHEN strivon.pr_finding_memory.status='dismissed' THEN 'dismissed' ELSE 'open' END,
+           status=CASE
+             WHEN strivon.pr_finding_memory.status IN ('dismissed', 'false_positive', 'wontfix')
+               THEN strivon.pr_finding_memory.status
+             ELSE 'open'
+           END,
            updated_at=clock_timestamp()`,
         [
           ...scope,
@@ -459,7 +467,7 @@ export class PostgresAgentMemory implements MemoryGateway {
         `UPDATE strivon.pr_finding_memory
          SET status='open',resolution_note=NULL,updated_at=clock_timestamp()
          WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
-           AND ${target.clause} AND status IN ('resolved','dismissed')`,
+           AND ${target.clause} AND status IN ('resolved','dismissed','false_positive','wontfix')`,
         [...scope, target.value],
       );
       return { updated: (result.rowCount ?? 0) > 0 };
@@ -522,35 +530,34 @@ export class PostgresAgentMemory implements MemoryGateway {
       };
     }
 
-    if (intent.kind === "dismiss" && run.commentPath) {
-      const openRows = await this.pool.query<{ id: string; line: number; body: string }>(
-        `SELECT id,line,body FROM strivon.pr_finding_memory
-         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
-           AND file_path=$6 AND status='open'
-         ORDER BY ABS(line - $7) ASC, updated_at DESC LIMIT 1`,
-        [...repoScope, run.prNumber, run.commentPath, run.commentLine ?? 0],
-      );
-      const target = openRows.rows[0];
+    if (intent.kind === "dismiss" && (run.replyToCommentId != null || run.commentPath)) {
+      let target: { id: string; line: number; body: string } | undefined;
+      if (run.replyToCommentId != null) {
+        const byComment = await this.pool.query<{ id: string; line: number; body: string }>(
+          `SELECT id,line,body FROM strivon.pr_finding_memory
+           WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
+             AND external_comment_id=$6 AND status='open'
+           ORDER BY updated_at DESC LIMIT 1`,
+          [...repoScope, run.prNumber, String(run.replyToCommentId)],
+        );
+        target = byComment.rows[0];
+      }
+      if (!target && run.commentPath) {
+        const openRows = await this.pool.query<{ id: string; line: number; body: string }>(
+          `SELECT id,line,body FROM strivon.pr_finding_memory
+           WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
+             AND file_path=$6 AND status='open'
+           ORDER BY ABS(line - $7) ASC, updated_at DESC LIMIT 1`,
+          [...repoScope, run.prNumber, run.commentPath, run.commentLine ?? 0],
+        );
+        target = openRows.rows[0];
+      }
       if (target) {
         await this.pool.query(
           `UPDATE strivon.pr_finding_memory
-           SET status='dismissed',resolution_note=$2,updated_at=clock_timestamp()
+           SET status=$2,resolution_note=$3,updated_at=clock_timestamp()
            WHERE id=$1`,
-          [target.id, intent.reason],
-        );
-        const ruleText = `Avoid flagging \`${run.commentPath}\` pattern dismissed on PR #${run.prNumber}: ${intent.reason}`;
-        const key = normalizePatternKey(`${run.commentPath} ${intent.reason}`);
-        const pathGlobs = run.commentPath ? [scopeGlobForPath(run.commentPath)] : [];
-        await this.pool.query(
-          `INSERT INTO strivon.repo_memory
-           (source_host,installation_id,owner,repository,kind,pattern_key,rule_text,source_pr_number,source_actor,path_globs)
-           VALUES($1,$2,$3,$4,'suppression',$5,$6,$7,$8,$9::text[])
-           ON CONFLICT ON CONSTRAINT repo_memory_identity DO UPDATE SET
-             path_globs=EXCLUDED.path_globs,
-             hit_count=strivon.repo_memory.hit_count+1,
-             active=true,
-             updated_at=clock_timestamp()`,
-          [...repoScope, key, ruleText.slice(0, 500), run.prNumber, run.actor, pathGlobs],
+          [target.id, intent.disposition, intent.reason],
         );
       }
       // Also let an in-thread reply answer briefly if it wasn't just "/remember" or "/forget"

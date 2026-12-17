@@ -1,4 +1,5 @@
 import { systemStatus, systemDiagnostics } from "./system.ts";
+import { profileAvatars } from "./avatars.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -37,6 +38,12 @@ const assetFiles = {
   "/assets/geist-sans.woff2": ["./assets/geist-sans.woff2", "font/woff2"],
   "/assets/geist-mono.woff2": ["./assets/geist-mono.woff2", "font/woff2"],
 } as const;
+const avatarAssets = new Map(
+  profileAvatars.map((name) => [
+    `/assets/avatars/${name}.png`,
+    [`./assets/avatars/${name}.png`, "image/png"] as const,
+  ]),
+);
 const uiPaths = new Set([
   "/",
   "/login",
@@ -85,6 +92,9 @@ export class ConsoleServer {
   }
   async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const path = (req.url ?? "/").split("?")[0]!;
+    const asset =
+      avatarAssets.get(path) ??
+      (Object.hasOwn(assetFiles, path) ? assetFiles[path as keyof typeof assetFiles] : undefined);
     const isPublicAction =
       path.startsWith("/assets/badges/") ||
       path === "/visuals/verdict.svg" ||
@@ -93,7 +103,7 @@ export class ConsoleServer {
       !isPublicAction &&
       !path.startsWith("/api/") &&
       path !== "/internal/tls/allow" &&
-      !Object.hasOwn(assetFiles, path) &&
+      !asset &&
       !uiPaths.has(path)
     )
       return false;
@@ -127,8 +137,8 @@ export class ConsoleServer {
       ) {
         return true;
       }
-      if (req.method === "GET" && Object.hasOwn(assetFiles, path)) {
-        const [file, type] = assetFiles[path as keyof typeof assetFiles];
+      if (req.method === "GET" && asset) {
+        const [file, type] = asset;
         let value = this.assets.get(path);
         if (!value) {
           value = readFile(new URL(file, import.meta.url));

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parseRepoPolicyYaml } from "./repo-policy.ts";
+import { DEFAULT_REPO_POLICY, matchGlob, parseRepoPolicyYaml } from "./repo-policy.ts";
 
 test("presets are allowlisted, ordered and subordinate to explicit settings", () => {
   const parsed = parseRepoPolicyYaml(`verify_findings: false
@@ -38,5 +38,139 @@ test("repository lists extend org lists and explicit default values override inh
     excludedChecks: ["lint"],
     failOnSeverity: "medium",
     extraInstructions: "text",
+  });
+});
+
+test("parseRepoPolicyYaml parses inline and multiline admission lists with comments", () => {
+  const policy = parseRepoPolicyYaml(`
+# Admission filters
+ignore_authors: ["dependabot[bot]", 'renovate[bot]'] # inline comment
+ignore_labels:
+  - skip-review # trailing comment
+  - "wip"
+target_branches:
+  - main
+  - "release/*"
+ignore: [dist/**, "*.lock"]
+skip_drafts: false
+dry_run: true
+allow_inline_suppressions: false
+`);
+
+  expect(policy.ignoreAuthors).toEqual(["dependabot[bot]", "renovate[bot]"]);
+  expect(policy.ignoreLabels).toEqual(["skip-review", "wip"]);
+  expect(policy.targetBranches).toEqual(["main", "release/*"]);
+  expect(policy.ignorePatterns).toEqual(["dist/**", "*.lock"]);
+  expect(policy.skipDrafts).toBe(false);
+  expect(policy.dryRun).toBe(true);
+  expect(policy.allowInlineSuppressions).toBe(false);
+});
+
+test("parseRepoPolicyYaml defaults skipDrafts to true, dryRun to false, and allowInlineSuppressions to true", () => {
+  const empty = parseRepoPolicyYaml("");
+  expect(empty.skipDrafts).toBe(true);
+  expect(empty.dryRun).toBe(false);
+  expect(empty.allowInlineSuppressions).toBe(true);
+  expect(empty.ignoreAuthors).toBeUndefined();
+  expect(empty.ignoreLabels).toBeUndefined();
+  expect(empty.targetBranches).toBeUndefined();
+  expect(DEFAULT_REPO_POLICY.skipDrafts).toBe(true);
+  expect(DEFAULT_REPO_POLICY.dryRun).toBe(false);
+  expect(DEFAULT_REPO_POLICY.allowInlineSuppressions).toBe(true);
+});
+
+test("parseRepoPolicyYaml supports scalar list values and caps list length at 50", () => {
+  const many = Array.from({ length: 60 }, (_, i) => `  - bot-${i}[bot]`).join("\n");
+  const policy = parseRepoPolicyYaml(`
+target_branches: main
+ignore_authors:
+${many}
+`);
+
+  expect(policy.targetBranches).toEqual(["main"]);
+  expect(policy.ignoreAuthors).toHaveLength(50);
+  expect(policy.ignoreAuthors?.[0]).toBe("bot-0[bot]");
+  expect(policy.ignoreAuthors?.[49]).toBe("bot-49[bot]");
+});
+
+test("matchGlob evaluates target_branches patterns accurately", () => {
+  expect(matchGlob("main", "main")).toBe(true);
+  expect(matchGlob("main", "develop")).toBe(false);
+  expect(matchGlob("release/*", "release/v1.2")).toBe(true);
+  expect(matchGlob("release/*", "release/v1/hotfix")).toBe(false);
+  expect(matchGlob("release/**", "release/v1/hotfix")).toBe(true);
+});
+
+test("parseRepoPolicyYaml parses nested hygiene block and leaves omitted hygiene undefined", () => {
+  const withoutHygiene = parseRepoPolicyYaml("min_severity: medium");
+  expect(withoutHygiene.hygiene).toBeUndefined();
+  expect(DEFAULT_REPO_POLICY.hygiene).toBeUndefined();
+
+  const policy = parseRepoPolicyYaml(`
+ignore_labels:
+  - wip
+hygiene:
+  max_lines: 800 # inline comment
+  max_files: 25
+  min_description_chars: 20
+  require_lockfile_sync: true
+  require_changelog: false
+  bypass_keyword: "#skip-ai"
+extra_instructions: |
+  Check error handling.
+`);
+
+  expect(policy.ignoreLabels).toEqual(["wip"]);
+  expect(policy.extraInstructions).toBe("Check error handling.");
+  expect(policy.hygiene).toEqual({
+    maxLines: 800,
+    maxFiles: 25,
+    minDescriptionChars: 20,
+    requireLockfileSync: true,
+    requireChangelog: false,
+    bypassKeyword: "#skip-ai",
+  });
+});
+
+test("parseRepoPolicyYaml enforces hygiene integer/bool bounds and bypass_keyword disabling", () => {
+  const outOfBounds = parseRepoPolicyYaml(`
+hygiene:
+  max_lines: 0
+  max_files: 1001
+  min_description_chars: -1
+  require_lockfile_sync: maybe
+  require_changelog: 1
+`);
+  expect(outOfBounds.hygiene).toBeUndefined();
+
+  const disabledNone = parseRepoPolicyYaml(`
+hygiene:
+  bypass_keyword: none
+  min_description_chars: 0
+`);
+  expect(disabledNone.hygiene).toEqual({
+    bypassKeyword: "",
+    minDescriptionChars: 0,
+  });
+
+  const disabledOff = parseRepoPolicyYaml(`
+hygiene:
+  bypass_keyword: "off"
+`);
+  expect(disabledOff.hygiene).toEqual({ bypassKeyword: "" });
+
+  const longKeyword = "x".repeat(80);
+  const capped = parseRepoPolicyYaml(`
+hygiene:
+  bypass_keyword: '${longKeyword}'
+  max_lines: 100000
+  max_files: 1000
+  min_description_chars: 10000
+`);
+  expect(capped.hygiene).toEqual({
+    bypassKeyword: "x".repeat(64),
+    maxLines: 100_000,
+    maxFiles: 1_000,
+    minDescriptionChars: 10_000,
   });
 });

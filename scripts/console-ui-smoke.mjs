@@ -108,7 +108,7 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     if (url.pathname.startsWith("/assets/")) {
       const name = url.pathname.slice(8);
-      if (!/^[a-zA-Z0-9_.-]+$/.test(name)) {
+      if (!/^(?:avatars\/)?[a-zA-Z0-9_.-]+$/.test(name)) {
         res.writeHead(404).end();
         return;
       }
@@ -120,7 +120,9 @@ const server = createServer(async (req, res) => {
             ? "text/javascript"
             : name.endsWith("woff2")
               ? "font/woff2"
-              : "image/webp",
+              : name.endsWith("png")
+                ? "image/png"
+                : "image/webp",
       );
       res.end(await readFile(new URL(name, assets)));
       return;
@@ -316,6 +318,41 @@ try {
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  for (const [width, height] of [
+    [1024, 768],
+    [1280, 720],
+    [1366, 768],
+    [1440, 900],
+  ]) {
+    await send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await send("Page.navigate", { url: `${base}/#dashboard` });
+    await wait("!!document.querySelector('.strivon-feed-event')");
+    await wait(
+      "Array.from(document.images).some(img => img.src.includes('/assets/avatars/') && img.naturalWidth > 0)",
+    );
+    await capture(`dashboard-fit-${width}`);
+    const layout = await evaluate(`(() => {
+      const footer = document.querySelector('.strivon-dashboard-updated');
+      const reviews = document.querySelector('.strivon-review-summary');
+      const table = reviews.querySelector('table');
+      const scrolls = [reviews, ...reviews.querySelectorAll('*')].filter(el => el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX) && el.scrollWidth > el.clientWidth + 1);
+      const verticalScrolls = [];
+      for (let el = footer.parentElement; el; el = el.parentElement) {
+        if (/auto|scroll/.test(getComputedStyle(el).overflowY) && el.clientHeight && el.scrollHeight > el.clientHeight + 1) verticalScrolls.push(el.id || el.tagName);
+      }
+      return { bottom: footer.getBoundingClientRect().bottom, width: innerWidth, tableVisible: Boolean(table.getClientRects().length), reviewScrolls: scrolls.length, verticalScrolls };
+    })()`);
+    assert.ok(
+      layout.bottom <= height && layout.verticalScrolls.length === 0,
+      `Dashboard fits ${width}×${height}: ${JSON.stringify(layout)}`,
+    );
+    assert.equal(layout.reviewScrolls, 0, `Recent reviews has no horizontal scroll at ${width}`);
+  }
   for (const width of [1440, 768, 375]) {
     await send("Emulation.setDeviceMetricsOverride", {
       width,

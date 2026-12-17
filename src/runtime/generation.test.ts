@@ -3,6 +3,8 @@ import { expect, test, vi } from "vitest";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createGeneration } from "./generation.ts";
 import { endpoint, loadRuntimeConfig } from "./config.ts";
+import { fingerprintFinding } from "./memory.ts";
+import { parseRepoPolicyYaml } from "./repo-policy.ts";
 import type { Run, Snapshot } from "../execution/contracts.ts";
 const config = {
   provider: "custom",
@@ -329,4 +331,394 @@ test("generate attaches deterministic mergeSignal on review and compiles /diagra
     ),
   ).generate({ ...run, command: "diagram" }, snapshot, AbortSignal.timeout(1000));
   expect(diagOut.diagram?.mermaid).toContain("click mod_a");
+});
+
+test("malformed JSON on turn 1 triggers 1 repair turn with error feedback and sums usage", async () => {
+  const calls: Array<{ messages: unknown[]; opts: Record<string, unknown> }> = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m, ctx, opts) => {
+    calls.push({
+      messages: (ctx as { messages: unknown[] }).messages,
+      opts: opts as Record<string, unknown>,
+    });
+    turn++;
+    if (turn === 1) {
+      return response("{not valid json");
+    }
+    return response(
+      JSON.stringify({
+        summary: "Repaired summary",
+        findings: [{ path: "src/a.ts", line: 1, body: "Missing null check", severity: "high" }],
+      }),
+    );
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    snapshot,
+    AbortSignal.timeout(1000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(output.body).toBe("Repaired summary");
+  expect(output.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Missing null check", severity: "high" },
+  ]);
+  expect(output.usage).toMatchObject({
+    inputTokens: 200,
+    outputTokens: 60,
+    cacheReadTokens: 40,
+    cacheWriteTokens: 0,
+  });
+
+  const repairCall = calls[1]!;
+  expect(repairCall.opts.toolChoice).toBe("none");
+  expect(repairCall.opts.maxTokens).toBe(4096);
+  const serializedMsgs = JSON.stringify(repairCall.messages);
+  expect(serializedMsgs).toContain("{not valid json");
+  expect(serializedMsgs).toContain("malformed JSON");
+  expect(serializedMsgs).toContain("src/a.ts");
+});
+
+test("unanchored line (> 3 away) on turn 1 triggers 1 repair turn and succeeds when re-anchored", async () => {
+  const calls: Array<{ messages: unknown[] }> = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m, ctx) => {
+    calls.push({ messages: (ctx as { messages: unknown[] }).messages });
+    turn++;
+    if (turn === 1) {
+      return response(
+        JSON.stringify({
+          summary: "Initial summary",
+          findings: [{ path: "src/a.ts", line: 10, body: "Bad line", severity: "medium" }],
+        }),
+      );
+    }
+    return response(
+      JSON.stringify({
+        summary: "Anchored summary",
+        findings: [{ path: "src/a.ts", line: 1, body: "Bad line", severity: "medium" }],
+      }),
+    );
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    snapshot,
+    AbortSignal.timeout(1000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(output.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Bad line", severity: "medium" },
+  ]);
+  const repairMsgs = JSON.stringify(calls[1]!.messages);
+  expect(repairMsgs).toContain("anchored");
+  expect(repairMsgs).toContain("src/a.ts:10");
+});
+
+test("mixed findings after repair drop unanchored sibling and preserve valid finding", async () => {
+  let turn = 0;
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return response(
+        JSON.stringify({
+          summary: "Turn 1",
+          findings: [{ path: "src/a.ts", line: 25, body: "Wrong line", severity: "high" }],
+        }),
+      );
+    }
+    return response(
+      JSON.stringify({
+        summary: "Turn 2",
+        findings: [
+          { path: "src/a.ts", line: 1, body: "Real bug", severity: "high" },
+          { path: "src/a.ts", line: 99, body: "Still unanchored", severity: "low" },
+        ],
+      }),
+    );
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    snapshot,
+    AbortSignal.timeout(1000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(output.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Real bug", severity: "high" },
+  ]);
+});
+
+test("repeatedly invalid output stops after 1 repair turn and rejects with invalid_model_output", async () => {
+  const complete = vi.fn(async () => response("not json at all"));
+
+  await expect(
+    createGeneration(config, complete).generate(run, snapshot, AbortSignal.timeout(1000)),
+  ).rejects.toMatchObject({ code: "invalid_model_output" });
+  expect(complete).toHaveBeenCalledTimes(2);
+});
+
+test("multi-bundle hasTools review shares static prompt prefix up to <review_batch> and consistent cache session options", async () => {
+  const calls: Array<{
+    systemPrompt: string;
+    userPrompt: string;
+    opts: Record<string, unknown>;
+  }> = [];
+
+  const largePatch = (name: string) =>
+    `@@ -1,1 +1,2 @@\n+export const ${name} = "${"x".repeat(10_000)}";`;
+
+  const multiBundleSnapshot: Snapshot = {
+    ...snapshot,
+    trustedInstructions: "Enforce tenant checks on all queries.",
+    memory: {
+      repoRules: [
+        {
+          kind: "convention",
+          patternKey: "tenant-id",
+          ruleText: "Require orgId parameter",
+          hitCount: 2,
+        },
+      ],
+      prFindings: [],
+    },
+    files: [
+      { path: "src/modA/first.ts", patch: largePatch("first"), changedLines: [1] },
+      { path: "src/modB/second.ts", patch: largePatch("second"), changedLines: [1] },
+    ],
+    repoTools: {
+      readFile: async () => null,
+      searchCode: async () => [],
+      listDirectory: async () => [],
+    },
+  };
+
+  const complete = vi.fn(async (_m, ctx, opts) => {
+    const typedCtx = ctx as { systemPrompt: string; messages: Array<{ content: string }> };
+    calls.push({
+      systemPrompt: typedCtx.systemPrompt,
+      userPrompt: typedCtx.messages[0]!.content,
+      opts: opts as Record<string, unknown>,
+    });
+    return response(JSON.stringify({ summary: `Bundle ${calls.length} clean`, findings: [] }));
+  });
+
+  const output = await createGeneration(
+    { ...config, contextWindow: 14_000, maxTokens: 2_048 },
+    complete,
+  ).generate(run, multiBundleSnapshot, AbortSignal.timeout(2_000));
+
+  expect(output.partial).toBe(false);
+  expect(calls).toHaveLength(2);
+
+  const [bundle1, bundle2] = calls as [
+    (typeof calls)[number],
+    (typeof calls)[number],
+  ];
+  expect(bundle1.systemPrompt).toBe(bundle2.systemPrompt);
+
+  const idx1 = bundle1.userPrompt.indexOf("<review_batch>");
+  const idx2 = bundle2.userPrompt.indexOf("<review_batch>");
+  expect(idx1).toBeGreaterThan(0);
+  expect(idx1).toBe(idx2);
+  expect(bundle1.userPrompt.slice(0, idx1)).toBe(bundle2.userPrompt.slice(0, idx2));
+  expect(bundle1.userPrompt.slice(idx1)).toContain("<review_batch>Batch 1 of 2</review_batch>");
+  expect(bundle2.userPrompt.slice(idx2)).toContain("<review_batch>Batch 2 of 2</review_batch>");
+
+  expect(bundle1.opts.sessionId).toBe("acme/repo#1:head");
+  expect(bundle2.opts.sessionId).toBe("acme/repo#1:head");
+  expect(bundle1.opts.cacheRetention).toBe("short");
+  expect(bundle2.opts.cacheRetention).toBe("short");
+});
+
+test("createGeneration enforces inline nostrivon suppressions (gated by allow_inline_suppressions) and false_positive/wontfix memory", async () => {
+  const fpFalsePositive = fingerprintFinding("src/a.ts", "False positive null deref");
+  const fpWontfix = fingerprintFinding("src/a.ts", "Wontfix synchronous sleep");
+
+  const patch = [
+    "@@ -1,1 +1,6 @@",
+    "+// nostrivon",
+    "+const raw = unsafeCall();",
+    "+const checked = guardedCall(); // strivon-ignore: security",
+    "+const fp = maybeNull();",
+    "+const wf = syncSleep();",
+    "+const real = brokenAuth();",
+  ].join("\n");
+
+  const modelFindings = [
+    {
+      path: "src/a.ts",
+      line: 2,
+      category: "reliability",
+      body: "Unsafe call without fallback",
+      severity: "high",
+    },
+    {
+      path: "src/a.ts",
+      line: 3,
+      category: "security",
+      body: "Guarded call security check",
+      severity: "high",
+    },
+    {
+      path: "src/a.ts",
+      line: 3,
+      category: "reliability",
+      body: "Guarded call retries indefinitely",
+      severity: "medium",
+    },
+    {
+      path: "src/a.ts",
+      line: 4,
+      category: "reliability",
+      body: "False positive null deref",
+      severity: "high",
+    },
+    {
+      path: "src/a.ts",
+      line: 5,
+      category: "concurrency",
+      body: "Wontfix synchronous sleep",
+      severity: "medium",
+    },
+    {
+      path: "src/a.ts",
+      line: 6,
+      category: "security",
+      body: "Broken auth check allows bypass",
+      severity: "high",
+    },
+  ];
+
+  const baseSuppressedSnapshot: Snapshot = {
+    ...snapshot,
+    files: [{ path: "src/a.ts", patch, changedLines: [1, 2, 3, 4, 5, 6] }],
+    memory: {
+      repoRules: [],
+      prFindings: [
+        {
+          fingerprint: fpFalsePositive,
+          path: "src/a.ts",
+          line: 4,
+          severity: "high",
+          body: "False positive null deref",
+          status: "false_positive",
+          headSha: "prev",
+        },
+        {
+          fingerprint: fpWontfix,
+          path: "src/a.ts",
+          line: 5,
+          severity: "medium",
+          body: "Wontfix synchronous sleep",
+          status: "wontfix",
+          headSha: "prev",
+        },
+      ],
+    },
+  };
+
+  const complete = vi.fn(async () =>
+    response(JSON.stringify({ summary: "Reviewed diff", findings: modelFindings })),
+  );
+
+  const defaultOut = await createGeneration(config, complete).generate(
+    run,
+    { ...baseSuppressedSnapshot, repoPolicy: parseRepoPolicyYaml("") },
+    AbortSignal.timeout(1000),
+  );
+  expect(defaultOut.findings).toEqual([
+    {
+      path: "src/a.ts",
+      line: 6,
+      category: "security",
+      body: "Broken auth check allows bypass",
+      severity: "high",
+    },
+    {
+      path: "src/a.ts",
+      line: 3,
+      category: "reliability",
+      body: "Guarded call retries indefinitely",
+      severity: "medium",
+    },
+  ]);
+
+  const disabledInlineOut = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...baseSuppressedSnapshot,
+      repoPolicy: parseRepoPolicyYaml("allow_inline_suppressions: false"),
+    },
+    AbortSignal.timeout(1000),
+  );
+  expect(disabledInlineOut.findings.map((f) => `${f.line}:${f.category}`)).toEqual([
+    "2:reliability",
+    "3:security",
+    "6:security",
+    "3:reliability",
+  ]);
+});
+
+test("createGeneration review evaluates hygiene gates using snapshot files and skippedFiles", async () => {
+  const complete = vi.fn(async () =>
+    response(JSON.stringify({ summary: "Dependency bump looks good.", findings: [] })),
+  );
+  const policy = parseRepoPolicyYaml(`
+hygiene:
+  max_files: 3
+  require_lockfile_sync: true
+`);
+
+  const synced = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        { path: "package.json", patch: "@@ -1 +1 @@\n-1.0.0\n+1.0.1", changedLines: [1] },
+      ],
+      skippedFiles: [{ path: "package-lock.json", reason: "lockfile" }],
+      repoPolicy: policy,
+    },
+    AbortSignal.timeout(1000),
+  );
+  expect(synced.hygiene).toEqual({
+    checks: [
+      { id: "diff_files", label: "Changed files", status: "pass", detail: "2 / 3 max files" },
+      {
+        id: "lockfile_sync",
+        label: "Lockfile sync",
+        status: "pass",
+        detail: "Manifests and lockfiles are in sync",
+      },
+    ],
+    failedCount: 0,
+    warnCount: 0,
+    bypassed: false,
+  });
+
+  const unsynced = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        { path: "package.json", patch: "@@ -1 +1 @@\n-1.0.0\n+1.0.1", changedLines: [1] },
+      ],
+      skippedFiles: [],
+      repoPolicy: policy,
+    },
+    AbortSignal.timeout(1000),
+  );
+  expect(unsynced.hygiene?.failedCount).toBe(1);
+  expect(unsynced.hygiene?.checks.find((c) => c.id === "lockfile_sync")?.status).toBe("fail");
+
+  const noHygiene = await createGeneration(config, complete).generate(
+    run,
+    snapshot,
+    AbortSignal.timeout(1000),
+  );
+  expect(noHygiene.hygiene).toBeUndefined();
 });

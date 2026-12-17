@@ -15,7 +15,12 @@ import { fingerprintFinding, parseLearningIntent } from "./memory.ts";
 import { reviewBudget } from "./model-budget.ts";
 import { formatContextPrompt } from "./prompts.ts";
 import { matchGlob, parseRepoPolicyYaml } from "./repo-policy.ts";
-import { filterFindings, reflectOnFindings } from "./verifier.ts";
+import {
+  filterFindings,
+  hasInlineSuppression,
+  parsePatchRightLineText,
+  reflectOnFindings,
+} from "./verifier.ts";
 
 function msg(
   content: AssistantMessage["content"],
@@ -235,10 +240,10 @@ test("agent loop executes repo tools across multiple turns, compacts stale outpu
       id: "fixture-model",
       name: "fixture-model",
       provider: "custom",
-      api: "openai-completions",
+      api: "openai-completions" as const,
       baseUrl: "http://127.0.0.1:8000/v1",
       reasoning: false,
-      input: ["text"],
+      input: ["text"] as ("text" | "image")[],
       contextWindow: 32_000,
       maxTokens: 4096,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -392,10 +397,10 @@ test("filterFindings deduplicates prior memory/bot comments and reflectOnFinding
       id: "fixture-model",
       name: "fixture-model",
       provider: "custom",
-      api: "openai-completions",
+      api: "openai-completions" as const,
       baseUrl: "http://127.0.0.1:8000/v1",
       reasoning: false,
-      input: ["text"],
+      input: ["text"] as ("text" | "image")[],
       contextWindow: 32_000,
       maxTokens: 4096,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -430,6 +435,7 @@ test("parseLearningIntent detects /remember, /forget, and dismissal feedback", (
   });
   expect(parseLearningIntent("False positive — this endpoint is public by design")).toMatchObject({
     kind: "dismiss",
+    disposition: "false_positive",
   });
   expect(parseLearningIntent("Why does this function return null?")).toEqual({ kind: "none" });
 });
@@ -625,10 +631,10 @@ test("evidence verification drops refuted and unverified findings lacking trigge
       id: "fixture-model",
       name: "fixture-model",
       provider: "custom",
-      api: "openai-completions",
+      api: "openai-completions" as const,
       baseUrl: "http://127.0.0.1:8000/v1",
       reasoning: false,
-      input: ["text"],
+      input: ["text"] as ("text" | "image")[],
       contextWindow: 32_000,
       maxTokens: 4096,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -737,3 +743,409 @@ test("deterministic citation verifier drops phantom symbols and broken suggestio
   expect(res.findings).toHaveLength(1);
   expect(res.findings[0]?.body).toContain("settingsMap");
 });
+
+test("compactMessages preserves structural code highlights and skips already-compacted tool results", () => {
+  const longRead = [
+    "File: src/auth/session.ts (ref=head, totalLines=120)",
+    "  1 | // Tenant session validation helpers",
+    "  2 | // Copyright header line",
+    " 15 | export async function verifySession(token: string) {",
+    ` 16 |   const padding = "${"x".repeat(400)}";`,
+    " 42 |   return { ok: true, padding };",
+    " 43 | }",
+  ].join("\n");
+
+  const history = [
+    { role: "user" as const, content: "initial prompt", timestamp: 1 },
+    msg([{ type: "toolCall", id: "1", name: "read_file", arguments: { path: "src/auth/session.ts" } }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "1",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: longRead }],
+      isError: false,
+      timestamp: 2,
+    },
+    msg([{ type: "toolCall", id: "2", name: "read_file", arguments: {} }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "2",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: "middle read" }],
+      isError: false,
+      timestamp: 3,
+    },
+    msg([{ type: "toolCall", id: "3", name: "read_file", arguments: {} }], "toolUse"),
+    {
+      role: "toolResult" as const,
+      toolCallId: "3",
+      toolName: "read_file",
+      content: [{ type: "text" as const, text: "latest read" }],
+      isError: false,
+      timestamp: 4,
+    },
+    msg([{ type: "text", text: "ok" }], "stop"),
+  ];
+
+  const compacted = compactMessages(history, 200);
+  const firstCompacted = compacted[2] as Extract<(typeof compacted)[number], { role: "toolResult" }>;
+  const summaryText = (firstCompacted.content[0] as { text: string }).text;
+  expect(summaryText).toContain("Compacted earlier read_file output");
+  expect(summaryText).toContain("File: src/auth/session.ts");
+  expect(summaryText).toContain("verifySession");
+  expect(summaryText.length).toBeLessThanOrEqual(320);
+
+  // Re-running compaction must leave already-compacted messages untouched (no re-wrapping or mutation).
+  const compactedTwice = compactMessages(compacted, 50);
+  expect(compactedTwice[2]).toBe(firstCompacted);
+  expect(((compactedTwice[2] as typeof firstCompacted).content[0] as { text: string }).text).toBe(
+    summaryText,
+  );
+});
+
+test("runBoundedAgentLoop batches compaction to avoid single-turn prefix churn and forwards cache options", async () => {
+  const seenContexts: Array<{ messages: unknown[] }> = [];
+  const seenOptions: Array<Record<string, unknown>> = [];
+
+  const repoTools: RepoToolGateway = {
+    readFile: vi.fn(async (path) => ({
+      path,
+      ref: "head" as const,
+      totalLines: 40,
+      content: [
+        "  1 | export function inspectTarget() {",
+        `  2 |   const filler = "${"y".repeat(420)}";`,
+        "  3 |   return filler;",
+        "  4 | }",
+      ].join("\n"),
+    })),
+    searchCode: vi.fn(async () => []),
+    listDirectory: vi.fn(async () => []),
+  };
+
+  let turn = 0;
+  const complete = vi.fn(async (_m: unknown, ctx: unknown, opts: unknown) => {
+    seenContexts.push(structuredClone(ctx) as { messages: unknown[] });
+    seenOptions.push({ ...(opts as Record<string, unknown>) });
+    turn++;
+    if (turn <= 5) {
+      return msg(
+        [
+          {
+            type: "toolCall",
+            id: `tc-${turn}`,
+            name: "read_file",
+            arguments: { path: `src/f${turn}.ts` },
+          },
+        ],
+        "toolUse",
+      );
+    }
+    return msg([{ type: "text", text: "done" }], "stop");
+  });
+
+  const loopOptions = {
+    model: {
+      id: "fixture-model",
+      name: "fixture-model",
+      provider: "custom",
+      api: "openai-completions" as const,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      reasoning: false,
+      input: ["text"] as ("text" | "image")[],
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 900,
+    maxTurns: 7,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools,
+    sessionId: "acme/app#7:head-sha",
+    cacheRetention: "long" as const,
+    signal: AbortSignal.timeout(2_000),
+  };
+
+  await runBoundedAgentLoop(loopOptions);
+
+  expect(turn).toBe(6);
+  // Turn 3 (index 3) has only 1 oversized toolResult outside the 4-message tail, so prefix from turn 2 stays unmutated.
+  expect(seenContexts[3]!.messages.slice(0, 5)).toEqual(seenContexts[2]!.messages.slice(0, 5));
+
+  // Turn 4 (index 4) has 2 oversized toolResults outside the tail and compacts them in one batch.
+  const turn4Tool1 = JSON.stringify(seenContexts[4]!.messages[2]);
+  const turn4Tool2 = JSON.stringify(seenContexts[4]!.messages[4]);
+  expect(turn4Tool1).toContain("Compacted earlier read_file output");
+  expect(turn4Tool2).toContain("Compacted earlier read_file output");
+
+  // Turn 5 (index 5) has only 1 new uncompacted oversized result outside the tail, so turn 4 prefix stays stable.
+  expect(seenContexts[5]!.messages.slice(0, 9)).toEqual(seenContexts[4]!.messages.slice(0, 9));
+
+  // Cache options forwarded to every complete() call.
+  for (const opts of seenOptions) {
+    expect(opts.sessionId).toBe("acme/app#7:head-sha");
+    expect(opts.cacheRetention).toBe("long");
+  }
+});
+
+test("runBoundedAgentLoop defaults cacheRetention to short when omitted", async () => {
+  let capturedOpts: Record<string, unknown> | undefined;
+  await runBoundedAgentLoop({
+    model: {
+      id: "fixture-model",
+      name: "fixture-model",
+      provider: "custom",
+      api: "openai-completions" as const,
+      baseUrl: "http://127.0.0.1:8000/v1",
+      reasoning: false,
+      input: ["text"] as ("text" | "image")[],
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    },
+    complete: async (_m, _ctx, opts) => {
+      capturedOpts = opts as Record<string, unknown>;
+      return msg([{ type: "text", text: "ok" }], "stop");
+    },
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 512,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 2,
+    provider: "custom",
+    modelId: "fixture-model",
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(capturedOpts?.cacheRetention).toBe("short");
+  expect(capturedOpts?.sessionId).toBeUndefined();
+});
+
+test("parsePatchRightLineText and hasInlineSuppression handle unscoped and scoped inline directives", () => {
+  const patch = [
+    "@@ -10,2 +10,9 @@",
+    " // nostrivon",
+    "+const rawSql = buildQuery(input);",
+    "-const deleted = oldCall();",
+    "+const safe = runTask(); // strivon-ignore[concurrency]",
+    "+# strivon-ignore",
+    "+const pythonExec = evalExpr();",
+    "+/* nostrivon -- intentional fallback */",
+    "+const fallback = true;",
+    "+const secOnly = check(); // nostrivon: security, reliability",
+  ].join("\n");
+
+  const lineMap = parsePatchRightLineText(patch);
+  expect(lineMap.get(10)).toBe("// nostrivon");
+  expect(lineMap.get(11)).toBe("const rawSql = buildQuery(input);");
+  expect(lineMap.get(12)).toBe("const safe = runTask(); // strivon-ignore[concurrency]");
+
+  // Unscoped directive on preceding line (10 -> 11) and same line (14 -> 14)
+  expect(hasInlineSuppression(lineMap, 11, "security")).toBe(true);
+  expect(hasInlineSuppression(lineMap, 14, "reliability")).toBe(true);
+  expect(hasInlineSuppression(lineMap, 16)).toBe(true);
+
+  // Scoped directives match listed categories case-insensitively and ignore others
+  expect(hasInlineSuppression(lineMap, 12, "Concurrency")).toBe(true);
+  expect(hasInlineSuppression(lineMap, 12, "security")).toBe(false);
+  expect(hasInlineSuppression(lineMap, 17, "reliability")).toBe(true);
+  expect(hasInlineSuppression(lineMap, 17, "contract")).toBe(false);
+  expect(hasInlineSuppression(lineMap, 17, undefined)).toBe(false);
+});
+
+test("filterFindings honors inline suppressions unless allowInlineSuppressions is false and blocks false_positive/wontfix memory", () => {
+  const fpFalsePositive = fingerprintFinding("src/api.ts", "False positive SSRF warning");
+  const fpWontfix = fingerprintFinding("src/api.ts", "Intentional synchronous fallback");
+
+  const snapshot: Snapshot = {
+    headSha: "head",
+    baseSha: "base",
+    title: "Inline suppressions",
+    body: "",
+    state: "open",
+    isFork: false,
+    draft: false,
+    files: [
+      {
+        path: "src/api.ts",
+        patch: [
+          "@@ -1,1 +1,6 @@",
+          "+// nostrivon",
+          "+const a = riskyOne();",
+          "+const b = riskyTwo(); // strivon-ignore: security",
+          "+const c = normalOne();",
+          "+const d = normalTwo();",
+          "+const e = normalThree();",
+        ].join("\n"),
+        changedLines: [1, 2, 3, 4, 5, 6],
+      },
+    ],
+    partial: false,
+    trustedInstructions: "",
+    memory: {
+      prFindings: [
+        {
+          fingerprint: fpFalsePositive,
+          path: "src/api.ts",
+          line: 5,
+          severity: "high",
+          body: "False positive SSRF warning",
+          status: "false_positive",
+          headSha: "prev",
+        },
+        {
+          fingerprint: fpWontfix,
+          path: "src/api.ts",
+          line: 6,
+          severity: "medium",
+          body: "Intentional synchronous fallback",
+          status: "wontfix",
+          headSha: "prev",
+        },
+      ],
+      repoRules: [],
+    },
+  };
+
+  const candidates = [
+    {
+      path: "src/api.ts",
+      line: 2,
+      category: "reliability",
+      body: "Suppressed by preceding line nostrivon",
+      severity: "high" as const,
+    },
+    {
+      path: "src/api.ts",
+      line: 3,
+      category: "security",
+      body: "Suppressed by same-line security directive",
+      severity: "high" as const,
+    },
+    {
+      path: "src/api.ts",
+      line: 3,
+      category: "reliability",
+      body: "Different category not suppressed by security-scoped directive",
+      severity: "medium" as const,
+    },
+    {
+      path: "src/api.ts",
+      line: 5,
+      body: "False positive SSRF warning",
+      severity: "high" as const,
+    },
+    {
+      path: "src/api.ts",
+      line: 6,
+      body: "Intentional synchronous fallback",
+      severity: "medium" as const,
+    },
+  ];
+
+  const defaultResult = filterFindings(candidates, snapshot, {
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 10,
+    minSeverity: "low",
+    verifyFindings: true,
+    enableSuggestions: true,
+  });
+  expect(defaultResult.suppressedCount).toBe(4);
+  expect(defaultResult.findings).toEqual([
+    {
+      path: "src/api.ts",
+      line: 3,
+      category: "reliability",
+      body: "Different category not suppressed by security-scoped directive",
+      severity: "medium",
+    },
+  ]);
+
+  const disabledInlineResult = filterFindings(candidates, snapshot, {
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 10,
+    minSeverity: "low",
+    verifyFindings: true,
+    enableSuggestions: true,
+    allowInlineSuppressions: false,
+  });
+  // Memory entries (false_positive, wontfix) still suppressed; inline directives bypassed
+  expect(disabledInlineResult.suppressedCount).toBe(2);
+  expect(disabledInlineResult.findings).toHaveLength(3);
+  expect(disabledInlineResult.findings.map((f) => f.line)).toEqual([2, 3, 3]);
+});
+
+test("formatNumberedPatch renders [ctx] lines and parseAndAnchorReview rejects findings anchored only in [ctx] scope", () => {
+  const patch = "@@ -20,2 +20,2 @@\n-  return save(item);\n+  return saveUnsafe(item);";
+  const expanded = [
+    {
+      hunkStartLine: 20,
+      beforeLines: [
+        { line: 12, text: "export function updateItem(user: User, item: Item) {" },
+        { line: 13, text: "  if (!user.isAdmin) throw new Error('forbidden');" },
+      ],
+      afterLines: [{ line: 21, text: "}" }],
+    },
+  ];
+
+  const rendered = formatNumberedPatch(patch, expanded);
+  expect(rendered).toContain("~  12 [ctx] | export function updateItem(user: User, item: Item) {");
+  expect(rendered).toContain("~  13 [ctx] |   if (!user.isAdmin) throw new Error('forbidden');");
+  expect(rendered).toContain("-  20 |   return save(item);");
+  expect(rendered).toContain("+  20 |   return saveUnsafe(item);");
+  expect(rendered).toContain("~  21 [ctx] | }");
+
+  const files = [
+    {
+      path: "src/items.ts",
+      patch,
+      changedLines: [20],
+      hunkRightLines: [20],
+      expandedContext: expanded,
+    },
+  ];
+
+  // Line 12 is in [ctx] (> 3 lines outside hunkRightLines=[20]), so anchoring must reject it
+  expect(() =>
+    parseAndAnchorReview(
+      JSON.stringify({
+        summary: "Tried to anchor on [ctx] line",
+        findings: [
+          {
+            path: "src/items.ts",
+            line: 12,
+            body: "Function header check",
+            severity: "medium",
+          },
+        ],
+      }),
+      files,
+    ),
+  ).toThrow(/anchored/);
+
+  // Line 20 inside hunkRightLines still anchors cleanly
+  const valid = parseAndAnchorReview(
+    JSON.stringify({
+      summary: "Anchored on changed line",
+      findings: [
+        {
+          path: "src/items.ts",
+          line: 20,
+          body: "Unsafe save path",
+          severity: "high",
+        },
+      ],
+    }),
+    files,
+  );
+  expect(valid.findings).toHaveLength(1);
+  expect(valid.findings[0]?.line).toBe(20);
+});
+

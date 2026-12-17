@@ -1,12 +1,15 @@
 import type {
   Finding,
   FindingConfidence,
+  HygienePolicy,
   PolicyPreset,
   RepoPolicy,
 } from "../execution/contracts.ts";
 
 export const DEFAULT_REPO_POLICY: RepoPolicy = {
   ignorePatterns: [],
+  skipDrafts: true,
+  dryRun: false,
   extraInstructions: "",
   maxFindings: 20,
   minSeverity: "low",
@@ -16,7 +19,52 @@ export const DEFAULT_REPO_POLICY: RepoPolicy = {
   minConfidence: "low",
   commentMode: "sticky",
   describeMode: "comment",
+  allowInlineSuppressions: true,
 };
+
+type ListField =
+  | "ignorePatterns"
+  | "ignoreAuthors"
+  | "ignoreLabels"
+  | "targetBranches"
+  | "excludedChecks";
+type BooleanField =
+  | "verifyFindings"
+  | "enableSuggestions"
+  | "enableFixLinks"
+  | "enableTriggerButtons"
+  | "skipDrafts"
+  | "dryRun"
+  | "allowInlineSuppressions"
+  | "autoDiagnoseCi";
+
+const LIST_KEY_MAP: Record<string, ListField> = {
+  ignore: "ignorePatterns",
+  ignore_paths: "ignorePatterns",
+  exclude: "ignorePatterns",
+  ignore_authors: "ignoreAuthors",
+  ignore_labels: "ignoreLabels",
+  target_branches: "targetBranches",
+  excluded_checks: "excludedChecks",
+};
+
+const BOOLEAN_KEY_MAP: Record<string, BooleanField> = {
+  verify_findings: "verifyFindings",
+  enable_suggestions: "enableSuggestions",
+  fix_links: "enableFixLinks",
+  enable_fix_links: "enableFixLinks",
+  trigger_buttons: "enableTriggerButtons",
+  enable_trigger_buttons: "enableTriggerButtons",
+  skip_drafts: "skipDrafts",
+  dry_run: "dryRun",
+  allow_inline_suppressions: "allowInlineSuppressions",
+  auto_diagnose_ci: "autoDiagnoseCi",
+};
+
+function pushListEntry(target: string[], raw: string): void {
+  const cleaned = unquote(raw.trim());
+  if (cleaned && cleaned.length <= 200) target.push(cleaned);
+}
 
 const severityOrder: Record<Finding["severity"], number> = {
   low: 1,
@@ -65,8 +113,10 @@ export function parseRepoPolicyYaml(
     if (!policy.extends.includes(value)) policy.extends.push(value);
   }
   const lines = rawText.slice(0, 16_000).split(/\r?\n/);
-  let currentList: "extends" | "ignore" | "excluded_checks" | null = null;
+  let currentList: "extends" | ListField | null = null;
   let multilineBlock: "extra_instructions" | null = null;
+  let inHygieneBlock = false;
+  const hygiene: HygienePolicy = {};
   const instructionLines: string[] = [];
 
   for (const rawLine of lines) {
@@ -84,17 +134,26 @@ export function parseRepoPolicyYaml(
       multilineBlock = null;
     }
 
-    if (currentList) {
+    if (inHygieneBlock) {
+      if (/^\s+\S/.test(lineWithoutComment)) {
+        const kv = /^([a-zA-Z0-9_.-]+)\s*:\s*(.*)$/.exec(lineWithoutComment.trim());
+        if (kv) {
+          applyHygieneKey(hygiene, kv[1]!.toLowerCase(), kv[2]!.trim());
+        }
+        continue;
+      }
+      inHygieneBlock = false;
+    }
+
+    if (currentList !== null) {
       const item = /^\s*-\s+(.+)$/.exec(lineWithoutComment);
       if (item) {
-        const cleaned = unquote(item[1]!.trim());
-        if (cleaned && cleaned.length <= 200) {
-          if (currentList === "extends") addPreset(cleaned);
-          else if (currentList === "ignore") policy.ignorePatterns!.push(cleaned);
-          else {
-            policy.excludedChecks ??= [];
-            policy.excludedChecks.push(cleaned);
-          }
+        if (currentList === "extends") {
+          const cleaned = unquote(item[1]!.trim());
+          if (cleaned && cleaned.length <= 200) addPreset(cleaned);
+        } else {
+          const list = (policy[currentList] ??= []);
+          pushListEntry(list, item[1]!);
         }
         continue;
       }
@@ -111,20 +170,37 @@ export function parseRepoPolicyYaml(
       else if (val.startsWith("[") && val.endsWith("]")) {
         for (const entry of val.slice(1, -1).split(",")) addPreset(unquote(entry.trim()));
       } else addPreset(unquote(val));
-    } else if (key === "ignore" || key === "ignore_paths" || key === "exclude") {
-      policy.ignorePatterns ??= [];
+      continue;
+    }
+
+    if (key === "hygiene") {
+      if (!val) inHygieneBlock = true;
+      continue;
+    }
+
+    const listField = LIST_KEY_MAP[key];
+    if (listField) {
+      const list = (policy[listField] ??= []);
       if (!val) {
-        currentList = "ignore";
+        currentList = listField;
       } else if (val.startsWith("[") && val.endsWith("]")) {
         for (const entry of val.slice(1, -1).split(",")) {
-          const cleaned = unquote(entry.trim());
-          if (cleaned && cleaned.length <= 200) policy.ignorePatterns.push(cleaned);
+          pushListEntry(list, entry);
         }
       } else {
-        const cleaned = unquote(val);
-        if (cleaned && cleaned.length <= 200) policy.ignorePatterns.push(cleaned);
+        pushListEntry(list, val);
       }
-    } else if (key === "extra_instructions" || key === "instructions" || key === "rules") {
+      continue;
+    }
+
+    const boolField = BOOLEAN_KEY_MAP[key];
+    if (boolField) {
+      if (val === "false") policy[boolField] = false;
+      else if (val === "true") policy[boolField] = true;
+      continue;
+    }
+
+    if (key === "extra_instructions" || key === "instructions" || key === "rules") {
       policy.extraInstructions = "";
       if (val === "|" || val === ">") {
         multilineBlock = "extra_instructions";
@@ -145,37 +221,6 @@ export function parseRepoPolicyYaml(
     } else if (key === "min_confidence") {
       const lower = unquote(val).toLowerCase();
       if (lower === "low" || lower === "medium" || lower === "high") policy.minConfidence = lower;
-    } else if (key === "verify_findings") {
-      if (val === "false") policy.verifyFindings = false;
-      else if (val === "true") policy.verifyFindings = true;
-    } else if (key === "enable_suggestions") {
-      if (val === "false") policy.enableSuggestions = false;
-      else if (val === "true") policy.enableSuggestions = true;
-    } else if (key === "fix_links" || key === "enable_fix_links") {
-      if (val === "false") policy.enableFixLinks = false;
-      else if (val === "true") policy.enableFixLinks = true;
-    } else if (key === "trigger_buttons" || key === "enable_trigger_buttons") {
-      if (val === "false") policy.enableTriggerButtons = false;
-      else if (val === "true") policy.enableTriggerButtons = true;
-    } else if (key === "excluded_checks") {
-      if (!val) {
-        currentList = "excluded_checks";
-      } else if (val.startsWith("[") && val.endsWith("]")) {
-        policy.excludedChecks ??= [];
-        for (const entry of val.slice(1, -1).split(",")) {
-          const cleaned = unquote(entry.trim());
-          if (cleaned && cleaned.length <= 200) policy.excludedChecks.push(cleaned);
-        }
-      } else {
-        const cleaned = unquote(val);
-        if (cleaned && cleaned.length <= 200) {
-          policy.excludedChecks ??= [];
-          policy.excludedChecks.push(cleaned);
-        }
-      }
-    } else if (key === "auto_diagnose_ci") {
-      if (val === "true") policy.autoDiagnoseCi = true;
-      else if (val === "false") policy.autoDiagnoseCi = false;
     } else if (key === "approval_mode") {
       const lower = unquote(val).toLowerCase();
       if (lower === "forks" || lower === "none" || lower === "all") policy.approvalMode = lower;
@@ -188,19 +233,58 @@ export function parseRepoPolicyYaml(
     }
   }
 
-  const resolved = { ...base };
+  const resolved: RepoPolicy = { ...base };
   for (const preset of policy.extends ?? []) Object.assign(resolved, presets[preset]);
-  if (policy.extraInstructions !== undefined)
+  if (policy.extraInstructions !== undefined) {
     policy.extraInstructions = instructionLines.join("\n").trim().slice(0, 6_000);
+  }
   Object.assign(resolved, policy);
   resolved.ignorePatterns = [
     ...new Set([...base.ignorePatterns, ...(policy.ignorePatterns ?? [])]),
   ].slice(0, 50);
-  if (resolved.excludedChecks)
-    resolved.excludedChecks = [
-      ...new Set([...(base.excludedChecks ?? []), ...(policy.excludedChecks ?? [])]),
-    ].slice(0, 50);
+  for (const field of new Set(Object.values(LIST_KEY_MAP))) {
+    if (field === "ignorePatterns") continue;
+    if (base[field] || policy[field]) {
+      resolved[field] = [...new Set([...(base[field] ?? []), ...(policy[field] ?? [])])].slice(
+        0,
+        50,
+      );
+    }
+  }
+  if (base.hygiene || Object.keys(hygiene).length > 0) {
+    resolved.hygiene = { ...base.hygiene, ...hygiene };
+  }
   return resolved;
+}
+
+function applyHygieneKey(hygiene: HygienePolicy, key: string, val: string): void {
+  if (key === "max_lines") {
+    if (val !== "") {
+      const n = Number(val);
+      if (Number.isInteger(n) && n >= 1 && n <= 100_000) hygiene.maxLines = n;
+    }
+  } else if (key === "max_files") {
+    if (val !== "") {
+      const n = Number(val);
+      if (Number.isInteger(n) && n >= 1 && n <= 1_000) hygiene.maxFiles = n;
+    }
+  } else if (key === "min_description_chars") {
+    if (val !== "") {
+      const n = Number(val);
+      if (Number.isInteger(n) && n >= 0 && n <= 10_000) hygiene.minDescriptionChars = n;
+    }
+  } else if (key === "require_lockfile_sync") {
+    if (val === "true") hygiene.requireLockfileSync = true;
+    else if (val === "false") hygiene.requireLockfileSync = false;
+  } else if (key === "require_changelog") {
+    if (val === "true") hygiene.requireChangelog = true;
+    else if (val === "false") hygiene.requireChangelog = false;
+  } else if (key === "bypass_keyword") {
+    const cleaned = unquote(val).trim();
+    const lower = cleaned.toLowerCase();
+    hygiene.bypassKeyword =
+      lower === "off" || lower === "none" || cleaned === "" ? "" : cleaned.slice(0, 64);
+  }
 }
 
 /** Deterministic glob matcher supporting `*`, `**`, `?` without backtracking blowups. */

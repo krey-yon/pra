@@ -50,7 +50,8 @@ export class ConsoleQueries {
       r.queued_at,r.published_at,COALESCE(jsonb_array_length(r.output->'findings'),0) AS findings,
       r.output->'mergeSignal'->>'grade' AS merge_grade,
       (r.output->'mergeSignal'->>'score')::int AS merge_score,
-      r.last_error_code,r.attempts
+      r.last_error_code,r.attempts,
+      COALESCE((r.output->>'dryRun')::boolean,false) AS dry_run
       FROM strivon.review_run r WHERE ${scope} AND r.queued_at >= clock_timestamp()-make_interval(days=>$2)
       ORDER BY r.queued_at DESC LIMIT 100`,
       [orgId, days],
@@ -338,6 +339,7 @@ function run(r: Record<string, unknown>) {
       r.merge_score === null || r.merge_score === undefined ? null : Number(r.merge_score),
     lastErrorCode: typeof r.last_error_code === "string" ? r.last_error_code : null,
     attempts: Number(r.attempts ?? 0),
+    dryRun: Boolean(r.dry_run),
     githubUrl: githubUrl(r),
   };
 }

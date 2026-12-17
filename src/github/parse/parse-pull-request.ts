@@ -14,6 +14,10 @@ export type PullRequestPayload = {
   baseSha: string;
   baseRef: string;
   senderLogin: string;
+  isDraft?: boolean;
+  authorLogin?: string;
+  authorType?: string;
+  labels?: string[];
 };
 
 export function parsePullRequestPayload(body: Buffer): PullRequestPayload {
@@ -25,6 +29,17 @@ export function parsePullRequestPayload(body: Buffer): PullRequestPayload {
   const head = readRecord(readProperty(pullRequest, "head"));
   const base = readRecord(readProperty(pullRequest, "base"));
   const sender = readRecord(readProperty(root, "sender"));
+  const user = isRecord(pullRequest.user) ? pullRequest.user : null;
+  const authorLogin =
+    user && typeof user.login === "string" && user.login.length > 0 ? user.login : undefined;
+  const authorType =
+    user && typeof user.type === "string" && user.type.length > 0 ? user.type : undefined;
+  const labels = Array.isArray(pullRequest.labels)
+    ? pullRequest.labels
+        .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+        .map((entry) => entry.name)
+        .filter((name): name is string => typeof name === "string" && name.length > 0)
+    : undefined;
   return {
     action: readNonEmptyString(readProperty(root, "action")),
     installationId: readPositiveInteger(readProperty(installation, "id")),
@@ -39,6 +54,10 @@ export function parsePullRequestPayload(body: Buffer): PullRequestPayload {
     baseSha: readNonEmptyString(readProperty(base, "sha")),
     baseRef: readNonEmptyString(readProperty(base, "ref")),
     senderLogin: readNonEmptyString(readProperty(sender, "login")),
+    ...(typeof pullRequest.draft === "boolean" ? { isDraft: pullRequest.draft } : {}),
+    ...(authorLogin !== undefined ? { authorLogin } : {}),
+    ...(authorType !== undefined ? { authorType } : {}),
+    ...(labels !== undefined ? { labels } : {}),
   };
 }
 

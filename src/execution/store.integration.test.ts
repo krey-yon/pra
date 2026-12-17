@@ -330,6 +330,48 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     expect(cancelledCount).toBe(1);
     expect(await store.renew(latestLease)).toBe(false);
   });
+
+  test("completeDryRun marks prepared run completed without touching publication tables", async () => {
+    const lease = await prepared(fixture("dry-run-head"));
+    await store.completeDryRun(lease);
+
+    expect(await store.claimRun(lease.run.id)).toBeNull();
+    const row = (
+      await pool.query<{
+        status: string;
+        last_error_code: string | null;
+        published_at: Date | null;
+        terminal_at: Date | null;
+        owner_token: string | null;
+      }>(
+        "SELECT status,last_error_code,published_at,terminal_at,owner_token FROM strivon.review_run WHERE id=$1",
+        [lease.run.id],
+      )
+    ).rows[0];
+    expect(row).toMatchObject({
+      status: "completed",
+      last_error_code: "dry_run",
+      published_at: null,
+      owner_token: null,
+    });
+    expect(row?.terminal_at).toBeInstanceOf(Date);
+    expect((await pool.query("SELECT 1 FROM strivon.publication_gate")).rowCount).toBe(0);
+    expect((await pool.query("SELECT 1 FROM strivon.publication_intent")).rowCount).toBe(0);
+
+    const events = await pool.query(
+      "SELECT event FROM strivon.run_event WHERE run_id=$1 ORDER BY sequence",
+      [lease.run.id],
+    );
+    expect(events.rows.map((r) => r.event)).toEqual([
+      "queued",
+      "claimed",
+      "head_selected",
+      "prepared",
+      "dry_run_completed",
+    ]);
+
+    await expect(store.completeDryRun(lease)).rejects.toMatchObject({ code: "lease_lost" });
+  });
 });
 const output: GeneratedOutput = {
   body: "Verified result",

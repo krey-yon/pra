@@ -1,5 +1,5 @@
-import { readdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { assertSchemaReady, runMigrations } from "./migrations.ts";
@@ -47,12 +47,12 @@ describe.skipIf(databaseUrl === undefined)("PostgreSQL durable intake and migrat
   test("migrations are concurrent-safe, repeatable and readiness is versioned", async () => {
     await Promise.all([runMigrations(pool), runMigrations(pool)]);
     await assertSchemaReady(pool);
-    const history = await pool.query("SELECT id FROM strivon.schema_migration");
-    expect(history.rows.map((row) => row.id).sort()).toEqual(
-      (await readdir(new URL("../../migrations/", import.meta.url)))
-        .filter((file) => file.endsWith(".sql"))
-        .sort(),
+    const migrations = await readdir(new URL("../../migrations/", import.meta.url));
+    const expectedIds = migrations.filter((file) => /^\d{4}_.+\.sql$/.test(file)).sort();
+    const history = await pool.query<{ id: string }>(
+      "SELECT id FROM strivon.schema_migration ORDER BY id",
     );
+    expect(history.rows.map(({ id }) => id)).toEqual(expectedIds);
     await pool.query("UPDATE strivon.schema_migration SET checksum = repeat('0', 64)");
     await expect(runMigrations(pool)).rejects.toMatchObject({ code: "migration_mismatch" });
     await expect(assertSchemaReady(pool)).rejects.toMatchObject({ code: "migration_mismatch" });

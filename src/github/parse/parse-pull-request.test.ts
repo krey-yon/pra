@@ -31,6 +31,22 @@ test("a payload missing pull_request.number throws invalid payload", () => {
   });
 });
 
+test("extracts optional draft, author, and label metadata when present", () => {
+  const raw = minimalPullRequest();
+  const pr = raw.pull_request as Record<string, unknown>;
+  pr.draft = true;
+  pr.user = { login: "dependabot[bot]", type: "Bot" };
+  pr.labels = [{ name: "dependencies" }, { name: "skip-review" }, { name: "" }, null];
+
+  const payload = parsePullRequestPayload(Buffer.from(JSON.stringify(raw)));
+  expect(payload).toMatchObject({
+    isDraft: true,
+    authorLogin: "dependabot[bot]",
+    authorType: "Bot",
+    labels: ["dependencies", "skip-review"],
+  });
+});
+
 function minimalPullRequest(): Record<string, unknown> {
   return {
     action: "opened",

@@ -67,6 +67,26 @@ export type ModelUsage = {
   cacheWriteTokens: number | null;
   costUsd?: number | null;
 };
+export type HygienePolicy = {
+  maxLines?: number;
+  maxFiles?: number;
+  minDescriptionChars?: number;
+  requireLockfileSync?: boolean;
+  requireChangelog?: boolean;
+  bypassKeyword?: string;
+};
+export type HygieneCheckResult = {
+  id: "diff_lines" | "diff_files" | "description" | "lockfile_sync" | "changelog" | "bypass";
+  label: string;
+  status: "pass" | "warn" | "fail";
+  detail: string;
+};
+export type HygieneGateReport = {
+  checks: HygieneCheckResult[];
+  failedCount: number;
+  warnCount: number;
+  bypassed: boolean;
+};
 export type GeneratedOutput = {
   body: string;
   findings: Finding[];
@@ -84,6 +104,8 @@ export type GeneratedOutput = {
     commentMode?: "sticky" | "append";
     describeMode?: "comment" | "fenced_pr_body";
   };
+  dryRun?: boolean;
+  hygiene?: HygieneGateReport;
 };
 export type RepoApprovalMode = "forks" | "none" | "all";
 export type Run = RunInput & {
@@ -97,11 +119,18 @@ export type Run = RunInput & {
   approvedAt?: string | null;
 };
 export type RunLease = { run: Run; token: string; fence: number };
+export type ExpandedContextLine = { line: number; text: string };
+export type ExpandedHunkContext = {
+  hunkStartLine: number;
+  beforeLines: ExpandedContextLine[];
+  afterLines?: ExpandedContextLine[];
+};
 export type SnapshotFile = {
   path: string;
   patch: string;
   changedLines: number[];
   hunkRightLines?: number[];
+  expandedContext?: ExpandedHunkContext[];
   status?: string;
   additions?: number;
   deletions?: number;
@@ -142,6 +171,11 @@ export type PolicyPreset = "preset:strict" | "preset:security";
 export type RepoPolicy = {
   extends?: PolicyPreset[];
   ignorePatterns: string[];
+  ignoreAuthors?: string[];
+  ignoreLabels?: string[];
+  targetBranches?: string[];
+  skipDrafts?: boolean;
+  dryRun?: boolean;
   extraInstructions: string;
   maxFindings: number;
   minSeverity: Finding["severity"];
@@ -156,6 +190,8 @@ export type RepoPolicy = {
   approvalMode?: RepoApprovalMode;
   autoDiagnoseCi?: boolean;
   excludedChecks?: string[];
+  allowInlineSuppressions?: boolean;
+  hygiene?: HygienePolicy;
 };
 export type RememberedFinding = {
   fingerprint: string;
@@ -163,7 +199,7 @@ export type RememberedFinding = {
   line: number;
   severity: Finding["severity"];
   body: string;
-  status: "open" | "resolved" | "dismissed";
+  status: "open" | "resolved" | "dismissed" | "false_positive" | "wontfix";
   headSha: string;
   resolutionNote?: string | null;
   codeLineHash?: string | null;
@@ -205,6 +241,10 @@ export type Snapshot = {
   headSha: string;
   baseSha: string;
   headBranch?: string | null;
+  baseBranch?: string | null;
+  authorLogin?: string | null;
+  authorType?: string | null;
+  labels?: string[];
   title: string;
   body: string;
   state: "open" | "closed";

@@ -731,3 +731,252 @@ body {
 .strivon-volume-svg g:focus:not(:focus-visible) {
   outline: none;
 }
+
+/* The review panel switches to stacked rows based on its own width. */
+.strivon-review-summary {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.strivon-review-summary > .strivon-compact-reviews {
+  display: none;
+}
+
+@container (width < 42rem) {
+  .strivon-review-summary > .strivon-summary-table {
+    display: none;
+  }
+
+  .strivon-review-summary > .strivon-compact-reviews {
+    display: flex;
+  }
+}
+
+/* On desktop, keep the two dashboard bands in view at laptop heights.
+   Narrow and zoomed layouts retain their natural page flow. */
+@media (min-width: 64rem) {
+  .strivon-shell .strivon-dashboard-content {
+    padding-block: var(--spacing-3);
+  }
+
+  .strivon-dashboard {
+    gap: var(--spacing-3);
+  }
+
+  .strivon-dashboard .strivon-page-header {
+    padding-block: 0;
+  }
+
+  .strivon-dashboard .strivon-page-intro {
+    gap: var(--spacing-1);
+  }
+
+  .strivon-summary .strivon-summary-layout {
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.8fr);
+  }
+
+  .strivon-summary .strivon-summary-hero {
+    min-height: 0;
+    padding: var(--spacing-4);
+  }
+
+  .strivon-summary .strivon-summary-stat {
+    padding-block: var(--spacing-1);
+  }
+
+  .strivon-summary-stat .strivon-metric-value {
+    font-size: var(--text-heading-1-size);
+    line-height: 1;
+  }
+
+  .strivon-dashboard .strivon-dashboard-charts,
+  .strivon-dashboard .strivon-dashboard-bottom {
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+    gap: var(--spacing-3);
+  }
+
+  .strivon-dashboard-side {
+    gap: var(--spacing-3);
+  }
+
+  .strivon-dashboard
+    :is(
+      .strivon-volume-card,
+      .strivon-severity-panel,
+      .strivon-recent-panel,
+      .strivon-feed-panel,
+      .strivon-queue-panel
+    ) {
+    padding: var(--spacing-3);
+  }
+
+  .strivon-dashboard
+    :is(
+      .strivon-volume-card,
+      .strivon-severity-panel,
+      .strivon-recent-panel,
+      .strivon-feed-panel,
+      .strivon-queue-panel
+    )
+    > * {
+    gap: var(--spacing-2);
+  }
+
+  .strivon-dashboard .strivon-donut {
+    width: 5rem;
+    height: 5rem;
+  }
+
+  .strivon-dashboard .strivon-severity-body {
+    gap: var(--spacing-2);
+  }
+
+  .strivon-dashboard .strivon-severity-row,
+  .strivon-dashboard .strivon-queue-cell {
+    padding-block: var(--spacing-1);
+  }
+
+  .strivon-dashboard .strivon-feed-event,
+  .strivon-dashboard .strivon-compact-reviews > * {
+    padding-block: var(--spacing-1);
+  }
+
+  .strivon-dashboard .strivon-feed-event-copy {
+    gap: 0;
+  }
+
+  .strivon-dashboard .strivon-recent-panel :is(th, td) {
+    padding-block: var(--spacing-1);
+  }
+}
+
+@media (min-width: 64rem) and (max-width: 75rem) {
+  .strivon-dashboard .strivon-summary-stat-icon {
+    display: none;
+  }
+
+  .strivon-dashboard .strivon-summary-lower {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .strivon-dashboard .strivon-feed-time {
+    display: none;
+  }
+}
+
+@media (min-width: 64rem) {
+  .strivon-dashboard .strivon-page-intro > :not(h1) {
+    display: none;
+  }
+
+  .strivon-summary .strivon-summary-hero {
+    padding-block: var(--spacing-3);
+  }
+
+  .strivon-summary .strivon-summary-hero-content {
+    gap: var(--spacing-1);
+  }
+
+  .strivon-dashboard .strivon-hero-value {
+    font-size: 3rem;
+  }
+
+  .strivon-dashboard .strivon-queue-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .strivon-dashboard .strivon-queue-cell {
+    padding-inline: var(--spacing-1);
+    min-width: 0;
+  }
+
+  .strivon-dashboard .strivon-queue-cell > :first-child {
+    font-size: var(--text-supporting-size);
+  }
+
+  .strivon-dashboard .strivon-panel-title {
+    align-items: center;
+  }
+
+  .strivon-dashboard .strivon-panel-title h2 {
+    font-size: var(--text-heading-3-size);
+  }
+
+  .strivon-dashboard .strivon-panel-icon {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+}
+
+@media (min-width: 64rem) and (max-height: 54rem) {
+  .strivon-dashboard .strivon-summary-stat > * {
+    gap: 0;
+  }
+
+  .strivon-dashboard .strivon-metric-note,
+  .strivon-dashboard .strivon-panel-description {
+    display: none;
+  }
+
+  .strivon-dashboard .strivon-severity-row {
+    padding-block: 0;
+  }
+
+  .strivon-dashboard .strivon-donut {
+    width: 4.25rem;
+    height: 4.25rem;
+  }
+
+  .strivon-dashboard .strivon-queue-grid {
+    gap: var(--spacing-1);
+  }
+
+  .strivon-dashboard .strivon-queue-cell {
+    padding-inline: var(--spacing-0-5);
+  }
+
+  .strivon-dashboard .strivon-queue-cell > :first-child {
+    white-space: nowrap;
+  }
+
+  .strivon-dashboard .strivon-chart-legend {
+    padding-block-start: 0;
+  }
+
+  .strivon-shell .strivon-dashboard-content {
+    padding-block: var(--spacing-2);
+  }
+
+  .strivon-dashboard,
+  .strivon-dashboard-side {
+    gap: var(--spacing-2);
+  }
+
+  .strivon-dashboard
+    :is(
+      .strivon-volume-card,
+      .strivon-severity-panel,
+      .strivon-recent-panel,
+      .strivon-feed-panel,
+      .strivon-queue-panel
+    ) {
+    padding-block: var(--spacing-2);
+  }
+
+  .strivon-dashboard .strivon-hero-value {
+    font-size: 2.625rem;
+  }
+
+  .strivon-dashboard .strivon-donut {
+    width: 4rem;
+    height: 4rem;
+  }
+
+  .strivon-dashboard .strivon-queue-cell {
+    gap: 0;
+  }
+
+  .strivon-dashboard .strivon-compact-reviews > * {
+    padding-block: var(--spacing-0-5);
+  }
+}

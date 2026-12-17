@@ -48,7 +48,7 @@ export function buildReviewSystemPrompt(options: {
     "- Report ONLY consequential, evidence-backed issues caused or exposed by the diff.",
     "- Suppress style/formatting comments, naming opinions, trivial docstring requests, and speculative 'might fail if' claims without a concrete trigger path.",
     "- Check <prior_pr_findings>, <prior_review_comments>, and <learned_repo_memory>: NEVER repeat an already-open or previously dismissed finding unless the new commit worsened it.",
-    "- Every line inside <changed_files> is prefixed with its exact file line number (`+ 42 | ...` or `  42 | ...`). Anchor each finding to its exact `path` and integer `line` visible in the diff hunk.",
+    "- Every line inside <changed_files> is prefixed with its exact file line number (`+  42 | ...` for added lines, `   42 | ...` for diff context lines, or `~  42 [ctx] | ...` for read-only enclosing scope context above or below the hunk). Lines marked `~  42 [ctx] | ...` are read-only context and must NEVER be cited as inline comment `line` anchors — anchor each finding ONLY to `+` or ` ` lines inside the diff hunk.",
     suggestionRule,
     "- When <linked_issues> is present, verify whether the diff satisfies the stated issue requirements and flag missed edge cases or unrequested scope.",
     "",
@@ -149,6 +149,19 @@ export function formatContextPrompt(options: {
 
   const sections: string[] = [];
 
+  if (snapshot.trustedInstructions.trim()) {
+    sections.push(
+      `<trusted_repo_conventions>\n${snapshot.trustedInstructions.trim().slice(0, 8_000)}\n</trusted_repo_conventions>`,
+    );
+  }
+
+  if (snapshot.memory?.repoRules.length) {
+    const ruleLines = snapshot.memory.repoRules
+      .slice(0, 15)
+      .map((r) => `- [${r.kind}] ${r.ruleText}`);
+    sections.push(`<learned_repo_memory>\n${ruleLines.join("\n")}\n</learned_repo_memory>`);
+  }
+
   const metaLines = [
     `<pr_metadata>`,
     `repository: ${run.owner}/${run.repository}#${run.prNumber}`,
@@ -170,7 +183,6 @@ export function formatContextPrompt(options: {
             .join("\n")}`,
         ]
       : []),
-    ...(bundleLabel ? [`review_bundle: ${bundleLabel}`] : []),
     `</pr_metadata>`,
   ];
   sections.push(metaLines.join("\n"));
@@ -197,17 +209,9 @@ export function formatContextPrompt(options: {
     sections.push(`<related_tests>\n${relatedTests.trim().slice(0, 2_500)}\n</related_tests>`);
   }
 
-  if (snapshot.trustedInstructions.trim()) {
-    sections.push(
-      `<trusted_repo_conventions>\n${snapshot.trustedInstructions.trim().slice(0, 8_000)}\n</trusted_repo_conventions>`,
-    );
-  }
-
-  if (snapshot.memory?.repoRules.length) {
-    const ruleLines = snapshot.memory.repoRules
-      .slice(0, 15)
-      .map((r) => `- [${r.kind}] ${r.ruleText}`);
-    sections.push(`<learned_repo_memory>\n${ruleLines.join("\n")}\n</learned_repo_memory>`);
+  if (snapshot.skippedFiles?.length) {
+    const skipped = snapshot.skippedFiles.slice(0, 30).map((s) => `- ${s.path} (${s.reason})`);
+    sections.push(`<skipped_files>\n${skipped.join("\n")}\n</skipped_files>`);
   }
 
   if (snapshot.memory?.prFindings.length) {
@@ -253,12 +257,6 @@ export function formatContextPrompt(options: {
       .join("\n\n");
     sections.push(`<ci_failures>\n${failures.slice(0, 12_000)}\n</ci_failures>`);
   }
-
-  if (snapshot.skippedFiles?.length) {
-    const skipped = snapshot.skippedFiles.slice(0, 30).map((s) => `- ${s.path} (${s.reason})`);
-    sections.push(`<skipped_files>\n${skipped.join("\n")}\n</skipped_files>`);
-  }
-
   if (run.command === "ask" && (run.commentPath || run.question)) {
     const threadParts = [`<thread_context>`];
     if (run.commentPath) {
@@ -276,6 +274,10 @@ export function formatContextPrompt(options: {
     sections.push(threadParts.join("\n"));
   }
 
+  if (bundleLabel) {
+    sections.push(`<review_batch>${bundleLabel}</review_batch>`);
+  }
+
   const headerText = sections.join("\n\n");
   const headerBytes = Buffer.byteLength(headerText, "utf8");
   const includedFiles: SnapshotFile[] = [];
@@ -283,15 +285,26 @@ export function formatContextPrompt(options: {
   let totalBytes =
     headerBytes + Buffer.byteLength("\n\n<changed_files>\n\n</changed_files>", "utf8");
 
-  for (const file of files) {
-    const numbered = formatNumberedPatch(file.patch);
-    const block = [
+  const renderFileBlock = (file: SnapshotFile, useExpanded: boolean): string => {
+    const numbered = useExpanded
+      ? formatNumberedPatch(file.patch, file.expandedContext)
+      : formatNumberedPatch(file.patch);
+    return [
       `### File: ${file.path}${file.status ? ` (${file.status})` : ""}`,
       `\`\`\`diff`,
       numbered,
       `\`\`\``,
     ].join("\n");
-    const blockBytes = Buffer.byteLength(block, "utf8") + 2;
+  };
+
+  for (const file of files) {
+    const hasExpanded = Boolean(file.expandedContext?.length);
+    let block = renderFileBlock(file, hasExpanded);
+    let blockBytes = Buffer.byteLength(block, "utf8") + 2;
+    if (totalBytes + blockBytes > budgetBytes && hasExpanded) {
+      block = renderFileBlock(file, false);
+      blockBytes = Buffer.byteLength(block, "utf8") + 2;
+    }
     if (totalBytes + blockBytes > budgetBytes) {
       partial = true;
       continue;

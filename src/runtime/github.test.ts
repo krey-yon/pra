@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { expect, test, vi } from "vitest";
-import { addedLines, createGithub, type Fetch } from "./github.ts";
+import { addedLines, createGithub, type Fetch, type GithubConfig } from "./github.ts";
 import { PublicationNotSent } from "../execution/publication-error.ts";
 import type { Run } from "../execution/contracts.ts";
 const key = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -43,7 +43,10 @@ function pr(head = "head", fork = false) {
     changed_files: 1,
   };
 }
-function setup(handler: (path: string, init: RequestInit) => unknown = () => pr()) {
+function setup(
+  handler: (path: string, init: RequestInit) => unknown = () => pr(),
+  overrides: Partial<GithubConfig> = {},
+) {
   const fetcher = vi.fn(async (url: string | URL | Request, init: RequestInit = {}) => {
     const path = new URL(String(url)).pathname;
     const value =
@@ -62,7 +65,7 @@ function setup(handler: (path: string, init: RequestInit) => unknown = () => pr(
           headers: { "content-type": "application/json" },
         });
   });
-  return { gateway: createGithub(config, fetcher as Fetch), fetcher };
+  return { gateway: createGithub({ ...config, ...overrides }, fetcher as Fetch), fetcher };
 }
 test("added-line anchors exclude removed and context lines", () =>
   expect(addedLines("@@ -1,3 +1,4 @@\n unchanged\n-old\n+new\n+newer\n context")).toEqual([2, 3]));
@@ -84,6 +87,26 @@ test("snapshot pins instructions to base and verifies fork identity and changed 
     fetcher.mock.calls.every(([url]) => String(url).startsWith("https://api.github.com/")),
   ).toBe(true);
 });
+test("snapshot populates baseBranch, authorLogin, authorType, and labels", async () => {
+  const { gateway } = setup((path) => {
+    if (path.includes("/files?")) return [{ filename: "a.ts", patch: "@@ -1 +1 @@\n+x" }];
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return {
+      ...pr(),
+      head: { sha: "head", ref: "feat/x", repo: { id: 10 } },
+      base: { sha: "base", ref: "release/v2", repo: { id: 10 } },
+      user: { login: "renovate[bot]", type: "Bot" },
+      labels: [{ name: "dependencies" }, { name: "automerge" }],
+    };
+  });
+  const snapshot = await gateway.snapshot(run, AbortSignal.timeout(1000));
+  expect(snapshot.headBranch).toBe("feat/x");
+  expect(snapshot.baseBranch).toBe("release/v2");
+  expect(snapshot.authorLogin).toBe("renovate[bot]");
+  expect(snapshot.authorType).toBe("Bot");
+  expect(snapshot.labels).toEqual(["dependencies", "automerge"]);
+});
+
 test("head movement during context retrieval aborts instead of mixing commits", async () => {
   let n = 0;
   const { gateway } = setup((path) =>
@@ -292,6 +315,9 @@ test("publishCheckRun posts check run status and degrades gracefully on 403 perm
       AbortSignal.timeout(1000),
     ),
   ).resolves.toBeUndefined();
+  expect(
+    denied.fetcher.mock.calls.some(([url]) => String(url).endsWith("/statuses/head")),
+  ).toBe(true);
 });
 
 test("snapshot preserves previous_filename for renamed files", async () => {
@@ -533,4 +559,254 @@ test("org policy uses only the installation's .github default branch and caches 
     calls.filter(([, init]) => init?.body === JSON.stringify({ repositories: [".github"] })),
   ).toHaveLength(2);
   expect(calls.every(([url]) => String(url).startsWith("https://api.github.com/"))).toBe(true);
+});
+
+test.each([
+  { statusCode: 403, status: "in_progress" as const, outcome: undefined, expectedState: "pending" },
+  {
+    statusCode: 403,
+    status: "completed" as const,
+    outcome: { conclusion: "success" as const, title: "No findings", summary: "Clean." },
+    expectedState: "success",
+  },
+  {
+    statusCode: 403,
+    status: "completed" as const,
+    outcome: { conclusion: "neutral" as const, title: "Partial review", summary: "Partial." },
+    expectedState: "success",
+  },
+  {
+    statusCode: 403,
+    status: "completed" as const,
+    outcome: {
+      conclusion: "failure" as const,
+      title: "x".repeat(180),
+      summary: "Blocking defect.",
+    },
+    expectedState: "failure",
+  },
+  {
+    statusCode: 404,
+    status: "completed" as const,
+    outcome: { conclusion: "cancelled" as const, title: "Review cancelled", summary: "Stopped." },
+    expectedState: "error",
+  },
+])(
+  "publishCheckRun falls back to commit status ($expectedState) when /check-runs returns $statusCode",
+  async ({ statusCode, status, outcome, expectedState }) => {
+    const { gateway, fetcher } = setup(
+      (path) => {
+        if (path.endsWith("/check-runs")) return new Response("", { status: statusCode });
+        if (path.endsWith("/statuses/head")) return { id: 501 };
+        return pr();
+      },
+      { publicBaseUrl: "https://strivon.example.com" },
+    );
+
+    await gateway.publishCheckRun?.(run, status, outcome, AbortSignal.timeout(1000));
+
+    const statusCall = fetcher.mock.calls.find(([url]) => String(url).endsWith("/statuses/head"));
+    expect(statusCall).toBeDefined();
+    expect(statusCall?.[1]?.method).toBe("POST");
+    const payload = JSON.parse(String(statusCall?.[1]?.body)) as {
+      state: string;
+      context: string;
+      description: string;
+      target_url?: string;
+    };
+    expect(payload.state).toBe(expectedState);
+    expect(payload.context).toBe("strivon/review");
+    expect(payload.description.length).toBeGreaterThan(0);
+    expect(payload.description.length).toBeLessThanOrEqual(140);
+    expect(payload.target_url?.startsWith("https://strivon.example.com")).toBe(true);
+  },
+);
+
+test.each([null, "http://localhost:7224", "http://strivon.example.com"])(
+  "publishCheckRun omits target_url on commit status fallback when publicBaseUrl is %s",
+  async (publicBaseUrl) => {
+    const { gateway, fetcher } = setup(
+      (path) => {
+        if (path.endsWith("/check-runs")) return new Response("", { status: 403 });
+        if (path.endsWith("/statuses/head")) return { id: 502 };
+        return pr();
+      },
+      { publicBaseUrl },
+    );
+
+    await gateway.publishCheckRun?.(
+      run,
+      "completed",
+      { conclusion: "success", title: "No findings", summary: "Clean." },
+      AbortSignal.timeout(1000),
+    );
+
+    const statusCall = fetcher.mock.calls.find(([url]) => String(url).endsWith("/statuses/head"));
+    expect(statusCall).toBeDefined();
+    const payload = JSON.parse(String(statusCall?.[1]?.body)) as Record<string, unknown>;
+    expect(payload.target_url).toBeUndefined();
+  },
+);
+
+test("snapshot populates expandedContext from headSha for top code files, preserves anchors, seeds repoTools cache, and degrades cleanly", async () => {
+  const headFileContent = [
+    "export function priorFn() {", // 1
+    "  return 1;", // 2
+    "}", // 3
+    "", // 4
+    "export async function authorizeAndCharge(user: { isAdmin: boolean }, amount: number) {", // 5
+    "  if (!user.isAdmin) {", // 6
+    "    throw new Error('Forbidden');", // 7
+    "  }", // 8
+    "  const fee = 5;", // 9
+    "  const total = amount + fee;", // 10
+    "  return charge(total);", // 11
+    "}", // 12
+  ].join("\n");
+
+  const makeContentsFile = (text: string) => ({
+    type: "file",
+    encoding: "base64",
+    size: Buffer.byteLength(text, "utf8"),
+    content: Buffer.from(text, "utf8").toString("base64"),
+  });
+
+  const extraCodeFiles = Array.from({ length: 10 }, (_, idx) => ({
+    filename: `src/mod${idx}.ts`,
+    status: "modified",
+    patch: `@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;`,
+  }));
+
+  const { gateway, fetcher } = setup((path) => {
+    if (path.includes("/files?")) {
+      return [
+        {
+          filename: "src/auth.ts",
+          status: "modified",
+          patch:
+            "@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;",
+        },
+        {
+          filename: "src/oversized.ts",
+          status: "modified",
+          patch:
+            "@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;",
+        },
+        {
+          filename: "src/missing.ts",
+          status: "modified",
+          patch:
+            "@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;",
+        },
+        {
+          filename: "src/errored.ts",
+          status: "modified",
+          patch:
+            "@@ -9,2 +9,2 @@\n   const fee = 5;\n-  const total = amount;\n+  const total = amount + fee;",
+        },
+        {
+          filename: "src/removed.ts",
+          status: "removed",
+          patch: "@@ -1,2 +0,0 @@\n-old\n-line",
+        },
+        {
+          filename: "README.md",
+          status: "modified",
+          patch: "@@ -9,2 +9,2 @@\n context\n-old\n+new",
+        },
+        ...extraCodeFiles,
+      ];
+    }
+    if (path.includes("contents/src/auth.ts?ref=head")) {
+      return makeContentsFile(headFileContent);
+    }
+    if (path.includes("contents/src/oversized.ts?ref=head")) {
+      return { type: "file", encoding: "base64", size: 256_000, content: "" };
+    }
+    if (path.includes("contents/src/errored.ts?ref=head")) {
+      return new Response("upstream fail", { status: 502 });
+    }
+    if (path.includes("contents/src/mod") && path.includes("?ref=head")) {
+      return makeContentsFile(headFileContent);
+    }
+    if (path.includes("/contents/")) {
+      return new Response("", { status: 404 });
+    }
+    return pr("head", false);
+  });
+
+  const snapshot = await gateway.snapshot(run, AbortSignal.timeout(2_000));
+  const auth = snapshot.files.find((f) => f.path === "src/auth.ts")!;
+  expect(auth).toBeDefined();
+  expect(auth.changedLines).toEqual([10]);
+  expect(auth.hunkRightLines).toEqual([9, 10]);
+  expect(auth.expandedContext).toHaveLength(1);
+  expect(auth.expandedContext?.[0]?.beforeLines.map((l) => l.line)).toEqual([5, 6, 7, 8]);
+  expect(auth.expandedContext?.[0]?.afterLines?.map((l) => l.line)).toEqual([11, 12]);
+
+  // Degrades cleanly on oversized, 404, 502, removed, and non-code files
+  expect(snapshot.files.find((f) => f.path === "src/oversized.ts")?.expandedContext).toBeUndefined();
+  expect(snapshot.files.find((f) => f.path === "src/missing.ts")?.expandedContext).toBeUndefined();
+  expect(snapshot.files.find((f) => f.path === "src/errored.ts")?.expandedContext).toBeUndefined();
+  expect(snapshot.files.find((f) => f.path === "src/removed.ts")?.expandedContext).toBeUndefined();
+  expect(snapshot.files.find((f) => f.path === "README.md")?.expandedContext).toBeUndefined();
+
+  // Caps head fetches to top 8 eligible files
+  const headFetchCount = fetcher.mock.calls.filter(([url]) =>
+    String(url).includes("?ref=head"),
+  ).length;
+  expect(headFetchCount).toBe(8);
+
+  // ReAct readFile on preloaded head file reuses seeded cache without duplicate GET
+  const readRes = await snapshot.repoTools?.readFile("src/auth.ts", "head", 5, 10);
+  expect(readRes?.content).toContain("authorizeAndCharge");
+  expect(
+    fetcher.mock.calls.filter(([url]) => String(url).includes("contents/src/auth.ts?ref=head")),
+  ).toHaveLength(1);
+});
+
+test("snapshot enforces 24_000 byte cap across expanded hunk contexts", async () => {
+  const longLine = "  " + "x".repeat(900) + ";";
+  const bigHeadLines = [
+    "export function hugeFn() {",
+    ...Array.from({ length: 24 }, () => longLine),
+    "  const changed = 1;",
+    "}",
+  ];
+  const bigHead = bigHeadLines.join("\n");
+  const makeContentsFile = (text: string) => ({
+    type: "file",
+    encoding: "base64",
+    size: Buffer.byteLength(text, "utf8"),
+    content: Buffer.from(text, "utf8").toString("base64"),
+  });
+
+  const { gateway } = setup((path) => {
+    if (path.includes("/files?")) {
+      return [
+        {
+          filename: "src/one.ts",
+          status: "modified",
+          patch: "@@ -26,1 +26,1 @@\n-  const changed = 0;\n+  const changed = 1;",
+        },
+        {
+          filename: "src/two.ts",
+          status: "modified",
+          patch: "@@ -26,1 +26,1 @@\n-  const changed = 0;\n+  const changed = 1;",
+        },
+      ];
+    }
+    if (path.includes("contents/src/one.ts?ref=head") || path.includes("contents/src/two.ts?ref=head")) {
+      return makeContentsFile(bigHead);
+    }
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return pr("head", false);
+  });
+
+  const snapshot = await gateway.snapshot(run, AbortSignal.timeout(2_000));
+  const one = snapshot.files.find((f) => f.path === "src/one.ts")!;
+  const two = snapshot.files.find((f) => f.path === "src/two.ts")!;
+  expect(one.expandedContext).toBeDefined();
+  // Second ~22KB expansion would exceed 24_000 byte snapshot cap so it is omitted cleanly
+  expect(two.expandedContext).toBeUndefined();
 });

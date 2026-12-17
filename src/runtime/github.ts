@@ -3,8 +3,10 @@ import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
 import { PublicationNotSent } from "../execution/publication-error.ts";
 import type {
   BotReviewThread,
+  CheckRunOutcome,
   CheckSummary,
   CiFailureContext,
+  ExpandedHunkContext,
   LinkedIssue,
   PriorComment,
   Reconciliation,
@@ -22,6 +24,13 @@ import {
   parsePatchHunks,
   prioritizeFiles,
 } from "./diff-context.ts";
+import {
+  DEFAULT_MAX_HUNK_AFTER,
+  DEFAULT_MAX_HUNK_BEFORE,
+  expandPatchHunks,
+  hasExpandableHunk,
+  isExpandableCodeFile,
+} from "./hunk-expansion.ts";
 import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
 import { parseRuleMarkdown, ruleAppliesToPaths } from "./rules.ts";
@@ -49,6 +58,8 @@ const maxResponseBytes = 2_097_152;
 const maxPatchCharsPerFile = 40_000;
 const maxTotalPatchBytes = 420_000;
 const maxRepoFileReadBytes = 128_000;
+const maxHunkExpansionFiles = 8;
+const maxHunkExpansionBytes = 24_000;
 
 export function createGithub(config: GithubConfig, request: Fetch = globalThis.fetch): ScmGateway {
   const tokens = new Map<string, { token: string; expires: number }>();
@@ -158,6 +169,10 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
   function base(run: Run): string {
     checkRun(run);
     return `/repos/${encodeURIComponent(run.owner)}/${encodeURIComponent(run.repository)}`;
+  }
+
+  async function resolvePublicBaseUrl(): Promise<string | null> {
+    return (await config.getPublicBaseUrl?.().catch(() => null)) ?? config.publicBaseUrl ?? null;
   }
 
   async function pr(run: Run, signal: AbortSignal) {
@@ -307,8 +322,14 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     headSha: string,
     baseSha: string,
     cachedFiles: Snapshot["files"],
+    preloadedHeadFiles?: ReadonlyMap<string, string>,
   ): RepoToolGateway {
     const fileCache = new Map<string, string | null>();
+    if (preloadedHeadFiles) {
+      for (const [filePath, content] of preloadedHeadFiles) {
+        fileCache.set(`head:${filePath}`, content);
+      }
+    }
     const searchCache = new Map<string, { path: string; fragment: string }[]>();
 
     async function fetchFullFile(
@@ -1006,6 +1027,53 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       }
       const linkedIssues = boundLinkedIssues(rawLinkedIssues);
 
+      const preloadedHeadFiles = new Map<string, string>();
+      const expansionCandidates = files
+        .filter(
+          (f) => f.status !== "removed" && isExpandableCodeFile(f.path) && hasExpandableHunk(f.patch),
+        )
+        .slice(0, maxHunkExpansionFiles);
+
+      if (expansionCandidates.length > 0) {
+        const fetched = await Promise.all(
+          expansionCandidates.map(async (file) => {
+            try {
+              const res = await readBaseTextFile(
+                run,
+                file.path,
+                current.headSha,
+                signal,
+                maxRepoFileReadBytes,
+              );
+              return { file, res };
+            } catch {
+              return { file, res: null };
+            }
+          }),
+        );
+
+        let expandedBytesUsed = 0;
+        for (const { file, res } of fetched) {
+          if (!res || res.oversized || !res.content) continue;
+          preloadedHeadFiles.set(file.path, res.content);
+          if (expandedBytesUsed >= maxHunkExpansionBytes) continue;
+
+          const hunks = expandPatchHunks(file.patch, res.content, {
+            maxBefore: DEFAULT_MAX_HUNK_BEFORE,
+            maxAfter: DEFAULT_MAX_HUNK_AFTER,
+          });
+          const accepted: ExpandedHunkContext[] = [];
+          for (const hunk of hunks) {
+            const hunkBytes = expandedHunkByteLength(hunk);
+            if (expandedBytesUsed + hunkBytes > maxHunkExpansionBytes) break;
+            expandedBytesUsed += hunkBytes;
+            accepted.push(hunk);
+          }
+          if (accepted.length > 0) {
+            file.expandedContext = accepted;
+          }
+        }
+      }
       const after = await pr(run, signal);
       if (after.headSha !== current.headSha || after.baseSha !== current.baseSha)
         throw new AppError("scm_stale_head", "PR changed during context retrieval");
@@ -1023,7 +1091,13 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         ...(ciFailures.length ? { ciFailures } : {}),
         ...(linkedIssues.length ? { linkedIssues } : {}),
         repoPolicy,
-        repoTools: buildRepoTools(run, current.headSha, current.baseSha, files),
+        repoTools: buildRepoTools(
+          run,
+          current.headSha,
+          current.baseSha,
+          files,
+          preloadedHeadFiles,
+        ),
       };
     },
 
@@ -1066,8 +1140,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           if (!["admin", "maintain", "write"].includes(String(permission.permission)))
             throw new AppError("scm_permission", "GitHub permission denied");
         }
-        const publicBaseUrl =
-          (await config.getPublicBaseUrl?.().catch(() => null)) ?? config.publicBaseUrl ?? null;
+        const publicBaseUrl = await resolvePublicBaseUrl();
         const useSvgBadges = isPublicCamoReachableUrl(publicBaseUrl);
         const synthesizedFiles = output.mergeSignal?.fileGrades.map((fg) => ({
           path: fg.path,
@@ -1273,8 +1346,9 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       signal = AbortSignal.timeout(10_000),
     ): Promise<void> {
       if (!run.headSha) return;
+      let shouldFallback = false;
       try {
-        await api(
+        const created = await api(
           run,
           `${base(run)}/check-runs`,
           signal,
@@ -1298,40 +1372,117 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
               : {}),
           },
           true,
-        ).then(async (raw) => {
-          if (status !== "completed" || !outcome?.annotations?.length) return;
-          if (outcome.annotations.length <= 50) return;
+        );
+        // `allow404` returns null on HTTP 404; HTTP 403 throws `scm_permission`.
+        if (created === null) {
+          shouldFallback = true;
+        } else if (
+          status === "completed" &&
+          outcome?.annotations &&
+          outcome.annotations.length > 50
+        ) {
           const checkRunId =
-            raw && typeof raw === "object" && !Array.isArray(raw)
-              ? (raw as Record<string, unknown>).id
+            typeof created === "object" && !Array.isArray(created)
+              ? (created as Record<string, unknown>).id
               : undefined;
-          if (typeof checkRunId !== "number" && typeof checkRunId !== "string") return;
-          for (let offset = 50; offset < outcome.annotations.length; offset += 50) {
-            const batch = outcome.annotations.slice(offset, offset + 50);
-            try {
-              await api(
-                run,
-                `${base(run)}/check-runs/${encodeURIComponent(String(checkRunId))}`,
-                signal,
-                "PATCH",
-                {
-                  output: {
-                    title: outcome.title.slice(0, 140),
-                    summary: outcome.summary.slice(0, 8_000),
-                    annotations: batch,
+          if (typeof checkRunId === "number" || typeof checkRunId === "string") {
+            for (let offset = 50; offset < outcome.annotations.length; offset += 50) {
+              const batch = outcome.annotations.slice(offset, offset + 50);
+              try {
+                await api(
+                  run,
+                  `${base(run)}/check-runs/${encodeURIComponent(String(checkRunId))}`,
+                  signal,
+                  "PATCH",
+                  {
+                    output: {
+                      title: outcome.title.slice(0, 140),
+                      summary: outcome.summary.slice(0, 8_000),
+                      annotations: batch,
+                    },
                   },
-                },
-                true,
-              );
-            } catch {
-              break;
+                  true,
+                );
+              } catch {
+                break;
+              }
             }
           }
-        });
+        }
+      } catch (error) {
+        if (error instanceof AppError && error.code === "scm_permission") {
+          shouldFallback = true;
+        }
+      }
+      if (!shouldFallback) return;
+      try {
+        const publicBaseUrl = await resolvePublicBaseUrl();
+        await api(
+          run,
+          `${base(run)}/statuses/${encodeURIComponent(run.headSha)}`,
+          signal,
+          "POST",
+          buildCommitStatusPayload(status, outcome, publicBaseUrl),
+        );
       } catch {
-        // Check Runs require optional Checks:write permission; degrade gracefully if ungranted.
+        // Check Runs and Commit Statuses require optional write scopes; degrade gracefully if ungranted.
       }
     },
+  };
+}
+
+type CommitStatusPayload = {
+  state: "pending" | "success" | "failure" | "error";
+  context: string;
+  description: string;
+  target_url?: string;
+};
+
+const CONCLUSION_STATUS_STATE: Record<CheckRunOutcome["conclusion"], CommitStatusPayload["state"]> =
+  {
+    success: "success",
+    neutral: "success",
+    failure: "failure",
+    cancelled: "error",
+  };
+
+function resolveCommitStatusTargetUrl(rawUrl: string | null | undefined): string | undefined {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed || !trimmed.startsWith("https://")) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== "https:" || host === "localhost" || host.endsWith(".localhost")) {
+      return undefined;
+    }
+    return `${trimmed.replace(/\/+$/, "")}/#reviews`;
+  } catch {
+    return undefined;
+  }
+}
+
+function buildCommitStatusPayload(
+  status: "in_progress" | "completed",
+  outcome?: CheckRunOutcome,
+  publicBaseUrl?: string | null,
+): CommitStatusPayload {
+  const state: CommitStatusPayload["state"] =
+    status === "in_progress"
+      ? "pending"
+      : outcome
+        ? CONCLUSION_STATUS_STATE[outcome.conclusion]
+        : "success";
+  const description = (
+    status === "in_progress"
+      ? "Strivon review in progress"
+      : outcome?.title.trim() || "Strivon review completed"
+  ).slice(0, 140);
+  const targetUrl = resolveCommitStatusTargetUrl(publicBaseUrl);
+  return {
+    state,
+    context: "strivon/review",
+    description,
+    ...(targetUrl ? { target_url: targetUrl } : {}),
   };
 }
 
@@ -1344,10 +1495,27 @@ function readPR(raw: unknown) {
   const headId = integer(hr.id),
     baseId = integer(br.id);
   if (p.state !== "open" && p.state !== "closed") throw malformed();
+  const user =
+    typeof p.user === "object" && p.user !== null && !Array.isArray(p.user)
+      ? (p.user as Record<string, unknown>)
+      : null;
+  const labels = Array.isArray(p.labels)
+    ? p.labels
+        .filter(
+          (entry): entry is Record<string, unknown> =>
+            typeof entry === "object" && entry !== null && !Array.isArray(entry),
+        )
+        .map((entry) => entry.name)
+        .filter((name): name is string => typeof name === "string" && name.length > 0)
+    : [];
   return {
     headSha: string(head.sha),
     baseSha: string(base.sha),
     headBranch: typeof head.ref === "string" && head.ref ? head.ref : null,
+    baseBranch: typeof base.ref === "string" && base.ref ? base.ref : null,
+    authorLogin: typeof user?.login === "string" && user.login ? user.login : null,
+    authorType: typeof user?.type === "string" && user.type ? user.type : null,
+    labels,
     title: string(p.title),
     body: p.body === null ? "" : string(p.body, true),
     state: p.state as "open" | "closed",
@@ -1389,6 +1557,17 @@ function encodeRepoPath(value: string): string {
 
 export function addedLines(patch: string): number[] {
   return parsePatchHunks(patch).changedLines;
+}
+
+function expandedHunkByteLength(hunk: ExpandedHunkContext): number {
+  let bytes = 0;
+  for (const entry of hunk.beforeLines) {
+    bytes += Buffer.byteLength(entry.text, "utf8") + 16;
+  }
+  for (const entry of hunk.afterLines ?? []) {
+    bytes += Buffer.byteLength(entry.text, "utf8") + 16;
+  }
+  return bytes;
 }
 
 function record(value: unknown): Record<string, unknown> {
