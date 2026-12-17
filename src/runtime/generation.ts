@@ -23,7 +23,7 @@ import type {
 import { runBoundedAgentLoop } from "./agent-loop.ts";
 import { endpoint, invalid, type ModelConfig } from "./config.ts";
 import { generatePrDiagram } from "./diagram/generator.ts";
-import { groupFilesForReview } from "./diff-context.ts";
+import { buildTestContextSummary, groupFilesForReview } from "./diff-context.ts";
 import {
   cleanHtmlComments,
   parseAndAnchorReview,
@@ -279,6 +279,14 @@ async function generateReview(options: {
   } = options;
 
   const riskProfile = buildRiskProfile(snapshot.files);
+  const relatedTests =
+    snapshot.files.length > 0 && !signal.aborted
+      ? await buildTestContextSummary({
+          files: snapshot.files,
+          repoTools: snapshot.repoTools,
+          signal,
+        }).catch(() => "")
+      : "";
   if (hasTools && !snapshot.impactSummary && snapshot.files.length > 0 && !signal.aborted) {
     const impact = await buildSymbolImpactSummary({
       files: snapshot.files,
@@ -313,7 +321,13 @@ async function generateReview(options: {
 
   if (bundles.length === 0) {
     // PR had only ignored files (e.g. lockfiles/assets). Run single metadata-level summary cleanly.
-    const packed = formatContextPrompt({ run, snapshot, files: [], budgetBytes: budget });
+    const packed = formatContextPrompt({
+      run,
+      snapshot,
+      files: [],
+      budgetBytes: budget,
+      relatedTests,
+    });
     const res = await runBoundedAgentLoop({
       model,
       complete,
@@ -346,6 +360,7 @@ async function generateReview(options: {
         files: bundleFiles,
         budgetBytes: budget,
         bundleLabel,
+        relatedTests,
       });
       if (
         Buffer.byteLength(packed.text, "utf8") > budget ||

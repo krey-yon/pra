@@ -1,4 +1,4 @@
-import type { SnapshotFile } from "../execution/contracts.ts";
+import type { RepoToolGateway, SnapshotFile } from "../execution/contracts.ts";
 import { matchGlob } from "./repo-policy.ts";
 
 const lockfileNames = new Set([
@@ -191,6 +191,63 @@ export function formatNumberedPatch(patch: string): string {
   return out.join("\n");
 }
 
+export function isTestFilePath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return (
+    /\.(test|spec)\.[cm]?[jt]sx?$/.test(lower) ||
+    /_test\.(go|py|rs)$/.test(lower) ||
+    lower.includes("/__tests__/") ||
+    lower.startsWith("tests/") ||
+    /(^|\/)test_[^/]+\.[a-z0-9]+$/.test(lower)
+  );
+}
+
+/** Normalized basename stem used to pair source and test files (foo.ts <-> foo.test.ts/test_foo.py). */
+export function testStem(path: string): string {
+  const base = (path.split("/").pop() ?? path).toLowerCase();
+  const dot = base.lastIndexOf(".");
+  let name = dot > 0 ? base.slice(0, dot) : base;
+  name = name
+    .replace(/^test_/, "")
+    .replace(/\.(test|spec)$/, "")
+    .replace(/_test$/, "")
+    .replace(/^test_/, "");
+  return name;
+}
+
+function moduleKeyFor(path: string): string {
+  const parts = path.split("/");
+  return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : (parts[0] ?? "root");
+}
+
+/** Groups a changed source file and its matching changed test file into one atomic unit. */
+function buildPairUnits(files: readonly SnapshotFile[]): SnapshotFile[][] {
+  const groups = new Map<string, SnapshotFile[]>();
+  for (const file of files) {
+    const stem = testStem(file.path);
+    const list = groups.get(stem) ?? [];
+    list.push(file);
+    groups.set(stem, list);
+  }
+  const consumed = new Set<SnapshotFile>();
+  const units: SnapshotFile[][] = [];
+  for (const file of files) {
+    if (consumed.has(file)) continue;
+    const group = groups.get(testStem(file.path)) ?? [file];
+    const source = group.find((candidate) => !isTestFilePath(candidate.path));
+    const tests = group.filter((candidate) => isTestFilePath(candidate.path));
+    if (source && tests.length > 0) {
+      const unit = [source, ...tests];
+      for (const member of unit) consumed.add(member);
+      units.push(unit);
+    } else {
+      consumed.add(file);
+      units.push([file]);
+    }
+  }
+  return units;
+}
+
 function filePriorityScore(file: SnapshotFile): number {
   const lower = file.path.toLowerCase();
   const isDoc =
@@ -198,11 +255,7 @@ function filePriorityScore(file: SnapshotFile): number {
     lower.endsWith(".txt") ||
     lower.startsWith("docs/") ||
     lower.includes("/docs/");
-  const isTest =
-    /\.(test|spec)\.[cm]?[jt]sx?$/.test(lower) ||
-    /_test\.(go|py|rs)$/.test(lower) ||
-    lower.includes("/__tests__/") ||
-    lower.startsWith("tests/");
+  const isTest = isTestFilePath(lower);
   const isSecurityOrMigration =
     lower.includes("auth") ||
     lower.includes("security") ||
@@ -237,13 +290,12 @@ export function groupFilesForReview(
     return [[...files]];
   }
 
-  // Group by 2-segment module key (e.g. `src/runtime`, `site/src`) while pairing test/impl if adjacent.
-  const buckets = new Map<string, SnapshotFile[]>();
-  for (const file of files) {
-    const parts = file.path.split("/");
-    const key = parts.length >= 2 ? `${parts[0]}/${parts[1]}` : (parts[0] ?? "root");
+  // Group by 2-segment module key (e.g. `src/runtime`, `site/src`) while keeping paired test/impl together.
+  const buckets = new Map<string, SnapshotFile[][]>();
+  for (const unit of buildPairUnits(files)) {
+    const key = moduleKeyFor(unit[0]!.path);
     const list = buckets.get(key) ?? [];
-    list.push(file);
+    list.push(unit);
     buckets.set(key, list);
   }
 
@@ -252,20 +304,125 @@ export function groupFilesForReview(
   let currentBytes = 0;
 
   for (const group of buckets.values()) {
-    for (const file of group) {
-      const size = Math.max(512, Buffer.byteLength(file.patch, "utf8"));
+    for (const unit of group) {
+      const unitBytes = unit.reduce(
+        (sum, file) => sum + Math.max(512, Buffer.byteLength(file.patch, "utf8")),
+        0,
+      );
       const wouldExceed =
-        current.length >= maxFilesPerBundle ||
-        (current.length > 0 && currentBytes + size > maxBundleBytes);
+        current.length + unit.length > maxFilesPerBundle ||
+        (current.length > 0 && currentBytes + unitBytes > maxBundleBytes);
       if (wouldExceed) {
-        bundles.push(current);
+        if (current.length > 0) bundles.push(current);
         current = [];
         currentBytes = 0;
       }
-      current.push(file);
-      currentBytes += size;
+      if (unit.length > maxFilesPerBundle || unitBytes > maxBundleBytes) {
+        // Never split a paired source/test unit even if it alone exceeds bundle budgets.
+        if (current.length > 0) {
+          bundles.push(current);
+          current = [];
+          currentBytes = 0;
+        }
+        bundles.push(unit);
+        continue;
+      }
+      current.push(...unit);
+      currentBytes += unitBytes;
     }
   }
   if (current.length > 0) bundles.push(current);
   return bundles;
+}
+
+export type RelatedTestEntry = { path: string; headers: string[]; changed: boolean };
+
+function extractTestHeaders(text: string): string[] {
+  const headers: string[] = [];
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.replace(/^\s*\d+\s*\|\s?/, "").trim();
+    const match = /^(?:describe|it|test)(?:\.(?:only|skip|each))?\s*\(\s*(['"`])(.{2,120}?)\1/.exec(
+      line,
+    );
+    if (match?.[2]) {
+      const header = match[2].trim();
+      if (!headers.includes(header)) headers.push(header);
+      if (headers.length >= 8) break;
+    }
+  }
+  return headers;
+}
+
+function testPathCandidates(sourcePath: string): string[] {
+  const dir = sourcePath.includes("/") ? sourcePath.slice(0, sourcePath.lastIndexOf("/")) : "";
+  const base = (sourcePath.split("/").pop() ?? sourcePath).replace(/\.[^.]+$/, "");
+  const prefix = dir ? `${dir}/` : "";
+  const stem = testStem(sourcePath);
+  return [
+    `${prefix}${base}.test.ts`,
+    `${prefix}${base}.spec.ts`,
+    `${prefix}${base}.test.tsx`,
+    `${prefix}${base}.spec.tsx`,
+    `${prefix}__tests__/${base}.test.ts`,
+    `${prefix}${base}_test.ts`,
+    `tests/test_${stem}.py`,
+    `tests/${stem}_test.py`,
+  ];
+}
+
+/**
+ * Lightweight PR-time test pairing pass: resolves changed sibling test files and extracts
+ * describe/it/test headers into a concise prompt summary.
+ */
+export async function buildTestContextSummary(options: {
+  files: readonly SnapshotFile[];
+  repoTools?: RepoToolGateway | undefined;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { files, repoTools, signal } = options;
+  const sourceFiles = files.filter((file) => !isTestFilePath(file.path));
+  const changedTests = files.filter((file) => isTestFilePath(file.path));
+  if (sourceFiles.length === 0) return "";
+  const entries: RelatedTestEntry[] = [];
+
+  for (const source of sourceFiles.slice(0, 6)) {
+    const stem = testStem(source.path);
+    const pairedChanged = changedTests.filter((test) => testStem(test.path) === stem);
+    if (pairedChanged.length > 0) {
+      for (const test of pairedChanged.slice(0, 2)) {
+        entries.push({
+          path: test.path,
+          headers: extractTestHeaders(test.patch),
+          changed: true,
+        });
+      }
+      continue;
+    }
+    if (!repoTools || signal?.aborted) continue;
+    const candidates = testPathCandidates(source.path);
+    let found = 0;
+    for (const candidate of candidates) {
+      if (found >= 2 || entries.length >= 12) break;
+      if (signal?.aborted) break;
+      try {
+        const res = await repoTools.readFile(candidate, "head", 1, 140, signal);
+        if (!res) continue;
+        entries.push({
+          path: candidate,
+          headers: extractTestHeaders(res.content),
+          changed: false,
+        });
+        found++;
+      } catch {
+        // Test context is best-effort; never fail the review run.
+      }
+    }
+  }
+
+  if (entries.length === 0) return "";
+  const lines = entries.map((entry) => {
+    const headerText = entry.headers.length ? `: ${entry.headers.join("; ")}` : "";
+    return `- ${entry.path}${entry.changed ? " (in PR diff)" : ""}${headerText}`;
+  });
+  return lines.join("\n").slice(0, 2_500);
 }
