@@ -145,6 +145,7 @@ export type RepoRule = {
   patternKey: string;
   ruleText: string;
   hitCount: number;
+  pathGlobs?: string[];
 };
 export type PrMemoryContext = {
   prFindings: RememberedFinding[];
@@ -262,7 +263,10 @@ export interface GenerationGateway {
   generate(run: Run, snapshot: Snapshot, signal: AbortSignal): Promise<GeneratedOutput>;
 }
 export interface MemoryGateway {
-  loadContext(run: Run): Promise<PrMemoryContext>;
+  loadContext(
+    run: Run,
+    changedFiles?: readonly Pick<SnapshotFile, "path">[],
+  ): Promise<PrMemoryContext>;
   recordReview(
     run: Run,
     headSha: string,

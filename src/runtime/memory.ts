@@ -11,6 +11,8 @@ import type {
   SnapshotFile,
 } from "../execution/contracts.ts";
 import { extractRightLineContents } from "./diff-context.ts";
+import { matchGlob } from "./repo-policy.ts";
+import { scopeGlobForPath } from "./rules.ts";
 
 const stopWords = new Set([
   "the",
@@ -159,7 +161,10 @@ export class PostgresAgentMemory implements MemoryGateway {
     this.pool = pool;
   }
 
-  async loadContext(run: Run): Promise<PrMemoryContext> {
+  async loadContext(
+    run: Run,
+    changedFiles?: readonly Pick<SnapshotFile, "path">[],
+  ): Promise<PrMemoryContext> {
     const scope = [run.sourceHost, run.installationId, run.owner, run.repository];
     const [prRows, ruleRows] = await Promise.all([
       this.pool.query<{
@@ -187,11 +192,12 @@ export class PostgresAgentMemory implements MemoryGateway {
         pattern_key: string;
         rule_text: string;
         hit_count: number;
+        path_globs: string[] | null;
       }>(
-        `SELECT kind,pattern_key,rule_text,hit_count
+        `SELECT kind,pattern_key,rule_text,hit_count,path_globs
          FROM strivon.repo_memory
          WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND active=true
-         ORDER BY hit_count DESC,updated_at DESC LIMIT 20`,
+         ORDER BY hit_count DESC,updated_at DESC LIMIT 50`,
         scope,
       ),
     ]);
@@ -210,12 +216,16 @@ export class PostgresAgentMemory implements MemoryGateway {
         externalCommentId: row.external_comment_id,
         threadNodeId: row.thread_node_id,
       })),
-      repoRules: ruleRows.rows.map((row) => ({
-        kind: row.kind,
-        patternKey: row.pattern_key,
-        ruleText: row.rule_text,
-        hitCount: row.hit_count,
-      })),
+      repoRules: rankScopedRepoRules(
+        ruleRows.rows.map((row) => ({
+          kind: row.kind,
+          patternKey: row.pattern_key,
+          ruleText: row.rule_text,
+          hitCount: row.hit_count,
+          pathGlobs: row.path_globs ?? [],
+        })),
+        changedFiles?.map((file) => file.path) ?? [],
+      ),
     };
   }
 
@@ -462,18 +472,20 @@ export class PostgresAgentMemory implements MemoryGateway {
     const repoScope = [run.sourceHost, run.installationId, run.owner, run.repository];
     if (intent.kind === "remember") {
       const key = normalizePatternKey(intent.ruleText);
+      const pathGlobs = run.commentPath ? [scopeGlobForPath(run.commentPath)] : [];
       await this.pool.query(
         `INSERT INTO strivon.repo_memory
-         (source_host,installation_id,owner,repository,kind,pattern_key,rule_text,source_pr_number,source_actor)
-         VALUES($1,$2,$3,$4,'convention',$5,$6,$7,$8)
+         (source_host,installation_id,owner,repository,kind,pattern_key,rule_text,source_pr_number,source_actor,path_globs)
+         VALUES($1,$2,$3,$4,'convention',$5,$6,$7,$8,$9::text[])
          ON CONFLICT ON CONSTRAINT repo_memory_identity DO UPDATE SET
            rule_text=EXCLUDED.rule_text,
            source_pr_number=EXCLUDED.source_pr_number,
            source_actor=EXCLUDED.source_actor,
+           path_globs=EXCLUDED.path_globs,
            hit_count=strivon.repo_memory.hit_count+1,
            active=true,
            updated_at=clock_timestamp()`,
-        [...repoScope, key, intent.ruleText, run.prNumber, run.actor],
+        [...repoScope, key, intent.ruleText, run.prNumber, run.actor, pathGlobs],
       );
       return {
         handled: true,
@@ -528,15 +540,17 @@ export class PostgresAgentMemory implements MemoryGateway {
         );
         const ruleText = `Avoid flagging \`${run.commentPath}\` pattern dismissed on PR #${run.prNumber}: ${intent.reason}`;
         const key = normalizePatternKey(`${run.commentPath} ${intent.reason}`);
+        const pathGlobs = run.commentPath ? [scopeGlobForPath(run.commentPath)] : [];
         await this.pool.query(
           `INSERT INTO strivon.repo_memory
-           (source_host,installation_id,owner,repository,kind,pattern_key,rule_text,source_pr_number,source_actor)
-           VALUES($1,$2,$3,$4,'suppression',$5,$6,$7,$8)
+           (source_host,installation_id,owner,repository,kind,pattern_key,rule_text,source_pr_number,source_actor,path_globs)
+           VALUES($1,$2,$3,$4,'suppression',$5,$6,$7,$8,$9::text[])
            ON CONFLICT ON CONSTRAINT repo_memory_identity DO UPDATE SET
+             path_globs=EXCLUDED.path_globs,
              hit_count=strivon.repo_memory.hit_count+1,
              active=true,
              updated_at=clock_timestamp()`,
-          [...repoScope, key, ruleText.slice(0, 500), run.prNumber, run.actor],
+          [...repoScope, key, ruleText.slice(0, 500), run.prNumber, run.actor, pathGlobs],
         );
       }
       // Also let an in-thread reply answer briefly if it wasn't just "/remember" or "/forget"
@@ -562,4 +576,27 @@ function bodyTokenOverlap(a: string, b: string): number {
   let shared = 0;
   for (const word of setA) if (setB.has(word)) shared++;
   return shared / Math.min(setA.size, setB.size);
+}
+
+function rankScopedRepoRules(rules: RepoRule[], changedPaths: readonly string[]): RepoRule[] {
+  const hasChangedPaths = changedPaths.length > 0;
+  const scopedMatch = (rule: RepoRule): boolean => {
+    const globs = rule.pathGlobs ?? [];
+    if (globs.length === 0) return false;
+    if (!hasChangedPaths) return true;
+    return globs.some((glob) => changedPaths.some((filePath) => matchGlob(glob, filePath)));
+  };
+  const visible = rules.filter((rule) => {
+    const globs = rule.pathGlobs ?? [];
+    return globs.length === 0 || !hasChangedPaths || scopedMatch(rule);
+  });
+  return visible
+    .map((rule, index) => ({ rule, index, match: scopedMatch(rule) ? 1 : 0 }))
+    .sort((a, b) => {
+      if (a.match !== b.match) return b.match - a.match;
+      if (a.rule.hitCount !== b.rule.hitCount) return b.rule.hitCount - a.rule.hitCount;
+      return a.index - b.index;
+    })
+    .slice(0, 20)
+    .map((entry) => entry.rule);
 }

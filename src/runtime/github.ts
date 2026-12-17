@@ -17,6 +17,7 @@ import type {
 import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "./diff-context.ts";
 import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
+import { parseRuleMarkdown, ruleAppliesToPaths } from "./rules.ts";
 import { isPublicCamoReachableUrl } from "./visuals/badges.ts";
 
 export type GithubConfig = {
@@ -188,6 +189,44 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     if (decoded.byteLength > maxBytes || decoded.includes(0))
       return { content: "", oversized: true };
     return { content: decoded.toString("utf8"), oversized: false };
+  }
+
+  async function listBaseDirectory(
+    run: Run,
+    path: string,
+    ref: string,
+    signal: AbortSignal,
+  ): Promise<{ name: string; type: "file" | "dir"; path: string }[]> {
+    if (!safePath(path)) return [];
+    try {
+      const raw = await api(
+        run,
+        `${base(run)}/contents/${encodeRepoPath(path)}?ref=${encodeURIComponent(ref)}`,
+        signal,
+        "GET",
+        undefined,
+        true,
+      );
+      if (!Array.isArray(raw)) return [];
+      const entries: { name: string; type: "file" | "dir"; path: string }[] = [];
+      for (const item of raw.slice(0, 100)) {
+        if (!item || typeof item !== "object") continue;
+        const entry = item as Record<string, unknown>;
+        if (
+          typeof entry.name === "string" &&
+          typeof entry.path === "string" &&
+          (entry.type === "file" || entry.type === "dir") &&
+          !entry.name.includes("/") &&
+          entry.name !== "." &&
+          entry.name !== ".."
+        ) {
+          entries.push({ name: entry.name, type: entry.type, path: entry.path });
+        }
+      }
+      return entries;
+    } catch {
+      return [];
+    }
   }
 
   async function safeOptionalArray(
@@ -575,6 +614,30 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       }
       if (repoPolicy.extraInstructions) {
         trustedInstructions += `\n[.strivon.yml @ ${current.baseSha.slice(0, 7)}]\n${repoPolicy.extraInstructions}`;
+      }
+
+      // Path-scoped rules from baseSha `.strivon/rules/*.md` (frontmatter globs/alwaysApply).
+      const changedPaths = files.map((file) => file.path);
+      if (changedPaths.length > 0) {
+        const ruleEntries = (
+          await listBaseDirectory(run, ".strivon/rules", current.baseSha, signal)
+        )
+          .filter((entry) => entry.type === "file" && entry.name.toLowerCase().endsWith(".md"))
+          .slice(0, 20);
+        let ruleBudget = 6_000;
+        for (const entry of ruleEntries) {
+          if (ruleBudget <= 0) break;
+          const rulePath = `.strivon/rules/${entry.name}`;
+          const res = await readBaseTextFile(run, rulePath, current.baseSha, signal, 8_000);
+          if (!res || res.oversized || !res.content.trim()) continue;
+          const rule = parseRuleMarkdown(rulePath, res.content);
+          if (!ruleAppliesToPaths(rule, changedPaths)) continue;
+          const clipped = rule.body.slice(0, ruleBudget);
+          ruleBudget -= clipped.length;
+          if (clipped.trim()) {
+            trustedInstructions += `\n[${rule.path} @ ${current.baseSha.slice(0, 7)}]\n${clipped}`;
+          }
+        }
       }
 
       // Enrich with commit messages, prior review comments, and CI check status (all optional/safe).

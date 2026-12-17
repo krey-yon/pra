@@ -173,7 +173,7 @@ async function performRun(
           usage: null,
         });
       } else {
-        snapshot.memory = await deps.memory.loadContext(run).catch(() => ({
+        snapshot.memory = await deps.memory.loadContext(run, snapshot.files).catch(() => ({
           prFindings: [],
           repoRules: [],
         }));
