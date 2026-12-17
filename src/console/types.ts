@@ -30,6 +30,7 @@ export type Repository = {
   defaultBranch: string;
   description: string | null;
   enabled: boolean;
+  approvalMode?: "forks" | "none" | "all";
 };
 export type ConsoleOptions = {
   pool: import("pg").Pool;

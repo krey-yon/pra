@@ -21,6 +21,8 @@ type RunRow = {
   attempts: number;
   owner_token: string;
   fence: string;
+  approved_by?: string | null;
+  approved_at?: Date | string | null;
 };
 type PublicationRow = {
   id: string;
@@ -506,6 +508,100 @@ export class ExecutionStore {
     );
   }
 
+  async repositoryApprovalMode(run: Run): Promise<"forks" | "none" | "all"> {
+    const result = await this.pool.query<{ approval_mode: string }>(
+      `SELECT approval_mode FROM strivon.console_repository
+       WHERE installation_id=$1 AND owner=$2 AND name=$3 ORDER BY synced_at DESC LIMIT 1`,
+      [run.installationId, run.owner, run.repository],
+    );
+    const mode = result.rows[0]?.approval_mode;
+    return mode === "none" || mode === "all" ? mode : "forks";
+  }
+
+  async recordForkApproval(runId: string, actor: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE strivon.review_run SET approved_by=$2,approved_at=clock_timestamp() WHERE id=$1`,
+      [runId, actor.slice(0, 300)],
+    );
+  }
+
+  async approveHeldRun(
+    orgId: string,
+    runId: string,
+    actor: string,
+  ): Promise<{ approved: true; runId: string }> {
+    if (!/^[a-f0-9-]{36}$/i.test(runId) || !actor.trim()) {
+      throw new AppError("run_not_found", "review run not found");
+    }
+    return inTransaction(this.pool, async (client) => {
+      const found = await client.query<{ id: string; status: RunStatus }>(
+        `SELECT r.id,r.status FROM strivon.review_run r
+         WHERE r.id=$2 AND EXISTS (
+           SELECT 1 FROM strivon.console_repository cr
+           WHERE cr.org_id=$1 AND cr.installation_id=r.installation_id
+             AND cr.owner=r.owner AND cr.name=r.repository
+         ) FOR UPDATE OF r`,
+        [orgId, runId],
+      );
+      const row = found.rows[0];
+      if (!row) throw new AppError("run_not_found", "review run not found");
+      if (row.status !== "held") {
+        throw new AppError("run_not_held", "Only held runs can be approved or declined.");
+      }
+      const updated = await client.query(
+        `UPDATE strivon.review_run
+         SET status='queued',approved_by=$2,approved_at=clock_timestamp(),
+             last_error_code=NULL,terminal_at=NULL,published_at=NULL,
+             attempts=0,owner_token=NULL,lease_expires_at=NULL,schedule_after=clock_timestamp()
+         WHERE id=$1 AND status='held'`,
+        [runId, actor.slice(0, 300)],
+      );
+      if (updated.rowCount !== 1) {
+        throw new AppError("run_not_held", "Only held runs can be approved or declined.");
+      }
+      await event(client, runId, "approved", { approvedBy: actor.slice(0, 300) });
+      return { approved: true as const, runId };
+    });
+  }
+
+  async declineHeldRun(
+    orgId: string,
+    runId: string,
+    actor: string,
+  ): Promise<{ declined: true; runId: string }> {
+    if (!/^[a-f0-9-]{36}$/i.test(runId) || !actor.trim()) {
+      throw new AppError("run_not_found", "review run not found");
+    }
+    return inTransaction(this.pool, async (client) => {
+      const found = await client.query<{ id: string; status: RunStatus }>(
+        `SELECT r.id,r.status FROM strivon.review_run r
+         WHERE r.id=$2 AND EXISTS (
+           SELECT 1 FROM strivon.console_repository cr
+           WHERE cr.org_id=$1 AND cr.installation_id=r.installation_id
+             AND cr.owner=r.owner AND cr.name=r.repository
+         ) FOR UPDATE OF r`,
+        [orgId, runId],
+      );
+      const row = found.rows[0];
+      if (!row) throw new AppError("run_not_found", "review run not found");
+      if (row.status !== "held") {
+        throw new AppError("run_not_held", "Only held runs can be approved or declined.");
+      }
+      const updated = await client.query(
+        `UPDATE strivon.review_run
+         SET status='superseded',last_error_code='fork_declined',terminal_at=clock_timestamp(),
+             owner_token=NULL,lease_expires_at=NULL
+         WHERE id=$1 AND status='held'`,
+        [runId],
+      );
+      if (updated.rowCount !== 1) {
+        throw new AppError("run_not_held", "Only held runs can be approved or declined.");
+      }
+      await event(client, runId, "declined", { actor: actor.slice(0, 300) });
+      return { declined: true as const, runId };
+    });
+  }
+
   /**
    * Requeues a failed or held run for fresh execution. Completed, publishing, and
    * reconciling runs are never replayable.
@@ -627,6 +723,13 @@ function mapRun(row: RunRow): Run {
     headSha: row.head_sha,
     output: row.output,
     attempts: row.attempts,
+    approvedBy: row.approved_by ?? null,
+    approvedAt:
+      row.approved_at instanceof Date
+        ? row.approved_at.toISOString()
+        : typeof row.approved_at === "string"
+          ? row.approved_at
+          : null,
   };
 }
 function mapPublication(row: PublicationRow): Publication {

@@ -50,6 +50,16 @@ const EVENTS: Record<string, { label: string; tone: EventTone; description: stri
     tone: "warning",
     description: "GitHub publication could not be confirmed. The worker will reconcile the result.",
   },
+  approved: {
+    label: "Run approved",
+    tone: "success",
+    description: "A maintainer approved this held fork run and returned it to the queue.",
+  },
+  declined: {
+    label: "Run declined",
+    tone: "warning",
+    description: "A maintainer declined this held fork run.",
+  },
   throttled: {
     label: "Run throttled",
     tone: "warning",

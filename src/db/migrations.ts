@@ -20,6 +20,7 @@ const migrationFiles = [
   "0013_fallback_chains.sql",
   "0014_utility_routing.sql",
   "0015_repo_limits.sql",
+  "0016_fork_approval.sql",
 ] as const;
 const migrationLock = "736498237401";
 

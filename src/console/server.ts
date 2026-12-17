@@ -370,6 +370,17 @@ export class ConsoleServer {
       this.json(res, 200, { budget: await this.store.budget(org) });
       return;
     }
+    if (method === "POST" && path === "/api/repositories/approval-mode") {
+      const data = await body(req);
+      const githubId = field(data, "githubId", 30);
+      const approvalMode = field(data, "approvalMode", 20);
+      if (!/^[0-9]{1,30}$/.test(githubId)) throw invalid("Select a valid repository.");
+      if (approvalMode !== "forks" && approvalMode !== "none" && approvalMode !== "all")
+        throw invalid("Choose forks, none, or all approval mode.");
+      await this.store.saveRepositoryApprovalMode(org, githubId, approvalMode);
+      this.json(res, 200, { repositories: await this.store.repositories(org) });
+      return;
+    }
     if (method === "POST" && path === "/api/repositories/budget") {
       const data = await body(req);
       const githubId = field(data, "githubId", 30);
@@ -597,6 +608,16 @@ export class ConsoleServer {
     if (method === "GET" && timeline) {
       const runId = timeline[1]!.toLowerCase();
       this.json(res, 200, { runId, events: await this.queries.runTimeline(org, runId) });
+      return;
+    }
+    const approve = /^\/api\/reviews\/([a-f0-9-]{36})\/(approve|decline)$/i.exec(path);
+    if (method === "POST" && approve) {
+      const runId = approve[1]!.toLowerCase();
+      const result =
+        approve[2]!.toLowerCase() === "approve"
+          ? await this.execution.approveHeldRun(org, runId, session.user.email)
+          : await this.execution.declineHeldRun(org, runId, session.user.email);
+      this.json(res, 200, result);
       return;
     }
     const replay = /^\/api\/reviews\/([a-f0-9-]{36})\/replay$/i.exec(path);

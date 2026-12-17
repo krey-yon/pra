@@ -164,6 +164,7 @@ export function ReviewRunDrawer({
   const [timelineError, setTimelineError] = useState("");
   const [replayBusy, setReplayBusy] = useState(false);
   const [replayMessage, setReplayMessage] = useState("");
+  const [decisionBusy, setDecisionBusy] = useState(false);
   const runId = run?.id ?? null;
 
   useEffect(() => {
@@ -243,6 +244,61 @@ export function ReviewRunDrawer({
               <KeyValueRow label="Last error" value={run.lastErrorCode} isCode />
             ) : null}
           </VStack>
+
+          {run.status === "held" && run.lastErrorCode === "approval_required" ? (
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Button
+                variant="primary"
+                size="sm"
+                isLoading={decisionBusy}
+                label="Approve fork run"
+                data-approve-run={run.id}
+                onClick={() => {
+                  setDecisionBusy(true);
+                  setReplayMessage("");
+                  void apiFetch(`/api/reviews/${encodeURIComponent(run.id)}/approve`, {
+                    method: "POST",
+                    body: {},
+                  })
+                    .then(() => {
+                      setReplayMessage("Fork run approved and queued.");
+                      onReplayed?.();
+                    })
+                    .catch((err) => {
+                      setReplayMessage(
+                        err instanceof Error ? err.message : "Could not approve run.",
+                      );
+                    })
+                    .finally(() => setDecisionBusy(false));
+                }}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                isLoading={decisionBusy}
+                label="Decline"
+                data-decline-run={run.id}
+                onClick={() => {
+                  setDecisionBusy(true);
+                  setReplayMessage("");
+                  void apiFetch(`/api/reviews/${encodeURIComponent(run.id)}/decline`, {
+                    method: "POST",
+                    body: {},
+                  })
+                    .then(() => {
+                      setReplayMessage("Fork run declined.");
+                      onReplayed?.();
+                    })
+                    .catch((err) => {
+                      setReplayMessage(
+                        err instanceof Error ? err.message : "Could not decline run.",
+                      );
+                    })
+                    .finally(() => setDecisionBusy(false));
+                }}
+              />
+            </HStack>
+          ) : null}
 
           {run.status === "failed" || run.status === "held" ? (
             <HStack gap={2} vAlign="center" wrap="wrap">

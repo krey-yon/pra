@@ -123,10 +123,33 @@ async function performRun(
     await store.finish(lease, "superseded", "head_changed_or_closed");
     return;
   }
-  // Fork approval needs its own durable policy. Until then all fork work is held.
-  if (snapshot.isFork || snapshot.draft) {
+  if (snapshot.draft) {
     await store.finish(lease, "held", "untrusted_fork_or_draft");
     return;
+  }
+  let precheckedCanExecute: boolean | undefined;
+  if (snapshot.isFork || snapshot.repoPolicy?.approvalMode === "all") {
+    const configuredMode =
+      snapshot.repoPolicy?.approvalMode ??
+      (store.repositoryApprovalMode
+        ? await store.repositoryApprovalMode(run).catch(() => "forks" as const)
+        : "forks");
+    const needsApproval = snapshot.isFork ? configuredMode !== "none" : configuredMode === "all";
+    if (needsApproval && !run.approvedBy) {
+      // Collaborator `/review` comments act as durable approval for fork PRs.
+      if (run.command === "review" && run.actor && run.dedupeKey.startsWith("comment:")) {
+        precheckedCanExecute = await deps.scm.canExecute(run, signal);
+        if (!precheckedCanExecute) {
+          await store.finish(lease, "held", "actor_permission_denied");
+          return;
+        }
+        await store.recordForkApproval?.(run.id, run.actor).catch(() => {});
+        run.approvedBy = run.actor;
+      } else {
+        await store.finish(lease, "held", "approval_required");
+        return;
+      }
+    }
   }
   let traceChain: Promise<void> = Promise.resolve();
   const traceSink = deps.recordRunEvent
@@ -168,7 +191,8 @@ async function performRun(
       return;
     }
   }
-  if (!(await deps.scm.canExecute(run, signal))) {
+  const canExecute = precheckedCanExecute ?? (await deps.scm.canExecute(run, signal));
+  if (!canExecute) {
     await store.finish(lease, "held", "actor_permission_denied");
     return;
   }
@@ -243,7 +267,7 @@ async function performRun(
     }
   }
   const head = await deps.scm.currentHead(run, signal);
-  if (!head.open || head.headSha !== run.headSha || head.isFork) {
+  if (!head.open || head.headSha !== run.headSha || (head.isFork && !run.approvedBy)) {
     await store.finish(lease, "superseded", "publication_head_changed");
     return;
   }

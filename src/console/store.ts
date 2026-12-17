@@ -28,6 +28,7 @@ type RepositoryRow = {
   default_branch: string;
   description: string | null;
   enabled: boolean;
+  approval_mode?: string | null;
 };
 
 /** Only host/internal code receives decrypted configurations. Public DTOs must be allowlisted. */
@@ -184,6 +185,20 @@ export class ConsoleStore {
       cooldownUntil: row.cooldown_until?.toISOString() ?? null,
       consecutiveFailures: row.consecutive_failures,
     }));
+  }
+  async saveRepositoryApprovalMode(
+    orgId: string,
+    githubId: string,
+    approvalMode: "forks" | "none" | "all",
+  ): Promise<void> {
+    if (!/^[0-9]{1,30}$/.test(githubId)) throw invalidRepositories();
+    if (!["forks", "none", "all"].includes(approvalMode)) throw invalidConfiguration();
+    const result = await this.pool.query(
+      `UPDATE strivon.console_repository SET approval_mode=$3
+       WHERE org_id=$1 AND github_id=$2`,
+      [orgId, githubId, approvalMode],
+    );
+    if (result.rowCount !== 1) throw invalidRepositories();
   }
   async saveFallbackConnections(
     orgId: string,
@@ -368,6 +383,8 @@ export class ConsoleStore {
       defaultBranch: row.default_branch,
       description: row.description,
       enabled: row.enabled,
+      approvalMode:
+        row.approval_mode === "none" || row.approval_mode === "all" ? row.approval_mode : "forks",
     }));
   }
   async syncRepositories(

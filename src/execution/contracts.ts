@@ -85,6 +85,7 @@ export type GeneratedOutput = {
     describeMode?: "comment" | "fenced_pr_body";
   };
 };
+export type RepoApprovalMode = "forks" | "none" | "all";
 export type Run = RunInput & {
   id: string;
   status: RunStatus;
@@ -92,6 +93,8 @@ export type Run = RunInput & {
   previousReviewedHead?: string | null;
   output: GeneratedOutput | null;
   attempts: number;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
 };
 export type RunLease = { run: Run; token: string; fence: number };
 export type SnapshotFile = {
@@ -148,6 +151,7 @@ export type RepoPolicy = {
   enableTriggerButtons?: boolean;
   commentMode?: "sticky" | "append";
   describeMode?: "comment" | "fenced_pr_body";
+  approvalMode?: RepoApprovalMode;
   autoDiagnoseCi?: boolean;
   excludedChecks?: string[];
 };

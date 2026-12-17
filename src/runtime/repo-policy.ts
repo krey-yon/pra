@@ -153,6 +153,9 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     } else if (key === "auto_diagnose_ci") {
       if (val === "true") policy.autoDiagnoseCi = true;
       else if (val === "false") policy.autoDiagnoseCi = false;
+    } else if (key === "approval_mode") {
+      const lower = unquote(val).toLowerCase();
+      if (lower === "forks" || lower === "none" || lower === "all") policy.approvalMode = lower;
     } else if (key === "comment_mode") {
       const lower = unquote(val).toLowerCase();
       if (lower === "sticky" || lower === "append") policy.commentMode = lower;

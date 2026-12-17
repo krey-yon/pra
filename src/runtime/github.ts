@@ -167,7 +167,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       !run.headSha ||
       current.headSha !== run.headSha ||
       current.state !== "open" ||
-      current.isFork ||
+      (current.isFork && !run.approvedBy) ||
       current.draft
     )
       throw new AppError("scm_stale_head", "PR is no longer eligible for publication");

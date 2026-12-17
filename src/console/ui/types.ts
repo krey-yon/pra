@@ -96,6 +96,7 @@ export interface RepositoryItem {
   defaultBranch: string;
   description: string;
   enabled: boolean;
+  approvalMode?: "forks" | "none" | "all";
 }
 
 export interface InstallationOption {
