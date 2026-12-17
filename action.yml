@@ -1,5 +1,8 @@
 name: "Strivon Review"
 description: "Run Strivon's PR review engine directly against the local git diff with zero database or webhook infrastructure."
+branding:
+  icon: "shield"
+  color: "orange"
 inputs:
   base:
     description: "Base git ref to diff against"
