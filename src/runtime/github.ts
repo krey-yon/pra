@@ -5,6 +5,7 @@ import type {
   BotReviewThread,
   CheckSummary,
   CiFailureContext,
+  LinkedIssue,
   PriorComment,
   Reconciliation,
   RememberedFinding,
@@ -24,6 +25,7 @@ import {
 import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
 import { parseRuleMarkdown, ruleAppliesToPaths } from "./rules.ts";
+import { boundLinkedIssues, extractIssueReferences } from "./linked-issues.ts";
 import { isPublicCamoReachableUrl } from "./visuals/badges.ts";
 import { actionsLogMaxBytes, readActionsLog } from "../github/surface/actions-log.ts";
 import { redactSecrets } from "../log/redact.ts";
@@ -948,6 +950,35 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         }
       }
 
+      const issueNumbers = extractIssueReferences(`${current.title}\n${current.body}`, 2);
+      const rawLinkedIssues: LinkedIssue[] = [];
+      for (const issueNumber of issueNumbers) {
+        if (rawLinkedIssues.length >= 2) break;
+        try {
+          const rawIssue = await api(
+            run,
+            `${base(run)}/issues/${issueNumber}`,
+            signal,
+            "GET",
+            undefined,
+            true,
+          );
+          if (!rawIssue || typeof rawIssue !== "object" || Array.isArray(rawIssue)) continue;
+          const issue = rawIssue as Record<string, unknown>;
+          if (issue.pull_request && typeof issue.pull_request === "object") continue;
+          if (typeof issue.title !== "string") continue;
+          rawLinkedIssues.push({
+            number: issueNumber,
+            title: issue.title.trim().slice(0, 200),
+            body: typeof issue.body === "string" ? issue.body.slice(0, 2_000) : "",
+            ...(typeof issue.state === "string" ? { state: issue.state.slice(0, 20) } : {}),
+          });
+        } catch {
+          // Linked issues are optional context; missing/private issues degrade cleanly.
+        }
+      }
+      const linkedIssues = boundLinkedIssues(rawLinkedIssues);
+
       const after = await pr(run, signal);
       if (after.headSha !== current.headSha || after.baseSha !== current.baseSha)
         throw new AppError("scm_stale_head", "PR changed during context retrieval");
@@ -963,6 +994,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         priorReviewComments,
         checkRuns,
         ...(ciFailures.length ? { ciFailures } : {}),
+        ...(linkedIssues.length ? { linkedIssues } : {}),
         repoPolicy,
         repoTools: buildRepoTools(run, current.headSha, current.baseSha, files),
       };

@@ -120,6 +120,12 @@ export type CheckSummary = {
   conclusion: string | null;
   title?: string;
 };
+export type LinkedIssue = {
+  number: number;
+  title: string;
+  body: string;
+  state?: string;
+};
 export type CiFailureContext = {
   name: string;
   conclusion: string;
@@ -208,6 +214,7 @@ export type Snapshot = {
   priorReviewComments?: PriorComment[];
   checkRuns?: CheckSummary[];
   ciFailures?: CiFailureContext[];
+  linkedIssues?: LinkedIssue[];
   repoPolicy?: RepoPolicy;
   memory?: PrMemoryContext;
   repoTools?: RepoToolGateway;
