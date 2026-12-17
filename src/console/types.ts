@@ -18,6 +18,7 @@ export type SavedConfiguration = {
   completedAt: string | null;
   fallbackConnectionIds?: string[];
   contextFallbackConnectionId?: string | null;
+  utilityConnectionId?: string | null;
 };
 export type Repository = {
   githubId: string;

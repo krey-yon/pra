@@ -341,6 +341,7 @@ export class ConsoleServer {
           connectionIds: c.fallbackConnectionIds ?? [],
           contextFallbackConnectionId: c.contextFallbackConnectionId ?? null,
         },
+        utilityConnectionId: c.utilityConnectionId ?? null,
         budget: await this.store.budget(org),
         network: {
           ...(await this.network.get()),
@@ -417,6 +418,17 @@ export class ConsoleServer {
       this.json(res, 200, { ok: true });
       return;
     }
+    if (method === "POST" && path === "/api/connections/utility") {
+      const data = await body(req);
+      const rawId = data.id;
+      if (rawId !== undefined && rawId !== null && typeof rawId !== "string") {
+        throw invalid("Choose a saved utility connection.");
+      }
+      const id = typeof rawId === "string" && rawId ? rawId : null;
+      await this.store.saveUtilityConnection(org, id);
+      this.json(res, 200, { utilityConnectionId: id });
+      return;
+    }
     if (method === "POST" && path === "/api/connections/fallback") {
       const data = await body(req);
       if (
@@ -447,6 +459,7 @@ export class ConsoleServer {
           connectionIds: c.fallbackConnectionIds ?? [],
           contextFallbackConnectionId: c.contextFallbackConnectionId ?? null,
         },
+        utilityConnectionId: c.utilityConnectionId ?? null,
       });
       return;
     }

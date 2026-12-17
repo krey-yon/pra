@@ -273,6 +273,8 @@ export async function reflectOnFindings(options: {
   toolEvidence?: readonly string[];
   model: Model<Api>;
   complete: CompleteFn;
+  utilityModel?: Model<Api>;
+  utilityComplete?: CompleteFn;
   signal: AbortSignal;
 }): Promise<{
   findings: Finding[];
@@ -324,12 +326,19 @@ ${f.patch.slice(0, 8_000)}`,
   const trace = snapshot.trace;
   let usageDelta: ModelUsage | null = null;
 
-  async function invokeOnce(prompt: string, withTools: boolean): Promise<string | null> {
+  async function invokeOnce(
+    prompt: string,
+    withTools: boolean,
+    useUtility = false,
+  ): Promise<string | null> {
+    const activeModel = useUtility && options.utilityModel ? options.utilityModel : model;
+    const activeComplete =
+      useUtility && options.utilityComplete ? options.utilityComplete : complete;
     if (withTools && repoTools) {
       try {
         const loop = await runBoundedAgentLoop({
-          model,
-          complete,
+          model: activeModel,
+          complete: activeComplete,
           systemPrompt: buildVerifySystemPrompt({ hasTools: true }),
           userPrompt: prompt,
           maxTokens: Math.min(1536, model.maxTokens),
@@ -348,15 +357,15 @@ ${f.patch.slice(0, 8_000)}`,
       }
     }
     try {
-      const result = await complete(
-        model,
+      const result = await activeComplete(
+        activeModel,
         {
           systemPrompt: buildVerifySystemPrompt(),
           messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
         },
         {
           signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
-          maxTokens: Math.min(1536, model.maxTokens),
+          maxTokens: Math.min(1536, activeModel.maxTokens),
           timeoutMs: 25_000,
           maxRetries: 0,
         },
@@ -369,14 +378,14 @@ ${f.patch.slice(0, 8_000)}`,
       const u = result.usage;
       if (u && u.input + u.output + u.cacheRead + u.cacheWrite > 0) {
         usageDelta = addVerifierUsage(usageDelta, {
-          provider: model.provider,
-          model: model.id,
+          provider: activeModel.provider,
+          model: activeModel.id,
           resolvedModel: result.responseModel ?? result.model,
           inputTokens: u.input,
           outputTokens: u.output,
           cacheReadTokens: u.cacheRead,
           cacheWriteTokens: u.cacheWrite,
-          costUsd: computeUsageCostUsd(result, model),
+          costUsd: computeUsageCostUsd(result, activeModel),
         });
       }
       return text;
@@ -410,7 +419,7 @@ ${f.patch.slice(0, 8_000)}`,
     if (firstText !== null) {
       // Malformed verifier JSON: retry once with an explicit repair reminder.
       const repaired = `${userPrompt}\n\nYour previous response was malformed. Return ONLY the valid JSON decision object described in the system prompt.`;
-      firstText = await invokeOnce(repaired, false);
+      firstText = await invokeOnce(repaired, false, true);
       decisions = firstText === null ? null : decisionMapFromText(firstText);
     }
     if (!decisions) {

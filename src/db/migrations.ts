@@ -18,6 +18,7 @@ const migrationFiles = [
   "0011_checks_command.sql",
   "0012_spend_caps.sql",
   "0013_fallback_chains.sql",
+  "0014_utility_routing.sql",
 ] as const;
 const migrationLock = "736498237401";
 

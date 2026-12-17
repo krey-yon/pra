@@ -30,6 +30,9 @@ export function createDatabaseRuntime(
     const contextModel = settings.contextFallbackConnectionId
       ? byId.get(settings.contextFallbackConnectionId)
       : undefined;
+    const utilityModel = settings.utilityConnectionId
+      ? byId.get(settings.utilityConnectionId)
+      : undefined;
     const initialCooldowns: Record<string, number> = {};
     for (const connection of connections) {
       if (!connection.cooldownUntil) continue;
@@ -49,11 +52,13 @@ export function createDatabaseRuntime(
     const managed = createManagedGeneration(settings.model!, {
       fallbackConnections,
       contextFallbackConnection: contextModel,
+      ...(utilityModel ? { utilityModel } : {}),
       initialCooldowns,
       ...callbacks,
     });
     const contextManaged = contextModel
       ? createManagedGeneration(contextModel, {
+          ...(utilityModel ? { utilityModel } : {}),
           initialCooldowns: Object.fromEntries(
             Object.entries(initialCooldowns).filter(
               ([keyName]) => keyName === connectionKey(contextModel),

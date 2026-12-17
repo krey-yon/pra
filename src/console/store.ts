@@ -16,6 +16,7 @@ type ConfigurationRow = {
   completed_at: Date | null;
   fallback_connection_ids?: string[] | null;
   context_fallback_connection_id?: string | null;
+  utility_connection_id?: string | null;
 };
 type RepositoryRow = {
   github_id: string;
@@ -68,6 +69,7 @@ export class ConsoleStore {
       completedAt: row.completed_at?.toISOString() ?? null,
       fallbackConnectionIds: row.fallback_connection_ids ?? [],
       contextFallbackConnectionId: row.context_fallback_connection_id ?? null,
+      utilityConnectionId: row.utility_connection_id ?? null,
     };
   }
   async saveGithub(orgId: string, value: GithubConnection, tested: boolean): Promise<number> {
@@ -222,6 +224,28 @@ export class ConsoleStore {
            version=version+1,updated_at=clock_timestamp()
        WHERE org_id=$1`,
       [orgId, input.fallbackConnectionIds, input.contextFallbackConnectionId],
+    );
+    if (result.rowCount !== 1) throw invalidConfiguration();
+  }
+
+  async saveUtilityConnection(orgId: string, id: string | null): Promise<void> {
+    if (id !== null) {
+      if (typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) {
+        throw new AppError("invalid_connection", "Choose a saved utility connection.");
+      }
+      const known = await this.pool.query<{ id: string }>(
+        "SELECT id FROM strivon.model_connection WHERE org_id=$1 AND id=$2",
+        [orgId, id],
+      );
+      if (known.rowCount !== 1) {
+        throw new AppError("invalid_connection", "Choose a saved connection from this instance.");
+      }
+    }
+    const result = await this.pool.query(
+      `UPDATE strivon.app_configuration
+       SET utility_connection_id=$2,version=version+1,updated_at=clock_timestamp()
+       WHERE org_id=$1`,
+      [orgId, id],
     );
     if (result.rowCount !== 1) throw invalidConfiguration();
   }

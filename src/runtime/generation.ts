@@ -148,7 +148,16 @@ function addUsage(
   };
 }
 
-export function createGeneration(config: ModelConfig, injected?: Completion): GenerationGateway {
+export type GenerationOptions = {
+  utilityModelConfig?: ModelConfig;
+  utilityComplete?: Completion;
+};
+
+export function createGeneration(
+  config: ModelConfig,
+  injected?: Completion,
+  options: GenerationOptions = {},
+): GenerationGateway {
   const model = getModel(config);
   const api = apis[model.api as keyof typeof apis];
   if (!api) throw invalid();
@@ -169,15 +178,51 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
   );
   const complete: Completion = injected ?? ((m, c, o) => models.completeSimple(m, c, o));
 
+  const utilityModel = options.utilityModelConfig ? getModel(options.utilityModelConfig) : null;
+  let utilityComplete: Completion | null = null;
+  if (utilityModel && options.utilityModelConfig) {
+    if (options.utilityComplete) {
+      utilityComplete = options.utilityComplete;
+    } else if (injected) {
+      utilityComplete = injected;
+    } else {
+      const utilityApi = apis[utilityModel.api as keyof typeof apis];
+      if (!utilityApi) throw invalid();
+      const utilityModels = createModels();
+      const utilityConfig = options.utilityModelConfig;
+      utilityModels.setProvider(
+        createProvider({
+          id: utilityConfig.provider,
+          models: [utilityModel],
+          baseUrl: utilityModel.baseUrl,
+          auth: {
+            apiKey: {
+              name: "Host model credential",
+              resolve: async () => ({ auth: { apiKey: utilityConfig.apiKey } }),
+            },
+          },
+          api: utilityApi(),
+        }),
+      );
+      utilityComplete = (m, c, o) => utilityModels.completeSimple(m, c, o);
+    }
+  }
+  const utilityRoute =
+    utilityModel && utilityComplete && options.utilityModelConfig
+      ? { model: utilityModel, complete: utilityComplete, config: options.utilityModelConfig }
+      : undefined;
+
   return {
     async generate(run, snapshot, signal) {
       if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
-      const { maxTokens, inputBytes: budget } = reviewBudget(model.contextWindow, model.maxTokens);
       const policy = snapshot.repoPolicy ?? DEFAULT_REPO_POLICY;
       const hasTools = snapshot.repoTools !== undefined;
-      const compactionThresholdBytes = Math.floor(budget * 0.72);
 
       if (run.command === "review") {
+        const { maxTokens, inputBytes: budget } = reviewBudget(
+          model.contextWindow,
+          model.maxTokens,
+        );
         return generateReview({
           run,
           snapshot,
@@ -186,12 +231,26 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
           config,
           budget,
           maxTokens,
-          compactionThresholdBytes,
+          compactionThresholdBytes: Math.floor(budget * 0.72),
           policy,
           hasTools,
+          utility: utilityRoute
+            ? { model: utilityRoute.model, complete: utilityRoute.complete }
+            : undefined,
           signal,
         });
       }
+
+      const useUtility =
+        (run.command === "describe" || run.command === "diagram") && utilityRoute !== undefined;
+      const activeModel = useUtility ? utilityRoute.model : model;
+      const activeComplete = useUtility ? utilityRoute.complete : complete;
+      const activeConfig = useUtility ? utilityRoute.config : config;
+      const { maxTokens, inputBytes: budget } = reviewBudget(
+        activeModel.contextWindow,
+        activeModel.maxTokens,
+      );
+      const compactionThresholdBytes = Math.floor(budget * 0.72);
 
       if (run.command === "diagram") {
         if (hasTools && !snapshot.impactSummary && snapshot.files.length > 0 && !signal.aborted) {
@@ -205,10 +264,10 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
         const diagResult = await generatePrDiagram({
           run,
           snapshot,
-          model,
-          complete,
-          provider: config.provider,
-          modelId: config.modelId,
+          model: activeModel,
+          complete: activeComplete,
+          provider: activeConfig.provider,
+          modelId: activeConfig.modelId,
           budget,
           maxTokens,
           compactionThresholdBytes,
@@ -244,15 +303,15 @@ export function createGeneration(config: ModelConfig, injected?: Completion): Ge
             : buildAskSystemPrompt(hasTools, Boolean(run.replyToCommentId));
 
       const loopResult = await runBoundedAgentLoop({
-        model,
-        complete,
+        model: activeModel,
+        complete: activeComplete,
         systemPrompt,
         userPrompt: packed.text,
         maxTokens,
         compactionThresholdBytes,
         maxTurns: run.command === "describe" ? 3 : run.command === "checks" ? 4 : 4,
-        provider: config.provider,
-        modelId: config.modelId,
+        provider: activeConfig.provider,
+        modelId: activeConfig.modelId,
         repoTools: snapshot.repoTools,
         trace: snapshot.trace,
         signal,
@@ -288,6 +347,7 @@ async function generateReview(options: {
   compactionThresholdBytes: number;
   policy: NonNullable<Snapshot["repoPolicy"]>;
   hasTools: boolean;
+  utility?: { model: Model<Api>; complete: Completion };
   signal: AbortSignal;
 }): Promise<GeneratedOutput> {
   const {
@@ -436,6 +496,9 @@ async function generateReview(options: {
       toolEvidence: collectedEvidence,
       model,
       complete,
+      ...(options.utility
+        ? { utilityModel: options.utility.model, utilityComplete: options.utility.complete }
+        : {}),
       signal,
     });
     findings = reflected.findings;

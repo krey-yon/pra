@@ -22,7 +22,7 @@ import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
 import type { GenerationGateway } from "../execution/contracts.ts";
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
-import { createGeneration } from "../runtime/generation.ts";
+import { createGeneration, type Completion } from "../runtime/generation.ts";
 import { reviewBudget } from "../runtime/model-budget.ts";
 import { normalizePricing, resolveModelCost } from "../runtime/pricing.ts";
 import type { ModelConfig } from "../runtime/config.ts";
@@ -766,6 +766,7 @@ function githubRepoUrl(value: unknown): string {
 export type ManagedGenerationOptions = {
   fallbackConnections?: ModelConfig[];
   contextFallbackConnection?: ModelConfig;
+  utilityModel?: ModelConfig;
   initialCooldowns?: Record<string, number>;
   onConnectionFailure?: (connection: ModelConfig, error: unknown) => void | Promise<void>;
   onConnectionSuccess?: (connection: ModelConfig) => void | Promise<void>;
@@ -852,21 +853,17 @@ export function createManagedGeneration(
   input: ModelConfig,
   options: ManagedGenerationOptions = {},
 ): GenerationGateway {
-  const primary = buildManagedConnection(input);
-  const seenKeys = new Set<string>();
-  const list = [
-    primary,
-    ...(options.fallbackConnections ?? [])
-      .slice(0, 3)
-      .map((config) => buildManagedConnection(config)),
-  ].filter((connection) => {
-    const key = connectionKey(connection.config);
-    if (seenKeys.has(key)) return false;
-    seenKeys.add(key);
-    return true;
-  });
+  const connectionCache = new Map<string, ReturnType<typeof buildManagedConnection>>();
+  function getConnection(config: ModelConfig) {
+    const key = connectionKey(config);
+    const existing = connectionCache.get(key);
+    if (existing) return existing;
+    const built = buildManagedConnection(config);
+    connectionCache.set(key, built);
+    return built;
+  }
   const contextFallback = options.contextFallbackConnection
-    ? buildManagedConnection(options.contextFallbackConnection)
+    ? getConnection(options.contextFallbackConnection)
     : undefined;
   const now = options.now ?? (() => Date.now());
   const cooldownUntil = new Map<string, number>();
@@ -876,6 +873,21 @@ export function createManagedGeneration(
     }
   }
   const failures = new Map<string, number>();
+
+  function connectionList(
+    primaryConfig: ModelConfig,
+    fallbackConfigs: readonly ModelConfig[],
+  ): ReturnType<typeof buildManagedConnection>[] {
+    const seenKeys = new Set<string>();
+    const connections: ReturnType<typeof buildManagedConnection>[] = [];
+    for (const config of [primaryConfig, ...fallbackConfigs.slice(0, 3)]) {
+      const key = connectionKey(config);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      connections.push(getConnection(config));
+    }
+    return connections;
+  }
 
   function recordFailure(connection: ReturnType<typeof buildManagedConnection>, error: unknown) {
     const key = connectionKey(connection.config);
@@ -909,6 +921,7 @@ export function createManagedGeneration(
     context: Context,
     streamOptions: SimpleStreamOptions,
     allowContextFallback: boolean,
+    fallbackOnContext: ReturnType<typeof buildManagedConnection> | undefined,
   ): Promise<AssistantMessage> {
     const key = connectionKey(connection.config);
     try {
@@ -917,10 +930,10 @@ export function createManagedGeneration(
       return result;
     } catch (error) {
       if (isContextOverflowError(error)) {
-        if (allowContextFallback && contextFallback) {
-          const contextKey = connectionKey(contextFallback.config);
+        if (allowContextFallback && fallbackOnContext) {
+          const contextKey = connectionKey(fallbackOnContext.config);
           if (contextKey !== key && (cooldownUntil.get(contextKey) ?? 0) <= now()) {
-            return attempt(contextFallback, context, streamOptions, false);
+            return attempt(fallbackOnContext, context, streamOptions, false, undefined);
           }
         }
         throw error;
@@ -933,27 +946,51 @@ export function createManagedGeneration(
     }
   }
 
-  return createGeneration(input, async (_m, context, streamOptions) => {
-    const available = list.filter(
-      (connection) => (cooldownUntil.get(connectionKey(connection.config)) ?? 0) <= now(),
-    );
-    if (available.length === 0) {
-      throw new AppError("model_unavailable", "all configured model connections are cooling down");
-    }
-    let lastError: unknown;
-    for (const connection of available) {
-      try {
-        return await attempt(connection, context, streamOptions, true);
-      } catch (error) {
-        if (isTransientProviderError(error)) {
-          lastError = error;
-          continue;
-        }
-        throw error;
+  function makeRouter(
+    primaryConfig: ModelConfig,
+    fallbackConfigs: readonly ModelConfig[],
+    fallbackOnContext: ReturnType<typeof buildManagedConnection> | undefined,
+  ): Completion {
+    const list = connectionList(primaryConfig, fallbackConfigs);
+    return async (_m, context, streamOptions) => {
+      const available = list.filter(
+        (connection) => (cooldownUntil.get(connectionKey(connection.config)) ?? 0) <= now(),
+      );
+      if (available.length === 0) {
+        throw new AppError(
+          "model_unavailable",
+          "all configured model connections are cooling down",
+        );
       }
-    }
-    throw lastError ?? new AppError("model_request_failed", "model request failed");
-  });
+      let lastError: unknown;
+      for (const connection of available) {
+        try {
+          return await attempt(connection, context, streamOptions, true, fallbackOnContext);
+        } catch (error) {
+          if (isTransientProviderError(error)) {
+            lastError = error;
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw lastError ?? new AppError("model_request_failed", "model request failed");
+    };
+  }
+
+  const primaryCompletion = makeRouter(input, options.fallbackConnections ?? [], contextFallback);
+  const utilityCompletion = options.utilityModel
+    ? makeRouter(options.utilityModel, options.fallbackConnections ?? [], undefined)
+    : undefined;
+  const generationOptions: {
+    utilityModelConfig?: ModelConfig;
+    utilityComplete?: Completion;
+  } = {};
+  if (options.utilityModel && utilityCompletion) {
+    generationOptions.utilityModelConfig = options.utilityModel;
+    generationOptions.utilityComplete = utilityCompletion;
+  }
+  return createGeneration(input, primaryCompletion, generationOptions);
 }
 
 export function requireGithubCapabilities(value: unknown): void {

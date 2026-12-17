@@ -135,6 +135,23 @@ export function SettingsScreen({
     setDialogOpen(true);
   }
 
+  async function handleUtilityConnectionChange(id: string | null) {
+    setConnectionMsg({ kind: "idle", text: "" });
+    try {
+      await apiFetch("/api/connections/utility", { method: "POST", body: { id } });
+      await reloadSetup();
+      setConnectionMsg({
+        kind: "success",
+        text: id ? "Fast utility model updated." : "Utility tasks now use the primary model.",
+      });
+    } catch (err) {
+      setConnectionMsg({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Could not update utility routing.",
+      });
+    }
+  }
+
   async function handleFallbackChange(
     connectionIds: string[],
     contextFallbackConnectionId: string | null,
@@ -298,7 +315,7 @@ export function SettingsScreen({
 
                         <HStack gap={2} vAlign="center" wrap="wrap">
                           {conn.active ? (
-                            <StatusToken value="active" label="Active model" size="sm" />
+                            <StatusToken value="active" label="Primary model" size="sm" />
                           ) : (
                             <Button
                               variant="secondary"
@@ -309,6 +326,26 @@ export function SettingsScreen({
                               onClick={() => void handleConnectionAction("activate", conn.id)}
                             />
                           )}
+                          {setup.utilityConnectionId === conn.id ? (
+                            <StatusToken value="active" label="Fast utility" size="sm" />
+                          ) : null}
+                          {!conn.active ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              label={
+                                setup.utilityConnectionId === conn.id
+                                  ? "Use primary for utilities"
+                                  : "Use for utilities"
+                              }
+                              data-utility-connection={conn.id}
+                              onClick={() =>
+                                void handleUtilityConnectionChange(
+                                  setup.utilityConnectionId === conn.id ? null : conn.id,
+                                )
+                              }
+                            />
+                          ) : null}
                           {!conn.active ? (
                             <Button
                               variant="ghost"

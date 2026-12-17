@@ -82,6 +82,7 @@ export interface SetupPayload {
     connectionIds: string[];
     contextFallbackConnectionId: string | null;
   };
+  utilityConnectionId?: string | null;
   network: NetworkSettings;
 }
 
