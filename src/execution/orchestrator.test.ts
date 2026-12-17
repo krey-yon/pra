@@ -576,3 +576,169 @@ test("fault injection: preflight PublicationNotSent, stale head move, permanent 
     "model_request_failed",
   );
 });
+
+test("auto CI checks runs stay held unless repo policy opts in and is not excluded", async () => {
+  async function runAuto(policy: Record<string, unknown>) {
+    const { store, statuses } = makeStore({
+      id: "run-checks",
+      sourceHost: "github.com",
+      installationId: 1,
+      owner: "acme",
+      repository: "repo",
+      prNumber: 9,
+      command: "checks",
+      requestedHead: "head-1",
+      headSha: null,
+      actor: null,
+      question: "CI workflow failure: build",
+      dedupeKey: "auto:checks:55:9",
+      status: "queued",
+      output: null,
+      attempts: 0,
+    });
+    const generate = vi.fn(async () => ({
+      body: "Diagnosis",
+      findings: [],
+      partial: false,
+      usage: null,
+    }));
+    const deps: RuntimeDependencies = {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, repoPolicy: policy as never })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+        publish: vi.fn(async () => "c-1"),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: { generate },
+    };
+    await executeRun(store, "run-checks", deps);
+    return { statuses, generate };
+  }
+  const disabled = await runAuto({});
+  expect(disabled.statuses).toContain("held:ci_diagnosis_disabled");
+  expect(disabled.generate).not.toHaveBeenCalled();
+
+  const excluded = await runAuto({
+    autoDiagnoseCi: true,
+    excludedChecks: ["build*"],
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 20,
+    minSeverity: "low",
+    verifyFindings: true,
+    enableSuggestions: true,
+  });
+  expect(excluded.statuses).toContain("held:ci_check_excluded");
+  expect(excluded.generate).not.toHaveBeenCalled();
+
+  const allowed = await runAuto({
+    autoDiagnoseCi: true,
+    excludedChecks: ["docs-*"],
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 20,
+    minSeverity: "low",
+    verifyFindings: true,
+    enableSuggestions: true,
+  });
+  expect(allowed.generate).toHaveBeenCalledTimes(1);
+});
+
+test("orchestrator holds a run before generation when the monthly budget cap blocks it", async () => {
+  const { store, statuses } = makeStore({
+    id: "run-budget",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 12,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+  (store as unknown as Record<string, unknown>).checkBudgetCap = vi.fn(async () => ({
+    allowed: false,
+    policy: "hold",
+    limitUsd: 10,
+    spentUsd: 10,
+  }));
+  const generate = vi.fn(async () => ({
+    body: "Review",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
+  await executeRun(store, "run-budget", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "head-1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-1"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate },
+  });
+  expect(statuses).toContain("held:monthly_budget_exceeded");
+  expect(generate).not.toHaveBeenCalled();
+});
+
+test("orchestrator wires snapshot trace sink into recordRunEvent for stage events", async () => {
+  const { store } = makeStore({
+    id: "run-trace",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 13,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+  const events: { event: string; payload: Record<string, unknown> }[] = [];
+  const generate = vi.fn(async (_run, snapshot) => {
+    snapshot.trace?.("agent_turn", { turn: 0, stopReason: "stop", latencyMs: 5 });
+    return {
+      body: "Review",
+      findings: [],
+      partial: false,
+      usage: null,
+    };
+  });
+  await executeRun(store, "run-trace", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "head-1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-1"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate },
+    recordRunEvent: vi.fn(
+      async (_runId: string, event: string, payload: Record<string, unknown>) => {
+        events.push({ event, payload });
+      },
+    ),
+  });
+  expect(events.map((entry) => entry.event)).toEqual([
+    "stage_completed",
+    "agent_turn",
+    "stage_completed",
+    "stage_completed",
+  ]);
+  expect(events[0]?.payload).toMatchObject({ stage: "context" });
+  expect(events[2]?.payload).toMatchObject({ stage: "generation" });
+  expect(events[3]?.payload).toMatchObject({ stage: "publication" });
+});

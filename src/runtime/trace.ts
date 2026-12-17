@@ -46,9 +46,21 @@ export function sanitizeTracePayload(
   payload: Record<string, unknown>,
   maxBytes = maxTraceEventBytes,
 ): Record<string, unknown> {
+  let originalBytes = Number.POSITIVE_INFINITY;
+  try {
+    originalBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+  } catch {
+    // Non-serializable values fall through to the bounded summary path.
+  }
   const safe = (safeValue(payload, 0) as Record<string, unknown>) ?? {};
   const serialized = JSON.stringify(safe);
-  if (Buffer.byteLength(serialized, "utf8") <= maxBytes) return safe;
+  if (Buffer.byteLength(serialized, "utf8") <= maxBytes) {
+    if (originalBytes > maxBytes) {
+      const marked = { ...safe, truncated: true };
+      if (Buffer.byteLength(JSON.stringify(marked), "utf8") <= maxBytes) return marked;
+    }
+    return safe;
+  }
   return {
     truncated: true,
     summary: sliceUtf8(redactSecrets(serialized), Math.max(64, maxBytes - 32)),
