@@ -81,9 +81,24 @@ extra_instructions: |
   Always enforce org_id tenant isolation on database queries.
 ```
 
+On GitHub, Strivon reads the owner’s `.github` repository for a default-branch `.strivon.yml` using the same installation. Grant that installation access to the repository to share policy. Defaults are cached for 60 seconds. A repository can select built-in presets with `extends: [preset:strict, preset:security]`. Presets apply in order, followed by explicit repository values. Ignore patterns and excluded checks accumulate across layers. Remote URLs are ignored.
+
 ---
 
 ## Quick Start
+
+### Review a local Git checkout
+
+Use Node.js 24.22.2 or newer and run `npm ci` in the Strivon checkout. Set `MODEL_PROVIDER`, `MODEL_ID` and the provider’s `MODEL_API_KEY` in your environment. The model receives review context from tracked files. Local runs need no database or GitHub installation.
+
+```sh
+node src/cli/review.ts review --cwd /path/to/repo --staged
+node src/cli/review.ts ci --cwd /path/to/repo --base origin/main --fail-on high --json
+```
+
+Without a selector, the CLI compares tracked working-tree changes with HEAD. Use `--base` for committed changes since the merge base. CI defaults to failing on high severity. Use `--fail-on none` to report findings without blocking. Posting requires an explicit `--post --base <ref>` and the environment variables `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `GITHUB_PR_NUMBER`.
+
+The [composite action](action.yml) runs CI on a checkout with the base branch available. Use full history (`fetch-depth: 0`), a trusted revision of the action and the inputs `base`, `model-provider`, `model-id` and `model-api-key`. Pass the key through Actions secrets. For models outside the catalog, also supply `model-base-url` and set `MODEL_API`, `MODEL_CONTEXT_WINDOW` and `MODEL_MAX_TOKENS` in the step environment.
 
 ### Isolated Local Docker Trial
 

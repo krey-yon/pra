@@ -78,3 +78,9 @@ STRIVON_SECRETS_DIR="$PWD/.strivon/secrets" docker compose -p strivon exec -T po
 ```
 
 Restore only trusted backups. The host needs access to the private key and enough private temporary storage for a decrypted dump. Restore creates a separate database and refuses existing targets. It leaves the running instance untouched. Check migrations and review counts before switching services. For disaster recovery, stop web and worker processes, restore matching secrets and point the database URL at the recovered database before restarting. Keep drill workers offline to avoid replaying queued reviews.
+
+## Invite teammates
+
+Owners and admins can open **Activity logs → Invite teammate**. Enter an email address and choose whether to grant admin access. Send the token privately to the recipient. Strivon stores its hash and sends no email. The recipient selects **Use an invitation** on the sign-in page and sets a password. Tokens expire after 24 hours and work once. Creating another token for the same address invalidates the previous one.
+
+Members can read reviews, findings and activity and approve or decline held fork runs. Admins can also change instance settings and issue invitations. Review administrative changes in **Activity logs → Admin audit**. The initial account remains the only owner.
