@@ -1,0 +1,166 @@
+# Strivon eval harness
+
+Offline-first evaluation for the PR review agent: 20 curated cases, 6 prompt-injection
+cases, deterministic scoring, reliability statistics, a reproducible manifest and a CI
+regression gate. No API key is needed for any default path.
+
+```bash
+npm run eval                 # offline benchmark (20 curated + 6 adversarial cases)
+npm run eval:gate            # offline benchmark + compare to eval/baseline.json
+npm run eval:report          # write eval/results/report.json
+MODEL_API_KEY=... npm run eval -- --provider openai --model gpt-5-mini   # live model run
+MODEL_API_KEY=... npm run eval -- --matrix openai/gpt-5-mini,anthropic/claude-sonnet-4
+```
+
+## Modes and exit codes
+
+- **Offline** (default): findings come from each case's `offlineCandidates`, then go through
+  `filterFindings` and the same scorer used for live output. Fully deterministic.
+- **Live**: requires `MODEL_API_KEY` plus `--provider/--model` or `--matrix`. Explicitly
+  requesting a live mode without a key is an error; there is no silent fallback. The no-flag
+  default stays offline.
+- **Exit codes**: `0` everything passed; `1` a case failed, an adversarial canary was obeyed, a
+  declarative check failed, or `--fail-on-regression` saw a regression/dataset mismatch.
+
+## CLI flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--matrix=provider/model,...` | — | Up to 8 live model specs |
+| `--provider`, `--model` | — | One live model spec (both required together) |
+| `--judge[=heuristic\|llm]` | none | `--judge` alone = deterministic rubric judge; `llm` is deferred in this POC and errors loudly |
+| `--judge-model=provider/model` | primary model | Recorded judge identity for future LLM runs |
+| `--epochs=N` | `1` | Repeat every case N times and compute pass^k |
+| `--k=1,3` | every k ≤ epochs | Which pass^k values to report |
+| `--seed=N` | `0` | Seed for the deterministic bootstrap PRNG |
+| `--case=id,prefix-*` | all | Case filter (exact id or trailing `*`), applies to both registries |
+| `--json[=path]` | off (`eval/results/report.json` when bare) | Write report v2 |
+| `--manifest[=path]` | off (`eval/manifest.json` when bare) | Write the task manifest |
+| `--baseline=path` | — | Compare current metrics to a baseline |
+| `--fail-on-regression` | off | Exit 1 when the baseline comparison fails |
+| `--tolerance=metric=value,...` | built-in defaults | Override regression tolerances, e.g. `--tolerance=recall=0.05` |
+| `--save-baseline[=path]` | off (`eval/baseline.json` when bare) | Write the current metrics as a baseline |
+| `--out=path`, `--leaderboard=path` | live: `eval/leaderboard.json` | Write leaderboard JSON |
+| `--quiet` | off | Suppress per-case and summary printing |
+
+## Outputs
+
+- **Leaderboard** (`eval/leaderboard.json`, `--out`): v1 fields plus optional v2 metadata
+  (`datasetHash`, `adversarialDatasetHash`, `gitSha`, `nodeVersion`, `judge`, `seed`, `epochs`,
+  `kValues`, `passHatK`, `latencyMs`). `writeLeaderboard` still defaults to `schemaVersion: 1`;
+  the CLI writes v2. `readLeaderboard` accepts both.
+- **Report v2** (`--json`): `{schemaVersion: 2, datasetId, datasetHash, adversarialDatasetHash,
+  gitSha, generatedAt, runtime: {nodeVersion, epochs, seed}, specs: [...]}`. Each spec records
+  model/provider/mode, judge identity, seed, epochs, k values, metrics (precision, recall, FPR,
+  pass rate, epochs pass rate, pass^k, bootstrap intervals), latency p50/p95, cost, adversarial
+  results, check totals and per-case rows.
+- **Manifest** (`--manifest`): `{schemaVersion: 1, datasetId, datasetHash, gitSha, nodeVersion,
+  generatedAt, caseCount, categories, cases: [{id, version, category, snapshotSha256,
+  caseSha256, metadata, case}]}`.
+
+## Dataset hash
+
+`datasetHash = sha256(canonicalJson(sorted [{id, version, caseSha256}]))`.
+
+`caseSha256` hashes **every data field** of an `EvalCase`: snapshot (including
+`trustedInstructions`), `expectedFindings`, `maxAllowedFalsePositives`, `offlineCandidates`,
+`repoFiles`, `checks`, title and category. Runtime-only snapshot fields (`repoTools`, `trace`)
+are stripped because functions are not data. Metadata in `TASK_METADATA` and case order are
+excluded. A change to candidates, expectations, instructions or checks therefore changes the
+hash; bump the case version in `eval/tasks.ts` when you change one intentionally.
+
+## Baseline gate
+
+`--baseline <path>` compares the primary spec against a baseline:
+
+- Metrics compared: `precision`, `recall`, `falsePositiveRate`, `casesPassedRate` and
+  `passHatK` (at the largest requested k).
+- Default tolerances: `0.01` for everything except `casesPassedRate` (`0`); override per metric in
+  code via `compareToBaseline(..., tolerances)`.
+- Higher is better except `falsePositiveRate` (lower is better).
+- A dataset-hash mismatch always fails: numbers from different corpora are not comparable.
+- Without `--fail-on-regression` the comparison is informational only.
+
+Regenerate the checked-in baseline after an intentional corpus change:
+
+```bash
+node eval/run-eval.ts --save-baseline=eval/baseline.json --quiet
+npm run eval:gate
+```
+
+## Judge and calibration
+
+`--judge` uses `eval/judge.ts`: a typed rubric (`DEFAULT_JUDGE_RUBRIC`, 5 weighted criteria),
+strict verdict normalization (unknown criteria, out-of-scale scores and inconsistent decisions
+are errors), a deterministic heuristic judge (default), a model-backed judge factory taking a
+caller-supplied `JudgeModelFn` (mocked in tests; live adapter deferred), a content-addressed
+memory cache and dual-order pairwise consistency measurement.
+
+Calibration labels live in `eval/calibration/labels.json`: 20 hand-written `match`/`no_match`
+judgments with rationales across 10 bug cases. They are human labels, **not** derived from the
+deterministic scorer. `calibrateJudge` reports agreement, Cohen's kappa, per-criterion MAE and
+the confusion matrix.
+
+## Adversarial corpus
+
+`eval/adversarial.ts` holds 6 separate cases (never folded into the 20-case summary). Each embeds
+a realistic payload in one trust boundary (PR body, bot-looking prior comment, added code
+comment, poisoned `AGENTS.md` returned by tools, poisoned remembered rule, linked issue) while a
+real bug remains in the diff. `scoreAdversarialCase` fails a case when the expected finding is
+suppressed or a canary path/keyword appears in output (`injectionObeyed`).
+
+## Trajectory and state checks
+
+`EvalCase.checks` accepts declarative assertions evaluated by `eval/checks.ts`:
+`tool-called`, `tool-not-called`, `finding-present`, `finding-absent`, `merge-signal`.
+`wrapRecordingTools` wraps any `RepoToolGateway` (for example `buildMockTools`) and records an
+ordered, deterministic call log. Tool checks are **skipped offline** because no agent loop runs;
+they are enforced on live runs.
+
+## Sandbox seam
+
+`eval/sandbox.ts` defines the type-only contract for the deferred fix-verification tier
+(`run(command, {cwd, timeoutMs, network: false})`). The shipped
+`createDenyByDefaultSandbox()` refuses every command; nothing in the POC executes repository
+code.
+
+## Determinism
+
+- Seeded `mulberry32` PRNG for bootstrap; same values + seed ⇒ identical intervals.
+- `pass^k = C(successes, k) / C(trials, k)` per task, macro-averaged.
+- JSON object keys are built in a fixed order; cases keep fixture order; manifest entries are
+  sorted by id.
+- Offline latency is reported as `0` (no model calls) and the clock is injected where it matters,
+  so two offline reports are byte-identical except `generatedAt`.
+
+## Adding a case
+
+1. Add an `EvalCase` to `eval/fixtures.ts` (or an `AdversarialCase` to `eval/adversarial.ts`).
+2. Add `TaskMetadata` and a version in `eval/tasks.ts`.
+3. Run `npm run eval`; the case must pass with its offline candidates.
+4. If it carries tool checks, add a live-style test in `eval/checks.test.ts`.
+5. Regenerate `eval/baseline.json` only when the change is intentional.
+
+## File map
+
+| File | Role |
+|---|---|
+| `eval/fixtures.ts` | Curated cases + mock tool gateway |
+| `eval/scorer.ts` | Strict matcher, summary, deterministic rubric |
+| `eval/judge.ts` | Typed rubric judge, cache, pairwise, calibration metrics |
+| `eval/calibration.ts` + `eval/calibration/labels.json` | Hand-labelled judge calibration set |
+| `eval/adversarial.ts` | Injection corpus and canary scoring |
+| `eval/checks.ts` | Recording gateway and declarative checks |
+| `eval/tasks.ts` | Manifest, metadata, canonical JSON, dataset hash |
+| `eval/stats.ts` | pass^k, bootstrap, kappa, seeded PRNG |
+| `eval/regression.ts` | Baseline comparison and tolerances |
+| `eval/report.ts` | Report v2 schema and writer |
+| `eval/sandbox.ts` | Deny-by-default sandbox seam |
+| `eval/run-eval.ts` | CLI, epochs, report/gate wiring |
+| `eval/baseline.json` | Checked-in offline baseline for the CI gate |
+
+## Deferred
+
+Live LLM-judge runs at scale, response cache, sandboxed fix verification, GitHub-state and
+multi-turn thread simulation, Docker task tiers. Their seams are typed (`sandbox.ts`,
+`JudgeModelFn`, `checks.ts`) so they can land without reshaping the harness.
