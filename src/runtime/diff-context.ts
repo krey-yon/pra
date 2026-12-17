@@ -340,7 +340,10 @@ export type RelatedTestEntry = { path: string; headers: string[]; changed: boole
 function extractTestHeaders(text: string): string[] {
   const headers: string[] = [];
   for (const rawLine of text.split("\n")) {
-    const line = rawLine.replace(/^\s*\d+\s*\|\s?/, "").trim();
+    const line = rawLine
+      .replace(/^\s*\d+\s*\|\s?/, "")
+      .replace(/^[+-]\s?/, "")
+      .trim();
     const match = /^(?:describe|it|test)(?:\.(?:only|skip|each))?\s*\(\s*(['"`])(.{2,120}?)\1/.exec(
       line,
     );
