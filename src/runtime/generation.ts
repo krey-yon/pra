@@ -439,6 +439,15 @@ async function generateReview(options: {
     partial,
   });
 
+  const renderOptions: NonNullable<GeneratedOutput["renderOptions"]> = {};
+  if (policy.enableFixLinks === false) renderOptions.enableFixLinks = false;
+  if (policy.enableTriggerButtons === false) renderOptions.enableTriggerButtons = false;
+  if (policy.commentMode && policy.commentMode !== "sticky") {
+    renderOptions.commentMode = policy.commentMode;
+  }
+  if (policy.describeMode && policy.describeMode !== "comment") {
+    renderOptions.describeMode = policy.describeMode;
+  }
   return {
     body,
     findings,
@@ -449,14 +458,7 @@ async function generateReview(options: {
     ...(annotationFindings.length ? { annotationFindings } : {}),
     mergeSignal,
     riskCategories: riskProfile.categories,
-    ...(policy.enableFixLinks === false || policy.enableTriggerButtons === false
-      ? {
-          renderOptions: {
-            ...(policy.enableFixLinks === false ? { enableFixLinks: false } : {}),
-            ...(policy.enableTriggerButtons === false ? { enableTriggerButtons: false } : {}),
-          },
-        }
-      : {}),
+    ...(Object.keys(renderOptions).length ? { renderOptions } : {}),
   };
 }
 

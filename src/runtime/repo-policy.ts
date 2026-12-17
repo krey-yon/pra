@@ -9,6 +9,8 @@ export const DEFAULT_REPO_POLICY: RepoPolicy = {
   verifyFindings: true,
   enableSuggestions: true,
   minConfidence: "low",
+  commentMode: "sticky",
+  describeMode: "comment",
 };
 
 const severityOrder: Record<Finding["severity"], number> = {
@@ -126,6 +128,12 @@ export function parseRepoPolicyYaml(rawText: string): RepoPolicy {
     } else if (key === "trigger_buttons" || key === "enable_trigger_buttons") {
       if (val === "false") policy.enableTriggerButtons = false;
       else if (val === "true") policy.enableTriggerButtons = true;
+    } else if (key === "comment_mode") {
+      const lower = unquote(val).toLowerCase();
+      if (lower === "sticky" || lower === "append") policy.commentMode = lower;
+    } else if (key === "describe_mode") {
+      const lower = unquote(val).toLowerCase();
+      if (lower === "comment" || lower === "fenced_pr_body") policy.describeMode = lower;
     }
   }
 

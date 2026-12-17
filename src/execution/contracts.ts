@@ -77,7 +77,12 @@ export type GeneratedOutput = {
   mergeSignal?: MergeSignalSummary;
   diagram?: DiagramOutput;
   riskCategories?: string[];
-  renderOptions?: { enableFixLinks?: boolean; enableTriggerButtons?: boolean };
+  renderOptions?: {
+    enableFixLinks?: boolean;
+    enableTriggerButtons?: boolean;
+    commentMode?: "sticky" | "append";
+    describeMode?: "comment" | "fenced_pr_body";
+  };
 };
 export type Run = RunInput & {
   id: string;
@@ -125,6 +130,8 @@ export type RepoPolicy = {
   minConfidence?: FindingConfidence;
   enableFixLinks?: boolean;
   enableTriggerButtons?: boolean;
+  commentMode?: "sticky" | "append";
+  describeMode?: "comment" | "fenced_pr_body";
 };
 export type RememberedFinding = {
   fingerprint: string;

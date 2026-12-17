@@ -197,6 +197,13 @@ function renderFilesTable(
   return lines.join("\n");
 }
 
+function slotMarkerFor(run: Run): string {
+  if (run.command === "ask" && run.replyToCommentId) return "";
+  const slot =
+    run.command === "describe" ? "describe" : run.command === "diagram" ? "diagram" : "summary";
+  return `<!-- strivon:slot:${slot} -->`;
+}
+
 /** Renders the top-level GitHub comment for `review`, `describe`, `diagram`, or `ask`. */
 export function renderPrComment(ctx: RenderCommentContext): string {
   const { run, output, headSha, marker, publicBaseUrl } = ctx;
@@ -226,7 +233,11 @@ export function renderPrComment(ctx: RenderCommentContext): string {
     const bar = buildTriggerBar(ctx, decision);
     if (bar && !run.replyToCommentId) parts.push("", bar);
     if (!run.replyToCommentId) parts.push("", renderFooter(ctx, decision));
-    return enforceGitHubCommentBudget(parts.join("\n"), marker);
+    const slot = slotMarkerFor(run);
+    return enforceGitHubCommentBudget(
+      slot ? `${slot}\n${parts.join("\n")}` : parts.join("\n"),
+      marker,
+    );
   }
 
   // Review / Improve summary comment
@@ -344,7 +355,11 @@ export function renderPrComment(ctx: RenderCommentContext): string {
 
   sections.push(renderFooter(ctx, decision));
   void headSha;
-  return enforceGitHubCommentBudget(sections.join("\n\n"), marker);
+  const slot = slotMarkerFor(run);
+  return enforceGitHubCommentBudget(
+    slot ? `${slot}\n${sections.join("\n\n")}` : sections.join("\n\n"),
+    marker,
+  );
 }
 
 function renderDescribeComment(
@@ -372,7 +387,11 @@ function renderDescribeComment(
   const bar = buildTriggerBar(ctx, decision);
   if (bar) sections.push(bar);
   sections.push(renderFooter(ctx, decision));
-  return enforceGitHubCommentBudget(sections.join("\n\n"), ctx.marker);
+  const slot = slotMarkerFor(ctx.run);
+  return enforceGitHubCommentBudget(
+    slot ? `${slot}\n${sections.join("\n\n")}` : sections.join("\n\n"),
+    ctx.marker,
+  );
 }
 
 function renderDiagramComment(ctx: RenderCommentContext, decision: VisualDirectorDecision): string {
@@ -387,7 +406,11 @@ function renderDiagramComment(ctx: RenderCommentContext, decision: VisualDirecto
   if (!diagram) {
     sections.push(ctx.output.body.trim());
     sections.push(renderFooter(ctx, decision));
-    return enforceGitHubCommentBudget(sections.join("\n\n"), ctx.marker);
+    const slot = slotMarkerFor(ctx.run);
+    return enforceGitHubCommentBudget(
+      slot ? `${slot}\n${sections.join("\n\n")}` : sections.join("\n\n"),
+      ctx.marker,
+    );
   }
 
   if (diagram.explanation) sections.push(diagram.explanation);
@@ -428,5 +451,9 @@ function renderDiagramComment(ctx: RenderCommentContext, decision: VisualDirecto
   }
 
   sections.push(renderFooter(ctx, decision));
-  return enforceGitHubCommentBudget(sections.join("\n\n"), ctx.marker);
+  const slot = slotMarkerFor(ctx.run);
+  return enforceGitHubCommentBudget(
+    slot ? `${slot}\n${sections.join("\n\n")}` : sections.join("\n\n"),
+    ctx.marker,
+  );
 }

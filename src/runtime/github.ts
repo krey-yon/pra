@@ -472,6 +472,43 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     };
   }
 
+  async function findSlotCommentId(
+    run: Run,
+    auth: string,
+    slotMarker: string,
+    signal: AbortSignal,
+  ): Promise<number | null> {
+    for (let page = 1; page <= 5; page++) {
+      const raw = await json(
+        `${base(run)}/issues/${run.prNumber}/comments?per_page=100&page=${page}`,
+        "GET",
+        auth,
+        signal,
+      );
+      if (!Array.isArray(raw)) throw malformed();
+      for (const entry of raw) {
+        const item = record(entry);
+        const user =
+          item.user && typeof item.user === "object"
+            ? (item.user as Record<string, unknown>)
+            : null;
+        const login = typeof user?.login === "string" ? user.login : "";
+        if (
+          login === botLogin &&
+          typeof item.body === "string" &&
+          item.body.includes(slotMarker) &&
+          typeof item.id === "number" &&
+          Number.isSafeInteger(item.id) &&
+          item.id > 0
+        ) {
+          return item.id;
+        }
+      }
+      if (raw.length < 100) return null;
+    }
+    return null;
+  }
+
   const botThreadsQuery = `query($owner:String!,$name:String!,$number:Int!,$cursor:String){
     repository(owner:$owner,name:$name){
       pullRequest(number:$number){
@@ -822,7 +859,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     },
 
     async publish(run, output, marker, signal) {
-      let prepared: { path: string; token: string; body: unknown };
+      let prepared: { path: string; method: "POST" | "PATCH"; token: string; body: unknown };
       try {
         signal.throwIfAborted();
         if (!/^<!-- strivon:run:[a-f0-9-]{36} -->$/.test(marker))
@@ -861,11 +898,34 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           enableTriggers: output.renderOptions?.enableTriggerButtons,
           enableFixLinks: output.renderOptions?.enableFixLinks,
         });
+        const authToken = await token(run, signal);
+        const commentMode = output.renderOptions?.commentMode ?? "sticky";
+        const describeMode = output.renderOptions?.describeMode ?? "comment";
 
-        if (run.command === "review") {
+        if (run.command === "describe" && describeMode === "fenced_pr_body") {
+          const startTag = "<!-- strivon:describe:start -->";
+          const endTag = "<!-- strivon:describe:end -->";
+          const existingBody = current.body ?? "";
+          const start = existingBody.indexOf(startTag);
+          const end = start >= 0 ? existingBody.indexOf(endTag, start + startTag.length) : -1;
+          const section = `${startTag}\n${body.trim()}\n${endTag}`;
+          const nextBody =
+            start >= 0 && end >= 0
+              ? `${existingBody.slice(0, start)}${section}${existingBody.slice(end + endTag.length)}`
+              : existingBody.trim()
+                ? `${existingBody.trimEnd()}\n\n${section}`
+                : section;
+          prepared = {
+            path: `${base(run)}/pulls/${run.prNumber}`,
+            method: "PATCH",
+            token: authToken,
+            body: { body: nextBody },
+          };
+        } else if (run.command === "review") {
           prepared = {
             path: `${base(run)}/pulls/${run.prNumber}/reviews`,
-            token: await token(run, signal),
+            method: "POST",
+            token: authToken,
             body: {
               commit_id: current.headSha,
               body,
@@ -891,13 +951,33 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         } else if (run.command === "ask" && run.replyToCommentId) {
           prepared = {
             path: `${base(run)}/pulls/${run.prNumber}/comments/${run.replyToCommentId}/replies`,
-            token: await token(run, signal),
+            method: "POST",
+            token: authToken,
             body: { body },
           };
         } else {
+          let path = `${base(run)}/issues/${run.prNumber}/comments`;
+          let method: "POST" | "PATCH" = "POST";
+          if (commentMode === "sticky") {
+            const slot =
+              run.command === "describe"
+                ? "describe"
+                : run.command === "diagram"
+                  ? "diagram"
+                  : "summary";
+            const slotMarker = `<!-- strivon:slot:${slot} -->`;
+            const existingId = await findSlotCommentId(run, authToken, slotMarker, signal).catch(
+              () => null,
+            );
+            if (existingId !== null) {
+              path = `${base(run)}/issues/comments/${existingId}`;
+              method = "PATCH";
+            }
+          }
           prepared = {
-            path: `${base(run)}/issues/${run.prNumber}/comments`,
-            token: await token(run, signal),
+            path,
+            method,
+            token: authToken,
             body: { body },
           };
         }
@@ -910,11 +990,23 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       }
       // Once the mutation starts, every transport/response failure is potentially issued.
       // The orchestrator must reconcile, never infer safe resend from HTTP error text.
-      const raw = record(await json(prepared.path, "POST", prepared.token, signal, prepared.body));
+      const raw = record(
+        await json(prepared.path, prepared.method, prepared.token, signal, prepared.body),
+      );
       return String(integer(raw.id));
     },
 
     async reconcile(run, marker, signal): Promise<Reconciliation> {
+      if (run.command === "describe") {
+        try {
+          const current = await pr(run, signal);
+          if (current.body.includes(marker)) {
+            return { kind: "found", externalId: String(run.prNumber) };
+          }
+        } catch {
+          // Fall through to issue-comment reconciliation.
+        }
+      }
       const resource =
         run.command === "review"
           ? `pulls/${run.prNumber}/reviews`
