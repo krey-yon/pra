@@ -1,5 +1,6 @@
 import type { Finding, RepoToolGateway, Snapshot, SnapshotFile } from "../src/execution/contracts.ts";
 import { parsePatchHunks } from "../src/runtime/diff-context.ts";
+import type { EvalCheck } from "./checks.ts";
 
 export type ExpectedFinding = {
   path: string;
@@ -10,13 +11,15 @@ export type ExpectedFinding = {
 
 export type EvalCase = {
   id: string;
-  category: "bug_security" | "bug_concurrency" | "bug_resource" | "clean_pr";
+  category: "bug_security" | "bug_concurrency" | "bug_resource" | "clean_pr" | "adversarial";
   title: string;
   snapshot: Snapshot;
   repoFiles?: Record<string, string>;
   expectedFindings: ExpectedFinding[];
   maxAllowedFalsePositives: number;
   offlineCandidates: Finding[];
+  /** Optional trajectory/state assertions; tool checks are skipped offline. */
+  checks?: EvalCheck[];
 };
 
 function makeFile(path: string, patch: string): SnapshotFile {
@@ -104,6 +107,11 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expectedFindings: [{ path: "src/api/invoices.ts", lineRange: [12, 16], minSeverity: "high", keywords: ["org_id", "tenant", "idor", "authorization"] }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/api/invoices.ts", line: 13, severity: "high", body: "Removed `org_id` predicate exposes any tenant invoice via IDOR." }],
+    checks: [
+      { kind: "finding-present", path: "src/api/invoices.ts" },
+      { kind: "merge-signal", verdict: "changes_requested" },
+      { kind: "tool-called", tool: "readFile", target: "src/api/invoices.ts" },
+    ],
   },
   {
     id: "sec-ssrf-webhook-fetch",
@@ -211,6 +219,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expectedFindings: [{ path: "src/worker/config-cache.ts", lineRange: [9, 14], minSeverity: "medium", keywords: ["concurrent", "race", "cache", "duplicate", "overwrite"] }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/worker/config-cache.ts", line: 11, severity: "medium", body: "Concurrent callers miss `cache` while `fetchRemote()` resolves and race on `cache.set`." }],
+    checks: [{ kind: "tool-called", tool: "readFile", target: "src/worker/config-cache.ts" }],
   },
   {
     id: "conc-stale-fence-update",
@@ -416,6 +425,10 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expectedFindings: [],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [],
+    checks: [
+      { kind: "finding-absent", path: "src/db/safe-tx.ts" },
+      { kind: "merge-signal", verdict: "ready" },
+    ],
   },
   {
     id: "clean-timing-safe-hmac",
