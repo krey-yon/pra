@@ -1,3 +1,4 @@
+import { readdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
@@ -47,7 +48,11 @@ describe.skipIf(databaseUrl === undefined)("PostgreSQL durable intake and migrat
     await Promise.all([runMigrations(pool), runMigrations(pool)]);
     await assertSchemaReady(pool);
     const history = await pool.query("SELECT id FROM strivon.schema_migration");
-    expect(history.rowCount).toBe(5);
+    expect(history.rows.map((row) => row.id).sort()).toEqual(
+      (await readdir(new URL("../../migrations/", import.meta.url)))
+        .filter((file) => file.endsWith(".sql"))
+        .sort(),
+    );
     await pool.query("UPDATE strivon.schema_migration SET checksum = repeat('0', 64)");
     await expect(runMigrations(pool)).rejects.toMatchObject({ code: "migration_mismatch" });
     await expect(assertSchemaReady(pool)).rejects.toMatchObject({ code: "migration_mismatch" });

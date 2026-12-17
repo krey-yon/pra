@@ -13,6 +13,11 @@ CREATE TABLE strivon.repo_index_state (
   PRIMARY KEY (source_host, installation_id, owner, repository)
 );
 
+-- Restrict conversion to text elements whose representation is independent of session settings.
+CREATE FUNCTION strivon.index_symbol_text(text[]) RETURNS text
+  LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+  AS $$ SELECT pg_catalog.array_to_string($1, ' ') $$;
+
 CREATE TABLE strivon.repo_code_chunk (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   source_host text NOT NULL,
@@ -26,7 +31,7 @@ CREATE TABLE strivon.repo_code_chunk (
   end_line integer NOT NULL CHECK (end_line >= start_line),
   content text NOT NULL,
   tsv tsvector GENERATED ALWAYS AS (
-    to_tsvector('simple', coalesce(content, '') || ' ' || array_to_string(symbol_names, ' '))
+    to_tsvector('simple', coalesce(content, '') || ' ' || strivon.index_symbol_text(symbol_names))
   ) STORED,
   indexed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
