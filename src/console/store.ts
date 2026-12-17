@@ -118,8 +118,9 @@ export class ConsoleStore {
       value.provider.length > 300 ||
       !value.modelId ||
       value.modelId.length > 300 ||
-      !value.apiKey ||
+      typeof value.apiKey !== "string" ||
       value.apiKey.length > 16_384 ||
+      (!value.apiKey && !["custom", "ollama", "vllm"].includes(value.provider)) ||
       (value.pricing !== undefined && normalizePricing(value.pricing) === null)
     )
       throw invalidConfiguration();

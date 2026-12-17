@@ -506,8 +506,9 @@ export class ConsoleServer {
       const baseUrl = optionalString(data.baseUrl, 2000),
         api = optionalString(data.api, 100);
       const sameOrigin = old?.provider === provider && (old.baseUrl ?? "") === (baseUrl ?? "");
-      const apiKey = optionalString(data.apiKey, 16_384) || (sameOrigin ? old?.apiKey : "");
-      if (!apiKey) throw invalid("Enter the API key for this provider connection.");
+      const apiKey = optionalString(data.apiKey, 16_384) || (sameOrigin ? (old?.apiKey ?? "") : "");
+      if (!apiKey && !["custom", "ollama", "vllm"].includes(provider))
+        throw invalid("Enter the API key for this provider connection.");
       const input: ModelConfig = {
         provider,
         modelId,

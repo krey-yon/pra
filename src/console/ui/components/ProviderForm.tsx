@@ -42,6 +42,8 @@ export function ProviderConnectionForm({
   const providers = setup.providers.length
     ? setup.providers
     : [
+        { id: "ollama", name: "Ollama (local)" },
+        { id: "vllm", name: "vLLM (local/LAN)" },
         { id: "openai", name: "OpenAI" },
         { id: "anthropic", name: "Anthropic" },
         { id: "google", name: "Google Gemini" },
@@ -107,7 +109,8 @@ export function ProviderConnectionForm({
     function applyProviderDefaults(chosen: string, list: ModelOption[]) {
       const saved = editing.provider === chosen ? editing : {};
       const known = list.find((m) => m.id === saved.modelId);
-      const isCustom = chosen === "custom";
+      const isLocalPreset = chosen === "ollama" || chosen === "vllm";
+      const isCustom = chosen === "custom" || isLocalPreset;
       const manual = isCustom || (!known && Boolean(saved.modelId)) || list.length === 0;
       const availableProtocols = isCustom
         ? Object.keys(PROTOCOL_LABELS)
@@ -129,16 +132,24 @@ export function ProviderConnectionForm({
         return list.find((m) => m.api === proto && m.baseUrl)?.baseUrl || "";
       };
 
-      const nextBase = isCustom ? saved.baseUrl || list[0]?.baseUrl || "" : nativeBaseFor(nextProto);
+      const localDefaultBase =
+        chosen === "ollama"
+          ? "http://localhost:11434/v1"
+          : chosen === "vllm"
+            ? "http://localhost:8000/v1"
+            : "";
+      const nextBase = isLocalPreset
+        ? saved.baseUrl || localDefaultBase
+        : isCustom
+          ? saved.baseUrl || list[0]?.baseUrl || ""
+          : nativeBaseFor(nextProto);
       const savedManual = !known && Boolean(saved.modelId);
 
       setModelChoice(manual ? "__manual__" : saved.modelId || list[0]?.id || "__manual__");
       setManualModelId(saved.modelId || "");
       setApiProtocol(nextProto);
       setBaseUrl(nextBase);
-      setContextWindow(
-        savedManual && saved.contextWindow ? String(saved.contextWindow) : "128000",
-      );
+      setContextWindow(savedManual && saved.contextWindow ? String(saved.contextWindow) : "128000");
       setMaxTokens(savedManual && saved.maxTokens ? String(saved.maxTokens) : "4096");
     }
 
@@ -148,7 +159,8 @@ export function ProviderConnectionForm({
   }, [provider, connectionId, initialProvider]);
 
   const savedForProvider = editing.provider === provider ? editing : {};
-  const isCustom = provider === "custom";
+  const isLocalPreset = provider === "ollama" || provider === "vllm";
+  const isCustom = provider === "custom" || isLocalPreset;
   const isManual = modelChoice === "__manual__";
   const protocols = isCustom
     ? Object.keys(PROTOCOL_LABELS)
@@ -240,213 +252,237 @@ export function ProviderConnectionForm({
 
   const formContent = (
     <form id="provider-form" method="post" onSubmit={(e) => void handleSubmit(e)}>
-        <VStack gap={4}>
-          {!isSettings ? (
-            <VStack gap={0.5}>
-              <Heading level={2}>Your model provider</Heading>
-              <Text size="sm" color="secondary">
-                Select a provider and model. Verification sends one small test probe with no code.
-              </Text>
-            </VStack>
-          ) : null}
+      <VStack gap={4}>
+        {!isSettings ? (
+          <VStack gap={0.5}>
+            <Heading level={2}>Your model provider</Heading>
+            <Text size="sm" color="secondary">
+              Select a provider and model. Verification sends one small test probe with no code.
+            </Text>
+          </VStack>
+        ) : null}
 
-          <FormLayout>
-            <SelectorField
-              id="model-provider"
-              label="Provider"
-              hasSearch
-              value={provider}
-              onChange={(val) => {
-                setProvider(val);
-                setApiKey("");
-              }}
-              options={providers.map((p) => ({
-                value: p.id,
-                label: p.name || providerDisplayName(p.id, providers),
-                description: p.id === "custom" ? "Custom OpenAI/Anthropic/Google endpoint" : p.id,
-              }))}
-            />
+        <FormLayout>
+          <SelectorField
+            id="model-provider"
+            label="Provider"
+            hasSearch
+            value={provider}
+            onChange={(val) => {
+              setProvider(val);
+              setApiKey("");
+            }}
+            options={providers.map((p) => ({
+              value: p.id,
+              label: p.name || providerDisplayName(p.id, providers),
+              description: p.id === "custom" ? "Custom OpenAI/Anthropic/Google endpoint" : p.id,
+            }))}
+          />
 
-            {modelsLoading ? (
-              <Text size="sm" color="secondary" role="status">
-                Loading model choices…
-              </Text>
-            ) : (
-              <VStack gap={3}>
-                {!isCustom ? (
-                  <SelectorField
-                    id="model-choice"
-                    label="Model"
-                    hasSearch
-                    value={modelChoice}
-                    onChange={setModelChoice}
-                    options={[
-                      ...models.map((m) => ({
-                        value: m.id,
-                        label: m.name || m.id,
-                        description: `${m.id} · ${fmtNumber(m.contextWindow)} ctx`,
-                      })),
-                      {
-                        value: "__manual__",
-                        label: "Enter a model ID manually",
-                        description: "Use any model ID available on this provider",
-                      },
-                    ]}
-                  />
-                ) : (
-                  <input type="hidden" id="model-choice" name="model-choice" value="__manual__" readOnly />
-                )}
+          {modelsLoading ? (
+            <Text size="sm" color="secondary" role="status">
+              Loading model choices…
+            </Text>
+          ) : (
+            <VStack gap={3}>
+              {!isCustom ? (
+                <SelectorField
+                  id="model-choice"
+                  label="Model"
+                  hasSearch
+                  value={modelChoice}
+                  onChange={setModelChoice}
+                  options={[
+                    ...models.map((m) => ({
+                      value: m.id,
+                      label: m.name || m.id,
+                      description: `${m.id} · ${fmtNumber(m.contextWindow)} ctx`,
+                    })),
+                    {
+                      value: "__manual__",
+                      label: "Enter a model ID manually",
+                      description: "Use any model ID available on this provider",
+                    },
+                  ]}
+                />
+              ) : (
+                <input
+                  type="hidden"
+                  id="model-choice"
+                  name="model-choice"
+                  value="__manual__"
+                  readOnly
+                />
+              )}
 
-                {selectedModel && !isManual ? (
-                  <Text id="model-metadata" size="sm" color="secondary" hasTabularNumbers>
-                    {fmtNumber(selectedModel.contextWindow)} token context · {selectedModel.api}
-                  </Text>
-                ) : null}
+              {selectedModel && !isManual ? (
+                <Text id="model-metadata" size="sm" color="secondary" hasTabularNumbers>
+                  {fmtNumber(selectedModel.contextWindow)} token context · {selectedModel.api}
+                </Text>
+              ) : null}
 
-                {isManual ? (
-                  <VStack gap={3} padding={3} className="strivon-subpanel">
-                    <Grid columns={{ minWidth: 200, max: 2, repeat: "fit" }} gap={3}>
-                      <TextInput
-                        id="model-id"
-                        htmlName="model-id"
-                        label="Exact model ID"
-                        value={manualModelId}
-                        onChange={handleManualIdChange}
-                        placeholder={isCustom ? "e.g. gpt-4o-mini" : "e.g. qwen/qwen3.8-27b"}
-                        autoComplete="off"
-                        isRequired={isManual}
-                      />
-                      {isCustom || protocols.length > 1 ? (
-                        <SelectorField
-                          id="model-api"
-                          label="API protocol"
-                          value={apiProtocol}
-                          onChange={handleProtocolChange}
-                          options={(protocols.length ? protocols : ["openai-completions"]).map((id) => ({
+              {isManual ? (
+                <VStack gap={3} padding={3} className="strivon-subpanel">
+                  <Grid columns={{ minWidth: 200, max: 2, repeat: "fit" }} gap={3}>
+                    <TextInput
+                      id="model-id"
+                      htmlName="model-id"
+                      label="Exact model ID"
+                      value={manualModelId}
+                      onChange={handleManualIdChange}
+                      placeholder={isCustom ? "e.g. gpt-4o-mini" : "e.g. qwen/qwen3.8-27b"}
+                      autoComplete="off"
+                      isRequired={isManual}
+                    />
+                    {isCustom || protocols.length > 1 ? (
+                      <SelectorField
+                        id="model-api"
+                        label="API protocol"
+                        value={apiProtocol}
+                        onChange={handleProtocolChange}
+                        options={(protocols.length ? protocols : ["openai-completions"]).map(
+                          (id) => ({
                             value: id,
                             label: PROTOCOL_LABELS[id] || id,
-                          }))}
-                          isRequired={isManual}
-                        />
-                      ) : (
-                        <input type="hidden" id="model-api" name="model-api" value={apiProtocol} readOnly />
-                      )}
-                    </Grid>
-
-                    {isCustom ? (
-                      <TextInput
-                        id="model-base-url"
-                        htmlName="model-base-url"
-                        type="url"
-                        label="API base URL"
-                        value={baseUrl}
-                        onChange={setBaseUrl}
-                        placeholder="https://api.example.com/v1"
-                        description="Base URL only (trailing /chat/completions, /responses, or /messages are stripped automatically)."
-                        isRequired={isCustom}
+                          }),
+                        )}
+                        isRequired={isManual}
                       />
                     ) : (
-                      <>
-                        <input type="hidden" id="model-base-url" name="model-base-url" value={baseUrl} readOnly />
-                        <Text size="sm" color="secondary">
-                          Endpoint: <Code>{baseUrl || "Loading…"}</Code> ({PROTOCOL_LABELS[apiProtocol] || apiProtocol})
-                        </Text>
-                      </>
+                      <input
+                        type="hidden"
+                        id="model-api"
+                        name="model-api"
+                        value={apiProtocol}
+                        readOnly
+                      />
                     )}
+                  </Grid>
 
-                    <Collapsible
-                      defaultIsOpen={false}
-                      trigger={
-                        <HStack hAlign="between" vAlign="center" width="100%" gap={2}>
-                          <Text size="sm" weight="medium">
-                            Token limits
-                          </Text>
-                          <Text size="sm" color="secondary" hasTabularNumbers>
-                            {fmtNumber(Number(contextWindow) || 128000)} ctx · {fmtNumber(Number(maxTokens) || 4096)} max
-                          </Text>
-                        </HStack>
-                      }
-                    >
-                      <VStack paddingBlockStart={2}>
-                        <Grid columns={{ minWidth: 160, max: 2, repeat: "fit" }} gap={3}>
-                          <TextInput
-                            id="model-context-window"
-                            htmlName="model-context-window"
-                            label="Context (tokens)"
-                            value={contextWindow}
-                            onChange={setContextWindow}
-                            inputMode="numeric"
-                            isRequired={isManual}
-                          />
-                          <TextInput
-                            id="model-max-tokens"
-                            htmlName="model-max-tokens"
-                            label="Max output (tokens)"
-                            value={maxTokens}
-                            onChange={setMaxTokens}
-                            inputMode="numeric"
-                            isRequired={isManual}
-                          />
-                        </Grid>
-                      </VStack>
-                    </Collapsible>
-                  </VStack>
-                ) : null}
-              </VStack>
-            )}
+                  {isCustom ? (
+                    <TextInput
+                      id="model-base-url"
+                      htmlName="model-base-url"
+                      type="url"
+                      label="API base URL"
+                      value={baseUrl}
+                      onChange={setBaseUrl}
+                      placeholder="https://api.example.com/v1"
+                      description="Base URL only (trailing /chat/completions, /responses, or /messages are stripped automatically)."
+                      isRequired={isCustom}
+                    />
+                  ) : (
+                    <>
+                      <input
+                        type="hidden"
+                        id="model-base-url"
+                        name="model-base-url"
+                        value={baseUrl}
+                        readOnly
+                      />
+                      <Text size="sm" color="secondary">
+                        Endpoint: <Code>{baseUrl || "Loading…"}</Code> (
+                        {PROTOCOL_LABELS[apiProtocol] || apiProtocol})
+                      </Text>
+                    </>
+                  )}
 
-            <TextInput
-              id="model-api-key"
-              htmlName="model-api-key"
-              type="password"
-              label="API key"
-              value={apiKey}
-              onChange={setApiKey}
-              autoComplete="off"
-              placeholder={
-                savedForProvider.hasApiKey
-                  ? "Saved key · leave blank to keep"
-                  : "Paste your provider API key"
-              }
-              description="Encrypted at rest with your instance key."
-              isRequired={!savedForProvider.hasApiKey}
-            />
-          </FormLayout>
+                  <Collapsible
+                    defaultIsOpen={false}
+                    trigger={
+                      <HStack hAlign="between" vAlign="center" width="100%" gap={2}>
+                        <Text size="sm" weight="medium">
+                          Token limits
+                        </Text>
+                        <Text size="sm" color="secondary" hasTabularNumbers>
+                          {fmtNumber(Number(contextWindow) || 128000)} ctx ·{" "}
+                          {fmtNumber(Number(maxTokens) || 4096)} max
+                        </Text>
+                      </HStack>
+                    }
+                  >
+                    <VStack paddingBlockStart={2}>
+                      <Grid columns={{ minWidth: 160, max: 2, repeat: "fit" }} gap={3}>
+                        <TextInput
+                          id="model-context-window"
+                          htmlName="model-context-window"
+                          label="Context (tokens)"
+                          value={contextWindow}
+                          onChange={setContextWindow}
+                          inputMode="numeric"
+                          isRequired={isManual}
+                        />
+                        <TextInput
+                          id="model-max-tokens"
+                          htmlName="model-max-tokens"
+                          label="Max output (tokens)"
+                          value={maxTokens}
+                          onChange={setMaxTokens}
+                          inputMode="numeric"
+                          isRequired={isManual}
+                        />
+                      </Grid>
+                    </VStack>
+                  </Collapsible>
+                </VStack>
+              ) : null}
+            </VStack>
+          )}
 
-          {missingNativeMetadata ? (
-            <Banner
-              status="error"
-              title="Provider metadata could not be loaded. Refresh before testing a manual model."
-            />
-          ) : null}
+          <TextInput
+            id="model-api-key"
+            htmlName="model-api-key"
+            type="password"
+            label="API key"
+            value={apiKey}
+            onChange={setApiKey}
+            autoComplete="off"
+            placeholder={
+              savedForProvider.hasApiKey
+                ? "Saved key · leave blank to keep"
+                : "Paste your provider API key"
+            }
+            description="Encrypted at rest with your instance key."
+            isRequired={!savedForProvider.hasApiKey}
+          />
+        </FormLayout>
 
-          <InlineStatusMessage id="provider-error" message={statusMsg.text} kind={statusMsg.kind} />
+        {missingNativeMetadata ? (
+          <Banner
+            status="error"
+            title="Provider metadata could not be loaded. Refresh before testing a manual model."
+          />
+        ) : null}
 
-          <Divider />
+        <InlineStatusMessage id="provider-error" message={statusMsg.text} kind={statusMsg.kind} />
 
-          <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
-            {!isSettings && onBack ? (
-              <Button id="setup-back" variant="ghost" label="← Back" onClick={onBack} />
-            ) : (
-              <Text size="sm" color="secondary">
-                {statusMsg.kind === "error"
-                  ? "Connection test failed"
-                  : !initialProvider && setup.setup.providerConfigured
-                    ? "Connection tested"
-                    : "Live test required"}
-              </Text>
-            )}
-            <Button
-              id="provider-submit"
-              type="submit"
-              variant="primary"
-              isLoading={busy}
-              isDisabled={modelsLoading || missingNativeMetadata}
-              label={busy ? "Testing model…" : isSettings ? "Test & use model →" : "Test & continue →"}
-            />
-          </HStack>
-        </VStack>
-      </form>
+        <Divider />
+
+        <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
+          {!isSettings && onBack ? (
+            <Button id="setup-back" variant="ghost" label="← Back" onClick={onBack} />
+          ) : (
+            <Text size="sm" color="secondary">
+              {statusMsg.kind === "error"
+                ? "Connection test failed"
+                : !initialProvider && setup.setup.providerConfigured
+                  ? "Connection tested"
+                  : "Live test required"}
+            </Text>
+          )}
+          <Button
+            id="provider-submit"
+            type="submit"
+            variant="primary"
+            isLoading={busy}
+            isDisabled={modelsLoading || missingNativeMetadata}
+            label={
+              busy ? "Testing model…" : isSettings ? "Test & use model →" : "Test & continue →"
+            }
+          />
+        </HStack>
+      </VStack>
+    </form>
   );
 
   return isEmbedded ? formContent : <Card padding={isSettings ? 4 : 5}>{formContent}</Card>;

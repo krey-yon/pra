@@ -1,5 +1,7 @@
 import { lookup } from "node:dns/promises";
+import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Readable, Transform } from "node:stream";
 import { createPrivateKey } from "node:crypto";
@@ -33,7 +35,10 @@ const protocols = {
   "anthropic-messages": anthropicMessagesApi,
   "google-generative-ai": googleGenerativeAIApi,
 };
+export const localPresetProviders = new Set(["ollama", "vllm"]);
 export const providerChoices = [
+  { id: "ollama", name: "Ollama (local)" },
+  { id: "vllm", name: "vLLM (local/LAN)" },
   { id: "openai", name: "OpenAI" },
   { id: "anthropic", name: "Anthropic" },
   { id: "google", name: "Google Gemini" },
@@ -52,7 +57,10 @@ export const providerChoices = [
   { id: "baseten", name: "Baseten" },
   { id: "opencode", name: "OpenCode" },
   { id: "custom", name: "Custom compatible endpoint" },
-].map((p) => ({ ...p, auth: "api_key" }));
+].map((p) => ({
+  ...p,
+  auth: localPresetProviders.has(p.id) ? "optional_api_key" : "api_key",
+}));
 export function listModels(provider: string) {
   if (!Object.hasOwn(factories, provider)) return [];
   return factories[provider as keyof typeof factories]()
@@ -111,6 +119,7 @@ function model(input: ModelConfig): Model<Api> {
     throw invalid("Choose an available model, or provide a custom endpoint and model limits.");
   if (
     input.provider !== "custom" &&
+    !localPresetProviders.has(input.provider) &&
     !presetModels.some((m) => m.api === input.api && m.baseUrl === normalizedBaseUrl)
   ) {
     throw invalid(
@@ -136,41 +145,145 @@ function model(input: ModelConfig): Model<Api> {
   });
 }
 
+export type PrivateHostEntry = { host: string; port?: string };
+
+/** Hosts explicitly allowlisted by the operator via STRIVON_ALLOW_PRIVATE_MODEL_HOSTS. */
+export function parsePrivateHostAllowlist(
+  env: NodeJS.ProcessEnv = process.env,
+): PrivateHostEntry[] {
+  const raw = env.STRIVON_ALLOW_PRIVATE_MODEL_HOSTS ?? "";
+  const entries: PrivateHostEntry[] = [];
+  for (const token of raw.split(/[,\s]+/)) {
+    const cleaned = token.trim().toLowerCase();
+    if (!cleaned) continue;
+    const match = /^(\[[0-9a-f:]+\]|[^:]+)(?::(\d{1,5}))?$/.exec(cleaned);
+    if (!match) continue;
+    const host = match[1]!.replace(/^\[|\]$/g, "");
+    const port = match[2];
+    if (!host || host.includes("/") || host.includes("@")) continue;
+    entries.push({ host, ...(port ? { port } : {}) });
+    if (entries.length >= 50) break;
+  }
+  return entries;
+}
+
+function hostAllowlisted(
+  allowlist: readonly PrivateHostEntry[],
+  host: string,
+  port: string,
+  protocol: string,
+): boolean {
+  const effectivePort = port || (protocol === "https:" ? "443" : "80");
+  return allowlist.some((entry) => {
+    if (entry.port && entry.port !== effectivePort) return false;
+    if (entry.host === host) return true;
+    if (entry.host.startsWith("*.")) {
+      const suffix = entry.host.slice(1);
+      return host.endsWith(suffix) && host.length > suffix.length;
+    }
+    return false;
+  });
+}
+
+function mappedIpv4(address: string): string | null {
+  const match = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  return match ? match[1]! : null;
+}
+
+export function isMetadataAddress(address: string): boolean {
+  const ip = mappedIpv4(address) ?? address;
+  if (isIP(ip) === 4) {
+    const p = ip.split(".").map(Number);
+    return p[0] === 169 && p[1] === 254;
+  }
+  const lower = ip.toLowerCase();
+  return lower === "fe80::1" || lower.startsWith("fe80:") || lower === "::";
+}
+
+/** Loopback/RFC1918/ULA addresses are only allowed when the operator allowlisted the host. */
+export function allowedLocalAddress(address: string): boolean {
+  if (isMetadataAddress(address)) return false;
+  const ip = mappedIpv4(address) ?? address;
+  if (isIP(ip) === 4) {
+    const p = ip.split(".").map(Number);
+    const a = p[0]!,
+      b = p[1]!;
+    if (a === 127) return true;
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    return false;
+  }
+  if (isIP(ip) === 6) {
+    const lower = ip.toLowerCase();
+    if (lower === "::1") return true;
+    if (lower.startsWith("fc") || lower.startsWith("fd")) return true;
+    return false;
+  }
+  return false;
+}
+
+function allowedAllowlistedAddress(address: string): boolean {
+  return !isMetadataAddress(address) && (publicAddress(address) || allowedLocalAddress(address));
+}
+
 /** Pinned public DNS resolution plus strict origin/redirect rules prevent browser-driven SSRF. */
 export async function publicModelEndpoint(
   baseUrl: string,
-): Promise<{ url: URL; addresses: { address: string; family: number }[] }> {
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{
+  url: URL;
+  addresses: { address: string; family: number }[];
+  privateAllowed: boolean;
+  ca?: Buffer;
+}> {
   let url: URL;
   try {
     url = new URL(baseUrl);
   } catch {
     throw invalid("Enter a valid HTTPS model endpoint.");
   }
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    url.search ||
-    (url.port && url.port !== "443")
-  )
+  if (url.username || url.password || url.hash || url.search)
     throw invalid("Model endpoints must use public HTTPS without embedded credentials.");
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host === "metadata.google.internal"
-  )
-    throw invalid("Private model endpoints are not enabled by this host.");
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "metadata.google.internal" || isMetadataAddress(host))
+    throw invalid("Cloud metadata model endpoints are blocked.");
+  const allowlist = parsePrivateHostAllowlist(env);
+  const privateAllowed = hostAllowlisted(allowlist, host, url.port, url.protocol);
+  if (!privateAllowed) {
+    if (url.protocol !== "https:" || (url.port && url.port !== "443"))
+      throw invalid("Model endpoints must use public HTTPS without embedded credentials.");
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local"))
+      throw invalid("Private model endpoints are not enabled by this host.");
+  } else if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw invalid("Allowlisted private model endpoints must use HTTP or HTTPS.");
+  }
   const addresses = isIP(host)
     ? [{ address: host, family: isIP(host) }]
     : await lookup(host, { all: true, verbatim: true }).catch(() => {
         throw invalid("The model endpoint could not be resolved.");
       });
-  if (!addresses.length || addresses.some((a) => !publicAddress(a.address)))
+  if (
+    !addresses.length ||
+    addresses.some((a) =>
+      privateAllowed ? !allowedAllowlistedAddress(a.address) : !publicAddress(a.address),
+    )
+  )
     throw invalid("Private model endpoints are not enabled by this host.");
-  return { url, addresses };
+  let ca: Buffer | undefined;
+  if (privateAllowed && url.protocol === "https:") {
+    const caPath = env.STRIVON_MODEL_CA_BUNDLE_PATH?.trim();
+    if (caPath) {
+      try {
+        const data = readFileSync(caPath);
+        if (data.length === 0 || data.length > 1_048_576) throw new Error("bundle size");
+        ca = data;
+      } catch {
+        throw invalid("Model CA bundle could not be read.");
+      }
+    }
+  }
+  return { url, addresses, privateAllowed, ...(ca ? { ca } : {}) };
 }
 export function publicAddress(address: string): boolean {
   if (isIP(address) === 4) {
@@ -229,45 +342,62 @@ function pinnedFetch(endpoint: Awaited<ReturnType<typeof publicModelEndpoint>>):
     )
       throw invalid("Unsupported provider request body.");
     return new Promise<Response>((resolve, reject) => {
-      const req = httpsRequest(
-        url,
-        {
-          method: init?.method ?? reqInput?.method ?? "GET",
-          headers,
-          signal: init?.signal ?? reqInput?.signal ?? undefined,
-          lookup: (_host, options, callback) => {
-            if (typeof options === "object" && options.all) {
-              callback(null, ordered);
-            } else {
-              const primary = ordered[0]!;
-              callback(null, primary.address, primary.family);
-            }
+      const onResponse = (res: import("node:http").IncomingMessage) => {
+        const status = res.statusCode ?? 502;
+        if (status >= 300 && status < 400) {
+          res.destroy();
+          reject(invalid("Redirected model endpoints are not permitted."));
+          return;
+        }
+        const h = new Headers();
+        for (const [key, value] of Object.entries(res.headers))
+          if (value !== undefined) h.set(key, Array.isArray(value) ? value.join(", ") : value);
+        let bytes = 0;
+        const limited = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            bytes += chunk.length;
+            if (bytes > 2_097_152) callback(new Error("provider response limit"));
+            else callback(null, chunk);
           },
-        },
-        (res) => {
-          const status = res.statusCode ?? 502;
-          if (status >= 300 && status < 400) {
-            res.destroy();
-            reject(invalid("Redirected model endpoints are not permitted."));
-            return;
+        });
+        res.once("error", (error) => limited.destroy(error));
+        res.pipe(limited);
+        const stream = Readable.toWeb(limited) as ReadableStream<Uint8Array>;
+        resolve(new Response(stream, { status, headers: h }));
+      };
+      const options = {
+        method: init?.method ?? reqInput?.method ?? "GET",
+        headers,
+        signal: init?.signal ?? reqInput?.signal ?? undefined,
+        lookup: (
+          _host: string,
+          lookupOptions: unknown,
+          callback: (
+            error: NodeJS.ErrnoException | null,
+            address: string | { address: string; family: number }[],
+            family?: number,
+          ) => void,
+        ) => {
+          if (
+            typeof lookupOptions === "object" &&
+            lookupOptions !== null &&
+            "all" in lookupOptions
+          ) {
+            callback(null, ordered);
+          } else {
+            const primary = ordered[0]!;
+            callback(null, primary.address, primary.family);
           }
-          const h = new Headers();
-          for (const [key, value] of Object.entries(res.headers))
-            if (value !== undefined) h.set(key, Array.isArray(value) ? value.join(", ") : value);
-          let bytes = 0;
-          const limited = new Transform({
-            transform(chunk: Buffer, _encoding, callback) {
-              bytes += chunk.length;
-              if (bytes > 2_097_152) callback(new Error("provider response limit"));
-              else callback(null, chunk);
-            },
-          });
-          res.once("error", (error) => limited.destroy(error));
-          res.pipe(limited);
-          const stream = Readable.toWeb(limited) as ReadableStream<Uint8Array>;
-          resolve(new Response(stream, { status, headers: h }));
         },
-      );
+      };
+      const req =
+        url.protocol === "http:"
+          ? httpRequest(url, options, onResponse)
+          : httpsRequest(
+              url,
+              { ...options, ...(endpoint.ca ? { ca: endpoint.ca } : {}) },
+              onResponse,
+            );
       req.once("error", reject);
       req.setTimeout(60_000, () => req.destroy(new Error("provider timeout")));
       if (body !== undefined && body !== null) req.write(body);
@@ -422,8 +552,9 @@ export function createConnectionServices(
       };
     },
     async testModel(input, signal) {
+      const isLocalPreset = localPresetProviders.has(input.provider);
       if (
-        !input.apiKey ||
+        (!input.apiKey && !isLocalPreset && input.provider !== "custom") ||
         input.apiKey.length > 16_384 ||
         !input.modelId ||
         input.modelId.length > 300
@@ -438,6 +569,11 @@ export function createConnectionServices(
       if (!Object.hasOwn(protocols, selected.api))
         throw invalid("This model protocol is not supported.");
       const endpoint = await publicModelEndpoint(selected.baseUrl);
+      if (!input.apiKey && !endpoint.privateAllowed)
+        throw invalid(
+          "Enter a model API key, or allowlist this local endpoint via the host environment.",
+        );
+      const authKey = input.apiKey || "local-model";
       const models = createModels();
       models.setProvider(
         createProvider({
@@ -447,7 +583,7 @@ export function createConnectionServices(
           auth: {
             apiKey: {
               name: "Instance credential",
-              resolve: async () => ({ auth: { apiKey: input.apiKey } }),
+              resolve: async () => ({ auth: { apiKey: authKey } }),
             },
           },
           api: protocols[selected.api as keyof typeof protocols](),
@@ -677,6 +813,7 @@ function buildManagedConnection(config: ModelConfig) {
   const selected = model(config);
   if (!Object.hasOwn(protocols, selected.api))
     throw invalid("This model protocol is not supported.");
+  const authKey = config.apiKey || (localPresetProviders.has(config.provider) ? "local-model" : "");
   const models = createModels();
   models.setProvider(
     createProvider({
@@ -686,7 +823,7 @@ function buildManagedConnection(config: ModelConfig) {
       auth: {
         apiKey: {
           name: "Instance credential",
-          resolve: async () => ({ auth: { apiKey: config.apiKey } }),
+          resolve: async () => ({ auth: { apiKey: authKey } }),
         },
       },
       api: protocols[selected.api as keyof typeof protocols](),
