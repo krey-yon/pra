@@ -26,7 +26,7 @@ export class ConsoleQueries {
                 AND r.output->'usage'->>'costUsd' <> 'null')::int AS priced_runs
        FROM strivon.console_repository cr
        LEFT JOIN strivon.review_run r ON r.source_host='github.com'
-         AND r.installation_id=cr.installation_id AND r.owner=cr.owner AND r.name=r.repository
+         AND r.installation_id=cr.installation_id AND r.owner=cr.owner AND cr.name=r.repository
          AND r.command='review' AND r.status='completed'
          AND r.queued_at >= date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
        WHERE cr.org_id=$1

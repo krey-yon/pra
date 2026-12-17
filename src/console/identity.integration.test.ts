@@ -229,7 +229,9 @@ describe.skipIf(!databaseUrl)("console identity and encrypted configuration", ()
         firstVersion,
       ),
     ).rejects.toMatchObject({ code: "configuration_conflict" });
-    expect(await store.repositories(user.orgId)).toEqual([secondRepo]);
+    expect(await store.repositories(user.orgId)).toEqual([
+      { ...secondRepo, approvalMode: "forks" },
+    ]);
     expect((await store.configuration(user.orgId)).github?.appId).toBe("2");
     expect((await store.configuration(user.orgId)).version).toBe(4);
   });
