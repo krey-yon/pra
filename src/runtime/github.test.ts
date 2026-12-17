@@ -416,3 +416,28 @@ test("resolveReviewThreads resolves only bot-authored matching threads via Graph
   expect(mutationCalls).toHaveLength(1);
   expect(String(mutationCalls[0]?.[1]?.body)).toContain("PRRT_bot");
 });
+
+test("publishCheckRun batches more than 50 annotations via PATCH in chunks of 50", async () => {
+  const { gateway, fetcher } = setup((path, init) =>
+    path.endsWith("/check-runs") && init.method === "POST" ? { id: 321 } : { ok: true },
+  );
+  const annotations = Array.from({ length: 55 }, (_, index) => ({
+    path: `src/file${index}.ts`,
+    start_line: 1,
+    end_line: 1,
+    annotation_level: "warning" as const,
+    message: `Finding ${index}`,
+  }));
+  await gateway.publishCheckRun?.(
+    run,
+    "completed",
+    { conclusion: "failure", title: "Findings", summary: "Summary", annotations },
+    AbortSignal.timeout(1000),
+  );
+  const calls = fetcher.mock.calls.filter(([url]) => String(url).includes("/check-runs"));
+  const post = calls.find(([, init]) => init?.method === "POST");
+  const patch = calls.find(([, init]) => init?.method === "PATCH");
+  expect(JSON.parse(String(post?.[1]?.body)).output.annotations).toHaveLength(50);
+  expect(String(patch?.[0])).toContain("/check-runs/321");
+  expect(JSON.parse(String(patch?.[1]?.body)).output.annotations).toHaveLength(5);
+});
