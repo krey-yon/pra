@@ -1,6 +1,10 @@
 import { AppError } from "../errors/app-error.ts";
 import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
-import { PublicationNotSent } from "../execution/publication-error.ts";
+import {
+  PublicationNotSent,
+  classifyPublicationRejection,
+  type PublicationOperation,
+} from "../execution/publication-error.ts";
 import type {
   BotReviewThread,
   CheckRunOutcome,
@@ -60,6 +64,90 @@ const maxTotalPatchBytes = 420_000;
 const maxRepoFileReadBytes = 128_000;
 const maxHunkExpansionFiles = 8;
 const maxHunkExpansionBytes = 24_000;
+const maxErrorBodyBytes = 64_000;
+
+const scmErrorMessages: Record<string, string> = {
+  scm_auth: "GitHub authentication failed",
+  scm_permission: "GitHub permission denied",
+  scm_rate_limit: "GitHub request rate limited",
+  scm_request_failed: "GitHub request failed",
+  scm_repository_unavailable: "Repository unavailable to installation",
+};
+
+/**
+ * A non-success HTTP response with its transport facts preserved before any generic mapping.
+ * Classification decides whether a publication refusal is definitive; nothing here implies
+ * that an ambiguous outcome is safe to resend.
+ */
+class ScmResponseError extends AppError {
+  readonly status: number;
+  readonly rateLimited: boolean;
+  readonly retryAfterSeconds: number | null;
+  readonly validationFields: readonly string[];
+
+  constructor(input: {
+    code: string;
+    status: number;
+    rateLimited: boolean;
+    retryAfterSeconds: number | null;
+    validationFields?: readonly string[];
+  }) {
+    super(input.code, scmErrorMessages[input.code] ?? "GitHub request failed");
+    this.status = input.status;
+    this.rateLimited = input.rateLimited;
+    this.retryAfterSeconds = input.retryAfterSeconds;
+    this.validationFields = input.validationFields ?? [];
+  }
+}
+
+function retryAfterSeconds(headers: Headers): number | null {
+  const retryAfter = Number(headers.get("retry-after"));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) return Math.min(86_400, retryAfter);
+  const reset = Number(headers.get("x-ratelimit-reset"));
+  if (Number.isFinite(reset) && reset > 0) {
+    return Math.min(86_400, Math.max(1, Math.ceil(reset - Date.now() / 1000)));
+  }
+  return null;
+}
+
+/** Bounded structured field names from a GitHub validation body; never retains free text. */
+async function validationFields(response: Response): Promise<string[]> {
+  const reader = response.body?.getReader();
+  if (!reader) return [];
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < maxErrorBodyBytes) {
+      const part = await reader.read();
+      if (part.done) break;
+      const remaining = maxErrorBodyBytes - size;
+      chunks.push(part.value.byteLength > remaining ? part.value.slice(0, remaining) : part.value);
+      size += part.value.byteLength;
+    }
+  } catch {
+    return [];
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
+    const errors = (parsed as Record<string, unknown>).errors;
+    if (!Array.isArray(errors)) return [];
+    const fields: string[] = [];
+    for (const entry of errors.slice(0, 8)) {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+      const field = (entry as Record<string, unknown>).field;
+      const code = (entry as Record<string, unknown>).code;
+      if (typeof field === "string" && typeof code === "string" && field.length <= 120) {
+        fields.push(field);
+      }
+    }
+    return fields;
+  } catch {
+    return [];
+  }
+}
 
 export function createGithub(config: GithubConfig, request: Fetch = globalThis.fetch): ScmGateway {
   const tokens = new Map<string, { token: string; expires: number }>();
@@ -87,37 +175,56 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      if (response.status === 404 && allow404) return null;
-      if ((response.status === 422 || response.status === 404) && path.endsWith("/access_tokens"))
-        throw new AppError("scm_repository_unavailable", "Repository unavailable to installation");
-      if (response.status === 401) throw new AppError("scm_auth", "GitHub authentication failed");
-      if (response.status === 429 || response.headers.get("x-ratelimit-remaining") === "0")
-        throw new AppError("scm_rate_limit", "GitHub request rate limited");
-      if (response.status === 403) throw new AppError("scm_permission", "GitHub permission denied");
-      if (!response.ok) throw new AppError("scm_request_failed", "GitHub request failed");
-      const reader = response.body?.getReader();
-      if (!reader) throw malformed();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        while (true) {
-          const part = await reader.read();
-          if (part.done) break;
-          size += part.value.byteLength;
-          if (size > maxResponseBytes) {
-            await reader.cancel();
-            throw malformed();
+      // A successful mutation is complete even when the response reports zero remaining quota:
+      // its external ID is the only authority on whether the write happened.
+      if (response.ok) {
+        const reader = response.body?.getReader();
+        if (!reader) throw malformed();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        try {
+          while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            size += part.value.byteLength;
+            if (size > maxResponseBytes) {
+              await reader.cancel();
+              throw malformed();
+            }
+            chunks.push(part.value);
           }
-          chunks.push(part.value);
+        } finally {
+          reader.releaseLock();
         }
-      } finally {
-        reader.releaseLock();
+        try {
+          return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        } catch {
+          throw malformed();
+        }
       }
-      try {
-        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      } catch {
-        throw malformed();
-      }
+      if (response.status === 404 && allow404) return null;
+      const rateLimited =
+        response.status === 429 || response.headers.get("x-ratelimit-remaining") === "0";
+      const fields =
+        response.status === 422 ? await validationFields(response).catch(() => []) : [];
+      if (response.status !== 422) await response.body?.cancel().catch(() => {});
+      const facts = {
+        status: response.status,
+        rateLimited,
+        retryAfterSeconds: retryAfterSeconds(response.headers),
+        validationFields: fields,
+      };
+      const code =
+        (response.status === 422 || response.status === 404) && path.endsWith("/access_tokens")
+          ? "scm_repository_unavailable"
+          : response.status === 401
+            ? "scm_auth"
+            : rateLimited
+              ? "scm_rate_limit"
+              : response.status === 403
+                ? "scm_permission"
+                : "scm_request_failed";
+      throw new ScmResponseError({ code, ...facts });
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw new AppError("scm_request_failed", "GitHub request failed");
@@ -1253,10 +1360,27 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       }
       // Once the mutation starts, every transport/response failure is potentially issued.
       // The orchestrator must reconcile, never infer safe resend from HTTP error text.
-      const raw = record(
-        await json(prepared.path, prepared.method, prepared.token, signal, prepared.body),
-      );
-      return String(integer(raw.id));
+      try {
+        const raw = record(
+          await json(prepared.path, prepared.method, prepared.token, signal, prepared.body),
+        );
+        return String(integer(raw.id));
+      } catch (error) {
+        if (error instanceof ScmResponseError) {
+          const rejection = classifyPublicationRejection(
+            publicationOperation(prepared.path, prepared.method),
+            {
+              status: error.status,
+              rateLimited: error.rateLimited,
+              retryAfterSeconds: error.retryAfterSeconds,
+              validationFailure: error.validationFields.length > 0,
+              validationFields: error.validationFields,
+            },
+          );
+          if (rejection) throw rejection;
+        }
+        throw error;
+      }
     },
 
     async reconcile(run, marker, signal): Promise<Reconciliation> {
@@ -1523,6 +1647,14 @@ function readPR(raw: unknown) {
     draft: p.draft === true,
     changedFiles: integer(p.changed_files, true),
   };
+}
+
+function publicationOperation(path: string, method: "POST" | "PATCH"): PublicationOperation {
+  if (path.endsWith("/reviews")) return "review_post";
+  if (path.endsWith("/replies")) return "reply_post";
+  if (path.includes("/issues/comments/")) return "comment_patch";
+  if (path.includes("/issues/") && method === "POST") return "comment_post";
+  return "pr_body_patch";
 }
 
 function checkRun(run: Run): void {

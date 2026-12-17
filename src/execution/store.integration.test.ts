@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest"
 import { runMigrations } from "../db/migrations.ts";
 import { acceptWebhookDelivery } from "../db/webhook-inbox.ts";
 import type { GeneratedOutput, RunInput, RunLease } from "./contracts.ts";
+import { PublicationRejected } from "./publication-error.ts";
 import { ExecutionStore } from "./store.ts";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -184,6 +185,21 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     await store.preparePublication(first);
     await store.rejectPublication(first, "preflight_unavailable");
     expect(await store.getPublication(first.run.id)).toBeNull();
+    const scheduled = await pool.query<{
+      publication_attempts: number;
+      publication_retry_at: Date | null;
+    }>("SELECT publication_attempts,publication_retry_at FROM strivon.review_run WHERE id=$1", [
+      first.run.id,
+    ]);
+    expect(scheduled.rows[0]?.publication_attempts).toBe(1);
+    expect(scheduled.rows[0]?.publication_retry_at).toBeInstanceOf(Date);
+    // A proven-unsent retry is deferred until its persisted backoff time.
+    expect(await store.claimRun(first.run.id)).toBeNull();
+    await pool.query(
+      `UPDATE strivon.review_run SET publication_retry_at=clock_timestamp()-interval '1 second',
+       schedule_after=clock_timestamp()-interval '1 second' WHERE id=$1`,
+      [first.run.id],
+    );
     const recovered = await claim(first.run.id);
     expect(recovered.run.status).toBe("prepared");
     expect(recovered.run.output).toEqual(output);
@@ -372,6 +388,142 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
 
     await expect(store.completeDryRun(lease)).rejects.toMatchObject({ code: "lease_lost" });
   });
+
+  test("definitive rejections free the PR gate, fail terminally, and admit the next PR", async () => {
+    const a = await prepared({ ...fixture("reject-a"), prNumber: 10 });
+    await store.preparePublication(a);
+    await store.recordPublicationRejection(a, invalidRejection());
+    expect(await store.getPublication(a.run.id)).toBeNull();
+    const rowA = (
+      await pool.query<{
+        status: string;
+        last_error_code: string;
+        output: GeneratedOutput;
+        publication_attempts: number;
+      }>("SELECT status,last_error_code,output,publication_attempts FROM strivon.review_run WHERE id=$1", [
+        a.run.id,
+      ])
+    ).rows[0];
+    expect(rowA).toMatchObject({
+      status: "failed",
+      last_error_code: "invalid_anchor",
+      publication_attempts: 1,
+    });
+    expect(rowA?.output).toEqual(output);
+    expect(await store.claimRun(a.run.id)).toBeNull();
+
+    const b = await prepared({ ...fixture("reject-b"), prNumber: 10 });
+    expect(await store.preparePublication(b)).not.toBeNull();
+    await store.recordPublicationRejection(
+      b,
+      new PublicationRejected({
+        operation: "comment_post",
+        status: 422,
+        reason: "validation_failed",
+        retry: "never",
+        outcome: "invalid_payload",
+      }),
+    );
+    expect(
+      (await pool.query("SELECT 1 FROM strivon.publication_gate WHERE run_id=$1", [b.run.id]))
+        .rowCount,
+    ).toBe(0);
+
+    const c = await prepared({ ...fixture("reject-c"), prNumber: 10 });
+    expect(await store.preparePublication(c)).not.toBeNull();
+    expect((await pool.query("SELECT run_id FROM strivon.publication_gate")).rows).toEqual([
+      { run_id: c.run.id },
+    ]);
+  });
+
+  test("retryable rejection keeps the intent, bounds attempts and ends in a visible hold", async () => {
+    const lease = await prepared({ ...fixture("throttle"), prNumber: 20 });
+    await store.preparePublication(lease);
+    await store.recordPublicationRejection(lease, throttledRejection());
+    expect((await store.getPublication(lease.run.id))?.status).toBe("inflight");
+    let row = (
+      await pool.query<{
+        status: string;
+        publication_attempts: number;
+        publication_retry_at: Date | null;
+      }>(
+        "SELECT status,publication_attempts,publication_retry_at FROM strivon.review_run WHERE id=$1",
+        [lease.run.id],
+      )
+    ).rows[0];
+    expect(row).toMatchObject({ status: "prepared", publication_attempts: 1 });
+    expect(row?.publication_retry_at).toBeInstanceOf(Date);
+    expect(await store.claimRun(lease.run.id)).toBeNull();
+
+    for (let attempt = 2; attempt <= 3; attempt++) {
+      await pool.query(
+        "UPDATE strivon.review_run SET publication_retry_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+        [lease.run.id],
+      );
+      const retry = await claim(lease.run.id);
+      await store.recordPublicationRejection(retry, throttledRejection());
+    }
+    const finalRow = (
+      await pool.query<{
+        status: string;
+        publication_attempts: number;
+        publication_retry_at: Date | null;
+      }>(
+        "SELECT status,publication_attempts FROM strivon.review_run WHERE id=$1",
+        [lease.run.id],
+      )
+    ).rows[0];
+    expect(finalRow).toMatchObject({ status: "held", publication_attempts: 3 });
+    expect(
+      (
+        await pool.query<{ last_error_code: string }>(
+          "SELECT last_error_code FROM strivon.review_run WHERE id=$1",
+          [lease.run.id],
+        )
+      ).rows[0]?.last_error_code,
+    ).toBe("publication_retries_exhausted");
+    expect(await store.getPublication(lease.run.id)).toBeNull();
+    expect((await pool.query("SELECT 1 FROM strivon.publication_gate")).rowCount).toBe(0);
+  });
+
+  test("a revoked-permission refusal holds for intervention instead of failing", async () => {
+    const lease = await prepared({ ...fixture("revoked"), prNumber: 40 });
+    await store.preparePublication(lease);
+    await store.recordPublicationRejection(
+      lease,
+      new PublicationRejected({
+        operation: "comment_post",
+        status: 403,
+        reason: "scm_permission",
+        retry: "never",
+        outcome: "permission_revoked",
+      }),
+    );
+    const row = (
+      await pool.query<{ status: string; last_error_code: string }>(
+        "SELECT status,last_error_code FROM strivon.review_run WHERE id=$1",
+        [lease.run.id],
+      )
+    ).rows[0];
+    expect(row).toMatchObject({ status: "held", last_error_code: "scm_permission" });
+    expect(await store.getPublication(lease.run.id)).toBeNull();
+  });
+
+  test("a stale publisher cannot reject a successor's intent", async () => {
+    const old = await prepared({ ...fixture("stale-reject"), prNumber: 30 });
+    await store.preparePublication(old);
+    await pool.query(
+      "UPDATE strivon.review_run SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [old.run.id],
+    );
+    const current = await claim(old.run.id);
+    await expect(store.recordPublicationRejection(old, invalidRejection())).rejects.toMatchObject({
+      code: "lease_lost",
+    });
+    expect((await store.getPublication(old.run.id))?.status).toBe("inflight");
+    await store.recordPublicationRejection(current, invalidRejection());
+    expect(await store.getPublication(old.run.id)).toBeNull();
+  });
 });
 const output: GeneratedOutput = {
   body: "Verified result",
@@ -379,6 +531,25 @@ const output: GeneratedOutput = {
   partial: false,
   usage: null,
 };
+function invalidRejection(): PublicationRejected {
+  return new PublicationRejected({
+    operation: "review_post",
+    status: 422,
+    reason: "invalid_anchor",
+    retry: "never",
+    outcome: "invalid_payload",
+  });
+}
+function throttledRejection(): PublicationRejected {
+  return new PublicationRejected({
+    operation: "review_post",
+    status: 429,
+    reason: "scm_rate_limit",
+    retry: "after_interval",
+    retryAfterSeconds: 1,
+    outcome: "throttled",
+  });
+}
 function fixture(key = "head"): RunInput {
   return {
     sourceHost: "github.com",

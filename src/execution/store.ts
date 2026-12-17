@@ -11,6 +11,7 @@ import type {
   RunStatus,
 } from "./contracts.ts";
 import { sanitizeTracePayload, traceEventNames } from "../runtime/trace.ts";
+import type { PublicationRejected } from "./publication-error.ts";
 
 type RunRow = {
   id: string;
@@ -23,6 +24,8 @@ type RunRow = {
   fence: string;
   approved_by?: string | null;
   approved_at?: Date | string | null;
+  publication_attempts: number;
+  publication_retry_at?: Date | string | null;
 };
 type PublicationRow = {
   id: string;
@@ -32,6 +35,19 @@ type PublicationRow = {
   external_id: string | null;
 };
 const terminal = "'completed','held','superseded','failed'";
+const maxPublicationAttempts = 3;
+const maxRetryIntervalSeconds = 3_600;
+const nonRetryablePreflight = new Set([
+  "invalid_publication",
+  "scm_auth",
+  "scm_permission",
+  "scm_repository_unavailable",
+]);
+
+/** Backoff for delivery retries: 30s, then 2min, bounded by a server-provided interval. */
+function publicationBackoffSeconds(attempt: number): number {
+  return Math.min(maxRetryIntervalSeconds, 30 * 4 ** Math.max(0, attempt - 1));
+}
 
 /** Application state is durable; no SQL transaction spans an external call. */
 export class ExecutionStore {
@@ -200,6 +216,15 @@ export class ExecutionStore {
       );
       const scope = scopeRow.rows[0];
       if (!scope) return null;
+      // A proven-safe delivery retry is deferred without touching attempts or the queue.
+      const deferred = await client.query(
+        `UPDATE strivon.review_run SET schedule_after=publication_retry_at
+         WHERE id=$1 AND status='prepared' AND publication_retry_at>clock_timestamp()
+           AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
+         RETURNING id`,
+        [runId],
+      );
+      if (deferred.rowCount) return null;
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
         `${scope.source_host}:${scope.installation_id}:${scope.owner}:${scope.repository}`,
       ]);
@@ -411,16 +436,129 @@ export class ExecutionStore {
           "publication outcome requires reconciliation",
         );
       }
+      const attempts = run.publication_attempts + 1;
+      const permanent = nonRetryablePreflight.has(code);
+      if (!permanent && attempts < maxPublicationAttempts) {
+        await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]);
+        await client.query("DELETE FROM strivon.publication_intent WHERE run_id=$1", [lease.run.id]);
+        const delay = publicationBackoffSeconds(attempts);
+        await client.query(
+          `UPDATE strivon.review_run SET status='prepared',owner_token=NULL,lease_expires_at=NULL,
+          publication_attempts=$2,publication_retry_at=clock_timestamp()+make_interval(secs=>$3),
+          schedule_after=clock_timestamp()+make_interval(secs=>$3),last_error_code=$4 WHERE id=$1`,
+          [lease.run.id, attempts, delay, safeCode(code)],
+        );
+        await event(client, lease.run.id, "publication_not_sent", {
+          code: safeCode(code),
+          attempt: attempts,
+        });
+        await event(client, lease.run.id, "publication_retry_scheduled", {
+          code: safeCode(code),
+          attempt: attempts,
+          retryAfterSeconds: delay,
+        });
+        lease.run.status = "prepared";
+        return;
+      }
       await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]);
       await client.query("DELETE FROM strivon.publication_intent WHERE run_id=$1", [lease.run.id]);
+      const status = code === "invalid_publication" ? "failed" : "held";
+      const terminalCode = permanent ? safeCode(code) : "publication_retries_exhausted";
       await client.query(
-        `UPDATE strivon.review_run SET status='prepared',owner_token=NULL,
-        lease_expires_at=NULL,last_error_code=$2 WHERE id=$1`,
-        [lease.run.id, safeCode(code)],
+        `UPDATE strivon.review_run SET status=$2,terminal_at=clock_timestamp(),owner_token=NULL,
+        lease_expires_at=NULL,publication_attempts=$3,publication_retry_at=NULL,last_error_code=$4
+        WHERE id=$1`,
+        [lease.run.id, status, attempts, terminalCode],
       );
-      await event(client, lease.run.id, "publication_not_sent", { code: safeCode(code) });
-      lease.run.status = "prepared";
+      await event(client, lease.run.id, "publication_held", {
+        code: terminalCode,
+        attempt: attempts,
+      });
+      lease.run.status = status;
     });
+  }
+
+  /**
+   * Fenced transition for a remote refusal that proves the mutation did not happen.
+   * Retryable refusals keep the intent and gate and schedule one bounded retry; definitive
+   * refusals retire the intent, release only this run's gate and leave a terminal outcome.
+   */
+  async recordPublicationRejection(
+    lease: RunLease,
+    rejection: PublicationRejected,
+  ): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      const run = await requireLease(client, lease);
+      const intent = await client.query<PublicationRow>(
+        "SELECT * FROM strivon.publication_intent WHERE run_id=$1 FOR UPDATE",
+        [lease.run.id],
+      );
+      if (!["publishing", "prepared"].includes(run.status) || intent.rows[0]?.status !== "inflight") {
+        throw new AppError(
+          "publication_not_rejectable",
+          "publication outcome requires reconciliation",
+        );
+      }
+      await client.query(
+        `UPDATE strivon.publication_intent SET last_rejection=$2,last_status=$3
+        WHERE run_id=$1 AND status='inflight'`,
+        [lease.run.id, rejection.reason, rejection.status],
+      );
+      const attempts = run.publication_attempts + 1;
+      if (rejection.retry === "after_interval" && attempts < maxPublicationAttempts) {
+        const delay = Math.min(
+          maxRetryIntervalSeconds,
+          Math.max(publicationBackoffSeconds(attempts), rejection.retryAfterSeconds ?? 0),
+        );
+        await client.query(
+          `UPDATE strivon.review_run SET status='prepared',owner_token=NULL,lease_expires_at=NULL,
+          publication_attempts=$2,publication_retry_at=clock_timestamp()+make_interval(secs=>$3),
+          schedule_after=clock_timestamp()+make_interval(secs=>$3),last_error_code=$4 WHERE id=$1`,
+          [lease.run.id, attempts, delay, rejection.reason],
+        );
+        await event(client, lease.run.id, "publication_retry_scheduled", {
+          reason: rejection.reason,
+          operation: rejection.operation,
+          status: rejection.status,
+          attempt: attempts,
+          retryAfterSeconds: delay,
+        });
+        lease.run.status = "prepared";
+        return;
+      }
+      await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]);
+      await client.query("DELETE FROM strivon.publication_intent WHERE run_id=$1", [lease.run.id]);
+      const status = rejection.outcome === "invalid_payload" ? "failed" : "held";
+      const code =
+        rejection.retry === "after_interval"
+          ? "publication_retries_exhausted"
+          : rejection.reason;
+      await client.query(
+        `UPDATE strivon.review_run SET status=$2,terminal_at=clock_timestamp(),owner_token=NULL,
+        lease_expires_at=NULL,publication_attempts=$3,publication_retry_at=NULL,last_error_code=$4
+        WHERE id=$1`,
+        [lease.run.id, status, attempts, code],
+      );
+      await event(client, lease.run.id, "publication_rejected", {
+        reason: rejection.reason,
+        operation: rejection.operation,
+        status: rejection.status,
+        outcome: rejection.outcome,
+        attempt: attempts,
+      });
+      lease.run.status = status;
+    });
+  }
+
+  /** True when a prepared run has a proven-safe delivery retry that is due. */
+  async publicationRetryDue(runId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `SELECT 1 FROM strivon.review_run
+       WHERE id=$1 AND publication_retry_at IS NOT NULL
+         AND publication_retry_at<=clock_timestamp()`,
+      [runId],
+    );
+    return result.rowCount === 1;
   }
 
   async acknowledge(lease: RunLease, externalId: string): Promise<void> {
@@ -437,7 +575,7 @@ export class ExecutionStore {
         throw new AppError("publication_not_found", "publication intent unavailable");
       await client.query(
         `UPDATE strivon.review_run SET status='completed',terminal_at=clock_timestamp(),published_at=clock_timestamp(),
-        owner_token=NULL,lease_expires_at=NULL WHERE id=$1`,
+        owner_token=NULL,lease_expires_at=NULL,publication_attempts=0,publication_retry_at=NULL WHERE id=$1`,
         [lease.run.id],
       );
       await client.query("DELETE FROM strivon.publication_gate WHERE run_id=$1", [lease.run.id]);
@@ -564,7 +702,8 @@ export class ExecutionStore {
         `UPDATE strivon.review_run
          SET status='queued',approved_by=$2,approved_at=clock_timestamp(),
              last_error_code=NULL,terminal_at=NULL,published_at=NULL,
-             attempts=0,owner_token=NULL,lease_expires_at=NULL,schedule_after=clock_timestamp()
+             attempts=0,publication_attempts=0,publication_retry_at=NULL,
+             owner_token=NULL,lease_expires_at=NULL,schedule_after=clock_timestamp()
          WHERE id=$1 AND status='held'`,
         [runId, actor.slice(0, 300)],
       );
@@ -642,7 +781,8 @@ export class ExecutionStore {
       const updated = await client.query(
         `UPDATE strivon.review_run
          SET status='queued',last_error_code=NULL,terminal_at=NULL,published_at=NULL,
-             head_sha=NULL,output=NULL,attempts=0,owner_token=NULL,lease_expires_at=NULL,
+             head_sha=NULL,output=NULL,attempts=0,publication_attempts=0,publication_retry_at=NULL,
+             owner_token=NULL,lease_expires_at=NULL,
              schedule_after=clock_timestamp()
          WHERE id=$1 AND status IN ('failed','held')`,
         [runId],

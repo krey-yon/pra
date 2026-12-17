@@ -2,7 +2,7 @@ import { AppError } from "../errors/app-error.ts";
 import { logError, logInfo } from "../log/log.ts";
 import { evaluateHygieneGates, hasHygieneBypassKeyword } from "../runtime/hygiene-gates.ts";
 import { confidenceAtLeast, matchGlob, severityAtLeast } from "../runtime/repo-policy.ts";
-import { PublicationNotSent } from "./publication-error.ts";
+import { PublicationNotSent, PublicationRejected } from "./publication-error.ts";
 import type {
   CheckAnnotation,
   CheckRunOutcome,
@@ -80,8 +80,12 @@ export async function executeRun(
     if (code !== "lease_lost") {
       try {
         const publication = await store.getPublication(lease.run.id);
-        if (error instanceof PublicationNotSent) await store.rejectPublication(lease, error.reason);
-        else if (publication && publication.status !== "acknowledged") await store.unknown(lease);
+        if (error instanceof PublicationRejected)
+          await store.recordPublicationRejection(lease, error);
+        else if (error instanceof PublicationNotSent)
+          await store.rejectPublication(lease, error.reason);
+        else if (publication && publication.status !== "acknowledged")
+          await store.unknown(lease);
         else if (["repository_disabled", "setup_incomplete"].includes(code))
           await store.finish(lease, "held", code);
         else if (permanentErrors.has(code)) await store.finish(lease, "failed", code);
@@ -107,11 +111,16 @@ async function performRun(
   const existing = await store.getPublication(run.id);
   if (existing) {
     if (existing.status === "acknowledged") return;
-    // Absence in a remote list cannot prove an earlier request will never land.
-    const result = await deps.scm.reconcile(run, existing.marker, signal);
-    if (result.kind === "found") await store.acknowledge(lease, result.externalId);
-    else await store.unknown(lease);
-    return;
+    // A proven-safe refusal schedules a bounded retry that reuses the same intent. Anything
+    // else may have reached the remote and must be reconciled, never resent.
+    const retryDue = existing.status === "inflight" && (await store.publicationRetryDue(run.id));
+    if (!retryDue) {
+      // Absence in a remote list cannot prove an earlier request will never land.
+      const result = await deps.scm.reconcile(run, existing.marker, signal);
+      if (result.kind === "found") await store.acknowledge(lease, result.externalId);
+      else await store.unknown(lease);
+      return;
+    }
   }
   signal.throwIfAborted();
   if (run.command === "review" && run.reviewMode !== "full" && !run.previousReviewedHead) {

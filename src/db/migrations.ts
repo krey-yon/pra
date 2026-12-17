@@ -24,6 +24,7 @@ const migrationFiles = [
   "0017_fork_approval.sql",
   "0018_worker_heartbeat.sql",
   "0019_team.sql",
+  "0020_publication_recovery.sql",
 ] as const;
 const migrationLock = "736498237401";
 

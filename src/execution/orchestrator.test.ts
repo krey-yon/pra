@@ -15,7 +15,7 @@ import { parsePullRequestPayload } from "../github/parse/parse-pull-request.ts";
 import { createGeneration } from "../runtime/generation.ts";
 import { parseRepoPolicyYaml } from "../runtime/repo-policy.ts";
 import { planRuns } from "./admission.ts";
-import { PublicationNotSent } from "./publication-error.ts";
+import { PublicationNotSent, PublicationRejected } from "./publication-error.ts";
 import { buildCheckRunOutcome, executeRun } from "./orchestrator.ts";
 import type { ExecutionStore } from "./store.ts";
 
@@ -72,6 +72,12 @@ function makeStore(initialRun: Run) {
     unknown: vi.fn(async () => {
       if (publicationState) publicationState.status = "uncertain";
     }),
+    recordPublicationRejection: vi.fn(async () => {
+      publicationState = null;
+      run.status = "failed";
+      statuses.push("failed:publication_rejected");
+    }),
+    publicationRetryDue: vi.fn(async () => false),
   } as unknown as ExecutionStore;
   return { store, run, statuses };
 }
@@ -484,6 +490,104 @@ test("fault injection: ambiguous publish transitions to unknown then reconciles 
   expect(publish).toHaveBeenCalledTimes(1);
   expect(store.acknowledge).toHaveBeenCalledWith(expect.anything(), "remote-77");
 });
+
+test("fault injection: a definite remote rejection is recorded instead of reconciled", async () => {
+  const { store } = makeStore(testRun("run-rejected"));
+  const generate = vi.fn(async () => ({
+    body: "Review",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
+  const rejection = new PublicationRejected({
+    operation: "review_post",
+    status: 422,
+    reason: "invalid_anchor",
+    retry: "never",
+    outcome: "invalid_payload",
+  });
+  const reconcile = vi.fn(async () => ({ kind: "absent" as const }));
+
+  await expect(
+    executeRun(store, "run-rejected", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish: vi.fn(async () => {
+          throw rejection;
+        }),
+        reconcile,
+      },
+      generation: { generate },
+    }),
+  ).rejects.toBeDefined();
+
+  expect(store.recordPublicationRejection).toHaveBeenCalledWith(expect.anything(), rejection);
+  expect(store.unknown).not.toHaveBeenCalled();
+  expect(reconcile).not.toHaveBeenCalled();
+});
+
+test("a scheduled delivery retry republishes the same intent without reconciling or regenerating", async () => {
+  const { store } = makeStore({
+    ...testRun("run-retry"),
+    headSha: "h1",
+    output: { body: "Saved review", findings: [], partial: false, usage: null },
+    status: "prepared",
+  });
+  (store.getPublication as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+    id: "pub-1",
+    runId: "run-retry",
+    marker: "<!-- strivon:run:11111111-1111-4111-8111-111111111111 -->",
+    status: "inflight",
+    externalId: null,
+  });
+  (store.publicationRetryDue as ReturnType<typeof vi.fn>).mockResolvedValueOnce(true);
+  const generate = vi.fn(async () => ({
+    body: "unused",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
+  const reconcile = vi.fn(async () => ({ kind: "absent" as const }));
+  const publish = vi.fn(async () => "remote-retry");
+
+  await executeRun(store, "run-retry", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish,
+      reconcile,
+    },
+    generation: { generate },
+  });
+
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(generate).not.toHaveBeenCalled();
+  expect(store.acknowledge).toHaveBeenCalledWith(expect.anything(), "remote-retry");
+});
+
+function testRun(id: string): Run {
+  return {
+    id,
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 9,
+    command: "review",
+    requestedHead: "h1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: `auto:review:${id}`,
+    status: "queued",
+    output: null,
+    attempts: 0,
+  };
+}
 
 test("fault injection: preflight PublicationNotSent, stale head move, permanent vs transient errors", async () => {
   const freshTemplate: Run = {

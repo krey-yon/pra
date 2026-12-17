@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import { addedLines, createGithub, type Fetch, type GithubConfig } from "./github.ts";
-import { PublicationNotSent } from "../execution/publication-error.ts";
+import { PublicationNotSent, PublicationRejected } from "../execution/publication-error.ts";
 import type { Run } from "../execution/contracts.ts";
 const key = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ type: "pkcs8", format: "pem" })
@@ -185,6 +185,152 @@ test("oversized or failed responses have safe errors", async () => {
     message: "GitHub authentication failed",
   });
 });
+test("a successful publication is authoritative even at zero remaining quota", async () => {
+  const { gateway } = setup((path, init) =>
+    init.method === "POST" && path.endsWith("/reviews")
+      ? new Response(JSON.stringify({ id: 77 }), {
+          status: 201,
+          headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" },
+        })
+      : pr(),
+  );
+  expect(await gateway.publish(run, output, marker, AbortSignal.timeout(1000))).toBe("77");
+});
+
+test("a proven validation refusal of the review mutation is a typed rejection, not uncertainty", async () => {
+  const { gateway } = setup((path, init) =>
+    init.method === "POST" && path.endsWith("/reviews")
+      ? Response.json(
+          {
+            message: "Validation Failed",
+            errors: [{ resource: "PullRequestReviewComment", field: "line", code: "invalid" }],
+            documentation_url: "https://docs.github.com/rest",
+          },
+          { status: 422 },
+        )
+      : pr(),
+  );
+  const failure = await gateway
+    .publish(run, output, marker, AbortSignal.timeout(1000))
+    .catch((error) => error);
+  expect(failure).toMatchObject({
+    code: "publication_rejected",
+    operation: "review_post",
+    status: 422,
+    reason: "invalid_anchor",
+    retry: "never",
+    outcome: "invalid_payload",
+  });
+});
+
+test("an ambiguous 422 stays an unknown outcome that must be reconciled", async () => {
+  const { gateway } = setup((path, init) =>
+    init.method === "POST" && path.endsWith("/reviews")
+      ? new Response("Validation failed for some private reason", { status: 422 })
+      : pr(),
+  );
+  const failure = await gateway
+    .publish(run, output, marker, AbortSignal.timeout(1000))
+    .catch((error) => error);
+  expect(failure).toMatchObject({ code: "scm_request_failed" });
+  expect(failure).not.toBeInstanceOf(PublicationRejected);
+});
+
+test.each([
+  [401, {}, "permission_revoked", "never", "scm_auth", null],
+  [403, {}, "permission_revoked", "never", "scm_permission", null],
+  [429, { "retry-after": "90" }, "throttled", "after_interval", "scm_rate_limit", 90],
+  [
+    403,
+    { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.ceil(Date.now() / 1000) + 45) },
+    "throttled",
+    "after_interval",
+    "scm_rate_limit",
+    45,
+  ],
+] as const)(
+  "publication HTTP %i is classified only when the response proves refusal",
+  async (status, headers, outcome, retry, reason, retryAfter) => {
+    const { gateway } = setup((path, init) =>
+      init.method === "POST" && path.endsWith("/reviews")
+        ? new Response("", { status, headers })
+        : pr(),
+    );
+    const failure = await gateway
+      .publish(run, output, marker, AbortSignal.timeout(1000))
+      .catch((error) => error);
+    expect(failure).toMatchObject({
+      code: "publication_rejected",
+      operation: "review_post",
+      status,
+      outcome,
+      retry,
+      reason,
+    });
+    if (retryAfter === null) expect(failure.retryAfterSeconds).toBeNull();
+    else expect(failure.retryAfterSeconds).toBeGreaterThanOrEqual(retryAfter - 2);
+  },
+);
+
+test.each([
+  ["review_post", "review" as const, undefined, undefined],
+  ["reply_post", "ask" as const, undefined, 5],
+  ["comment_post", "describe" as const, undefined, undefined],
+  ["comment_patch", "describe" as const, undefined, undefined],
+  ["pr_body_patch", "describe" as const, { describeMode: "fenced_pr_body" as const }, undefined],
+] as const)(
+  "the %s operation is preserved on a definite rejection",
+  async (expected, command, renderOptions, replyToCommentId) => {
+    const { gateway } = setup((path, init) => {
+      if (init.method === "GET" && path.includes("/issues/2/comments?"))
+        return expected === "comment_patch"
+          ? [
+              {
+                id: 9,
+                body: "<!-- strivon:slot:describe -->",
+                user: { login: "fixture-agent[bot]" },
+              },
+            ]
+          : [];
+      if (init.method === "POST" || init.method === "PATCH")
+        return Response.json(
+          {
+            message: "Validation Failed",
+            errors: [{ resource: "IssueComment", field: "body", code: "invalid" }],
+          },
+          { status: 422 },
+        );
+      return pr();
+    });
+    const failure = await gateway
+      .publish(
+        { ...run, command, ...(replyToCommentId ? { replyToCommentId } : {}) },
+        {
+          ...output,
+          findings: [],
+          ...(renderOptions ? { renderOptions } : {}),
+        },
+        marker,
+        AbortSignal.timeout(1000),
+      )
+      .catch((error) => error);
+    expect(failure).toMatchObject({ code: "publication_rejected", operation: expected });
+  },
+);
+
+test("a 5xx publication response remains an unknown outcome", async () => {
+  const { gateway } = setup((path, init) =>
+    init.method === "POST" && path.endsWith("/reviews")
+      ? new Response("upstream disconnected", { status: 502 })
+      : pr(),
+  );
+  const failure = await gateway
+    .publish(run, output, marker, AbortSignal.timeout(1000))
+    .catch((error) => error);
+  expect(failure).toMatchObject({ code: "scm_request_failed" });
+  expect(failure).not.toBeInstanceOf(PublicationRejected);
+});
+
 test("describe proposes an issue comment and never replaces human PR prose", async () => {
   const { gateway, fetcher } = setup((_path, init) => (init.method === "POST" ? { id: 65 } : pr()));
   expect(

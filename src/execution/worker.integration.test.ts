@@ -7,7 +7,7 @@ import { handleHttpRequest } from "../app/index.ts";
 import { loadConfig } from "../config/config.ts";
 import { runMigrations, assertSchemaReady } from "../db/migrations.ts";
 import { startExecutionWorker } from "./worker.ts";
-import { PublicationNotSent } from "./publication-error.ts";
+import { PublicationNotSent, PublicationRejected } from "./publication-error.ts";
 import { executeRun } from "./orchestrator.ts";
 import { ExecutionStore } from "./store.ts";
 import type { Run, RuntimeDependencies, Snapshot } from "./contracts.ts";
@@ -24,6 +24,7 @@ describe.skipIf(!testUrl)(
     const remote = new Map<string, string>();
     let unsentBlocked = true;
     const writes = new Map<string, number>();
+    const publicationAttempts = new Map<string, number>();
     const generated = vi.fn(async () => ({
       body: "Reviewed with evidence",
       findings: [],
@@ -31,8 +32,17 @@ describe.skipIf(!testUrl)(
       usage: null,
     }));
     const publications = vi.fn(async (run: Run, _output: unknown, marker: string) => {
+      publicationAttempts.set(run.repository, (publicationAttempts.get(run.repository) ?? 0) + 1);
+      if (run.repository === "invalid")
+        throw new PublicationRejected({
+          operation: "review_post",
+          status: 422,
+          reason: "invalid_anchor",
+          retry: "never",
+          outcome: "invalid_payload",
+        });
       if (run.repository === "unsent" && unsentBlocked)
-        throw new PublicationNotSent("scm_permission");
+        throw new PublicationNotSent("preflight_unavailable");
       writes.set(run.id, (writes.get(run.id) ?? 0) + 1);
       const id = randomUUID();
       remote.set(marker, id);
@@ -192,10 +202,27 @@ describe.skipIf(!testUrl)(
         (await pool.query("SELECT 1 FROM strivon.publication_gate WHERE run_id=$1", [id])).rowCount,
       ).toBe(0);
       unsentBlocked = false;
+      // The proven-unsent retry is deferred by its persisted backoff.
+      await pool.query(
+        `UPDATE strivon.review_run SET publication_retry_at=clock_timestamp()-interval '1 second',
+         schedule_after=clock_timestamp()-interval '1 second' WHERE id=$1`,
+        [id],
+      );
       await executeRun(new ExecutionStore(pool), id, deps);
       await waitStatus("unsent", "completed");
       expect(generated.mock.calls.length).toBe(count);
       expect(writes.get(id)).toBe(1);
+    }, 20_000);
+    test("definitive invalid-anchor rejection fails the run, frees its gate and is never reposted", async () => {
+      await deliver("invalid");
+      const id = await waitStatus("invalid", "failed");
+      expect(publicationAttempts.get("invalid")).toBe(1);
+      expect(
+        (await pool.query("SELECT 1 FROM strivon.publication_gate WHERE run_id=$1", [id])).rowCount,
+      ).toBe(0);
+      // A redelivered job cannot claim terminal work or issue a second write.
+      await executeRun(new ExecutionStore(pool), id, deps);
+      expect(publicationAttempts.get("invalid")).toBe(1);
     }, 20_000);
     test("lost publication response is reconciled after worker restart without regenerating or reposting", async () => {
       await deliver("uncertain");

@@ -11,6 +11,7 @@ function fakeExecutionPool(options: {
   hourlyCount?: number;
   claimRow?: Record<string, unknown> | null;
   replayRowCount?: number;
+  deferredPublication?: boolean;
 }) {
   const queries: { sql: string; params: unknown[] }[] = [];
   const client = {
@@ -38,6 +39,11 @@ function fakeExecutionPool(options: {
             };
       }
       if (sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+      if (sql.includes("publication_retry_at>clock_timestamp()")) {
+        return options.deferredPublication
+          ? { rows: [{ id: "run-1" }], rowCount: 1 }
+          : { rows: [], rowCount: 0 };
+      }
       if (sql.includes("SELECT max_concurrent_runs")) {
         return {
           rows: [options.limits ?? { max_concurrent_runs: 2, hourly_run_limit: 0 }],
