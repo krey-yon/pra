@@ -24,7 +24,11 @@ import { runBoundedAgentLoop } from "./agent-loop.ts";
 import { endpoint, invalid, type ModelConfig } from "./config.ts";
 import { generatePrDiagram } from "./diagram/generator.ts";
 import { groupFilesForReview } from "./diff-context.ts";
-import { cleanHtmlComments, parseAndAnchorReview } from "./line-anchor.ts";
+import {
+  cleanHtmlComments,
+  parseAndAnchorReview,
+  partitionFindingsByAnchor,
+} from "./line-anchor.ts";
 import { computeMergeSignal } from "./merge-signal.ts";
 import { reviewBudget } from "./model-budget.ts";
 import {
@@ -324,7 +328,9 @@ async function generateReview(options: {
       signal,
     });
     if (!res.text.trim() || res.text.length > 30_000) throw outputError();
-    const parsed = parseAndAnchorReview(res.text, [], policy.maxFindings);
+    const parsed = parseAndAnchorReview(res.text, [], policy.maxFindings, {
+      allowOutOfDiff: hasTools,
+    });
     totalUsage = res.usage;
     partial = partial || packed.partial;
     collectedEvidence.push(...res.toolEvidence);
@@ -363,7 +369,9 @@ async function generateReview(options: {
         signal,
       });
       if (!res.text.trim() || res.text.length > 30_000) throw outputError();
-      const parsed = parseAndAnchorReview(res.text, packed.includedFiles, policy.maxFindings);
+      const parsed = parseAndAnchorReview(res.text, packed.includedFiles, policy.maxFindings, {
+        allowOutOfDiff: hasTools,
+      });
       totalUsage = addUsage(totalUsage, res.usage);
       collectedEvidence.push(...res.toolEvidence);
       bundleSummaries.push(parsed.body);
@@ -395,6 +403,10 @@ async function generateReview(options: {
     }
   }
 
+  const partitioned = partitionFindingsByAnchor(findings, snapshot.files);
+  findings = partitioned.inlineFindings;
+  const annotationFindings = partitioned.annotationFindings;
+
   const uniqueSummaries = [...new Set(bundleSummaries.map((s) => s.trim()).filter(Boolean))];
   let body = cleanHtmlComments(uniqueSummaries.join("\n\n")).trim();
   if (!body) throw outputError();
@@ -419,6 +431,7 @@ async function generateReview(options: {
     usage: totalUsage,
     ...(verificationStatus ? { verificationStatus } : {}),
     ...(degradedVerification ? { degradedVerification: true } : {}),
+    ...(annotationFindings.length ? { annotationFindings } : {}),
     mergeSignal,
     riskCategories: riskProfile.categories,
     ...(policy.enableFixLinks === false || policy.enableTriggerButtons === false

@@ -309,6 +309,27 @@ export function renderPrComment(ctx: RenderCommentContext): string {
     );
   }
 
+  if (output.annotationFindings?.length) {
+    const rows = output.annotationFindings
+      .slice(0, 20)
+      .map(
+        (f) =>
+          `| **${f.severity}** | \`${f.path}:${f.line}\` | ${f.body.replace(/\s+/g, " ").slice(0, 240)} |`,
+      );
+    sections.push(
+      [
+        "<details>",
+        `<summary>Out-of-diff findings (${output.annotationFindings.length}) — annotations on untouched files</summary>`,
+        "",
+        "| Severity | Location | Finding |",
+        "| :--- | :--- | :--- |",
+        ...rows,
+        "",
+        "</details>",
+      ].join("\n"),
+    );
+  }
+
   if (output.findings.length > 0) {
     const highCount = output.findings.filter((f) => f.severity === "high").length;
     const alertType = highCount > 0 ? "CAUTION" : "WARNING";

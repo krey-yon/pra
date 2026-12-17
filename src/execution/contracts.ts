@@ -73,6 +73,7 @@ export type GeneratedOutput = {
   usage: ModelUsage | null;
   verificationStatus?: "applied" | "degraded" | "skipped";
   degradedVerification?: boolean;
+  annotationFindings?: Finding[];
   mergeSignal?: MergeSignalSummary;
   diagram?: DiagramOutput;
   riskCategories?: string[];
@@ -221,10 +222,19 @@ export type ReviewThreadUpdate = {
   actorLogin: string;
   isBotActor: boolean;
 };
+export type CheckAnnotation = {
+  path: string;
+  start_line: number;
+  end_line: number;
+  annotation_level: "failure" | "warning" | "notice";
+  message: string;
+  title?: string;
+};
 export type CheckRunOutcome = {
   conclusion: "success" | "failure" | "neutral" | "cancelled";
   title: string;
   summary: string;
+  annotations?: CheckAnnotation[];
 };
 export interface ScmGateway {
   snapshot(run: Run, signal: AbortSignal): Promise<Snapshot>;

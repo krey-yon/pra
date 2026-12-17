@@ -3,7 +3,9 @@ import { logError, logInfo } from "../log/log.ts";
 import { confidenceAtLeast, severityAtLeast } from "../runtime/repo-policy.ts";
 import { PublicationNotSent } from "./publication-error.ts";
 import type {
+  CheckAnnotation,
   CheckRunOutcome,
+  Finding,
   GeneratedOutput,
   RepoPolicy,
   RuntimeDependencies,
@@ -278,9 +280,27 @@ export function buildCheckRunOutcome(
       : "Strivon review completed.",
     ...(lines.length ? ["", ...lines] : []),
   ];
+  const annotationSources: Finding[] = [
+    ...(output.annotationFindings ?? []),
+    ...output.findings,
+  ].slice(0, 50);
+  const annotations: CheckAnnotation[] = annotationSources.map((finding) => ({
+    path: finding.path,
+    start_line: finding.line,
+    end_line: finding.line,
+    annotation_level:
+      finding.severity === "high"
+        ? "failure"
+        : finding.severity === "medium"
+          ? "warning"
+          : "notice",
+    message: finding.body.slice(0, 2_000),
+    ...(finding.title ? { title: finding.title.slice(0, 64) } : {}),
+  }));
   return {
     conclusion,
     title,
     summary: summaryParts.join("\n"),
+    ...(annotations.length ? { annotations } : {}),
   };
 }

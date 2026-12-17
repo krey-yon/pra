@@ -63,6 +63,15 @@ export function verifyCitationsDeterministically(
       continue;
     }
 
+    if (
+      finding.anchorScope === "file" &&
+      !knownFiles.has(finding.path) &&
+      !sharedToolCorpus.includes(finding.path)
+    ) {
+      droppedCount++;
+      continue;
+    }
+
     const citedPaths = extractCitedFilePaths(finding.body);
     if (citedPaths.some((p) => !knownFiles.has(p) && !sharedToolCorpus.includes(p))) {
       droppedCount++;

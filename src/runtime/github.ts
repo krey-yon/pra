@@ -863,12 +863,44 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
                   output: {
                     title: outcome.title.slice(0, 140),
                     summary: outcome.summary.slice(0, 8_000),
+                    ...(outcome.annotations?.length
+                      ? { annotations: outcome.annotations.slice(0, 50) }
+                      : {}),
                   },
                 }
               : {}),
           },
           true,
-        );
+        ).then(async (raw) => {
+          if (status !== "completed" || !outcome?.annotations?.length) return;
+          if (outcome.annotations.length <= 50) return;
+          const checkRunId =
+            raw && typeof raw === "object" && !Array.isArray(raw)
+              ? (raw as Record<string, unknown>).id
+              : undefined;
+          if (typeof checkRunId !== "number" && typeof checkRunId !== "string") return;
+          for (let offset = 50; offset < outcome.annotations.length; offset += 50) {
+            const batch = outcome.annotations.slice(offset, offset + 50);
+            try {
+              await api(
+                run,
+                `${base(run)}/check-runs/${encodeURIComponent(String(checkRunId))}`,
+                signal,
+                "PATCH",
+                {
+                  output: {
+                    title: outcome.title.slice(0, 140),
+                    summary: outcome.summary.slice(0, 8_000),
+                    annotations: batch,
+                  },
+                },
+                true,
+              );
+            } catch {
+              break;
+            }
+          }
+        });
       } catch {
         // Check Runs require optional Checks:write permission; degrade gracefully if ungranted.
       }

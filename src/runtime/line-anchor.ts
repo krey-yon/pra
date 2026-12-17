@@ -59,10 +59,57 @@ export function extractJsonObject(raw: string): unknown {
   }
 }
 
+function validRepoPath(path: string): boolean {
+  return (
+    path.length > 0 &&
+    path.length <= 1000 &&
+    !path.startsWith("/") &&
+    !path.includes("\\") &&
+    !path.split("/").some((segment) => segment === ".." || segment === ".") &&
+    ![...path].some((c) => c.charCodeAt(0) <= 31)
+  );
+}
+
+/**
+ * Splits findings into inline findings anchored inside active diff hunks and
+ * file-level annotations for valid repo paths/lines outside PR hunks.
+ */
+export function partitionFindingsByAnchor(
+  findings: readonly Finding[],
+  files: readonly SnapshotFile[],
+): { inlineFindings: Finding[]; annotationFindings: Finding[] } {
+  const fileMap = new Map<string, SnapshotFile>();
+  for (const file of files) {
+    fileMap.set(file.path, file);
+    fileMap.set(file.path.replace(/^\.\//, ""), file);
+  }
+  const inlineFindings: Finding[] = [];
+  const annotationFindings: Finding[] = [];
+  for (const finding of findings) {
+    const normalized = finding.path.replace(/^\.\//, "");
+    const file = fileMap.get(finding.path) ?? fileMap.get(normalized);
+    if (file && resolveHunkLine(file, finding.line) !== null) {
+      inlineFindings.push(
+        finding.anchorScope === "file" ? { ...finding, anchorScope: undefined } : finding,
+      );
+      continue;
+    }
+    if (validRepoPath(normalized) && Number.isSafeInteger(finding.line) && finding.line > 0) {
+      annotationFindings.push({
+        ...finding,
+        path: file?.path ?? normalized,
+        anchorScope: "file",
+      });
+    }
+  }
+  return { inlineFindings, annotationFindings };
+}
+
 export function parseAndAnchorReview(
   text: string,
   files: SnapshotFile[],
   maxFindings = 20,
+  options: { allowOutOfDiff?: boolean } = {},
 ): { body: string; findings: Finding[] } {
   let value: unknown;
   try {
@@ -110,15 +157,19 @@ export function parseAndAnchorReview(
     const normalizedPath = rawFinding.path.replace(/^\.\//, "");
     const targetFile =
       normalizedFileMap.get(rawFinding.path) ?? normalizedFileMap.get(normalizedPath);
-    if (!targetFile) {
+    const anchoredLine = targetFile ? resolveHunkLine(targetFile, rawFinding.line) : null;
+    const allowAnnotation =
+      options.allowOutOfDiff === true &&
+      Number.isSafeInteger(rawFinding.line) &&
+      rawFinding.line > 0 &&
+      (targetFile ? true : validRepoPath(normalizedPath));
+    if (!targetFile && !allowAnnotation) {
       throw new AppError(
         "invalid_model_output",
         "model finding is not anchored to an available changed line",
       );
     }
-
-    const anchoredLine = resolveHunkLine(targetFile, rawFinding.line);
-    if (anchoredLine === null) {
+    if (targetFile && anchoredLine === null && !allowAnnotation) {
       throw new AppError(
         "invalid_model_output",
         "model finding is not anchored to an available changed line",
@@ -138,16 +189,20 @@ export function parseAndAnchorReview(
             .toLowerCase()
             .slice(0, 32)
         : "";
-    const key = `${targetFile.path}:${anchoredLine}:${cleanedBody}`;
+    const findingPath = targetFile ? targetFile.path : normalizedPath;
+    const findingLine = anchoredLine ?? rawFinding.line;
+    const isAnnotation = anchoredLine === null;
+    const key = `${findingPath}:${findingLine}:${cleanedBody}`;
     if (!seen.has(key)) {
       seen.add(key);
       findings.push({
-        path: targetFile.path,
-        line: anchoredLine,
+        path: findingPath,
+        line: findingLine,
         body: cleanedBody,
         severity: rawFinding.severity as Finding["severity"],
         ...(title ? { title } : {}),
         ...(category ? { category } : {}),
+        ...(isAnnotation ? { anchorScope: "file" as const } : {}),
       });
     }
   }
