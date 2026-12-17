@@ -441,3 +441,37 @@ test("publishCheckRun batches more than 50 annotations via PATCH in chunks of 50
   expect(String(patch?.[0])).toContain("/check-runs/321");
   expect(JSON.parse(String(patch?.[1]?.body)).output.annotations).toHaveLength(5);
 });
+
+test("review comments include start_line and start_side for multi-line suggestions", async () => {
+  const { gateway, fetcher } = setup((path, init) =>
+    init.method === "POST" && path.endsWith("/reviews") ? { id: 46 } : pr(),
+  );
+  await gateway.publish(
+    run,
+    {
+      ...output,
+      findings: [
+        {
+          path: "a.ts",
+          line: 3,
+          startLine: 2,
+          body: "Multi-line fix",
+          severity: "medium",
+        },
+        { path: "a.ts", line: 5, body: "Single-line fix", severity: "low" },
+      ],
+    },
+    marker,
+    AbortSignal.timeout(1000),
+  );
+  const call = fetcher.mock.calls.find(([url]) => String(url).endsWith("/reviews"))!;
+  const body = JSON.parse(String(call[1]?.body));
+  expect(body.comments[0]).toMatchObject({
+    path: "a.ts",
+    line: 3,
+    start_line: 2,
+    start_side: "RIGHT",
+    side: "RIGHT",
+  });
+  expect(body.comments[1]).not.toHaveProperty("start_line");
+});
