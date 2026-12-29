@@ -202,30 +202,45 @@ test("snapshot repo search overlays fresh head patches over indexed results", as
   const gateway = createGithub(config, fetcher as Fetch);
   const snapshot = await gateway.snapshot(run, AbortSignal.timeout(1000));
   const results = await snapshot.repoTools!.searchCode("specialNeedle");
-  expect(results[0]).toMatchObject({ path: "src/fresh.ts" });
-  expect(results[0]?.fragment).toContain("L2:");
-  expect(results[0]?.fragment).toContain("specialNeedle");
-  expect(results[0]?.fragment).not.toContain("stale indexed line");
+  expect(results.ok).toBe(true);
+  if (!results.ok) throw new Error("expected the repository search to succeed");
+  const fresh = results.items[0];
+  expect(fresh).toMatchObject({ path: "src/fresh.ts" });
+  expect(fresh?.fragment).toContain("L2:");
+  expect(fresh?.fragment).toContain("specialNeedle");
+  expect(fresh?.fragment).not.toContain("stale indexed line");
 });
 
 test("symbol impact verification paginates beyond the first 220 lines", async () => {
   const readFile = vi.fn(async (_path: string, _ref: "head" | "base", startLine = 1) => {
     if (startLine >= 261) {
       return {
+        ok: true as const,
         path: "src/caller.ts",
         ref: "head" as const,
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
         totalLines: 400,
-        content: " 261 | export const used = deepCaller();",
+        startLine: 261,
+        endLine: 400,
+        rows: [{ line: 261, text: "export const used = deepCaller();" }],
+        truncated: false,
       };
     }
     return {
+      ok: true as const,
       path: "src/caller.ts",
       ref: "head" as const,
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
       totalLines: 400,
-      content: Array.from(
-        { length: 260 },
-        (_, index) => ` ${index + 1} | const filler${index} = ${index};`,
-      ).join("\n"),
+      startLine: 1,
+      endLine: 260,
+      rows: Array.from({ length: 260 }, (_, index) => ({
+        line: index + 1,
+        text: `const filler${index} = ${index};`,
+      })),
+      truncated: true,
     };
   });
   const summary = await buildSymbolImpactSummary({
@@ -238,10 +253,20 @@ test("symbol impact verification paginates beyond the first 220 lines", async ()
     ],
     repoTools: {
       readFile,
-      searchCode: vi.fn(async () => [
-        { path: "src/caller.ts", fragment: "matched repository index" },
-      ]),
-      listDirectory: vi.fn(async () => []),
+      searchCode: vi.fn(async () => ({
+        ok: true as const,
+        items: [{ path: "src/caller.ts", fragment: "matched repository index" }],
+        completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+      })),
+      listDirectory: vi.fn(async () => ({
+        ok: true as const,
+        path: "",
+        ref: "head" as const,
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        entries: [],
+        completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+      })),
     },
     signal: AbortSignal.timeout(2_000),
   });

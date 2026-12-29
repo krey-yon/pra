@@ -1,4 +1,5 @@
 import type { RepoToolGateway, SnapshotFile } from "../execution/contracts.ts";
+import { resolveToolAllowlist } from "./tools/registry.ts";
 
 export type ChangedSymbol = {
   name: string;
@@ -130,16 +131,21 @@ export function extractChangedSymbols(files: readonly SnapshotFile[]): ChangedSy
 export async function buildSymbolImpactSummary(options: {
   files: readonly SnapshotFile[];
   repoTools?: RepoToolGateway;
+  allowedTools?: ReadonlySet<string>;
   signal: AbortSignal;
 }): Promise<string> {
   const { files, repoTools, signal } = options;
-  if (!repoTools || signal.aborted) return "";
+  const allowlist = options.allowedTools ?? resolveToolAllowlist({ phase: "prefetch" });
+  const canRead = allowlist.has("read_file");
+  const canSearch = allowlist.has("search_code");
+  if (!repoTools || signal.aborted || (!canRead && !canSearch)) return "";
 
   const symbols = extractChangedSymbols(files).slice(0, 12);
   if (symbols.length === 0) return "";
 
   const fileTextCache = new Map<string, string | null>();
   async function readCandidate(path: string): Promise<string | null> {
+    if (!canRead) return null;
     if (fileTextCache.has(path)) return fileTextCache.get(path) ?? null;
     try {
       const parts: string[] = [];
@@ -147,9 +153,9 @@ export async function buildSymbolImpactSummary(options: {
       let totalLines = Number.POSITIVE_INFINITY;
       for (let page = 0; page < 16 && startLine <= totalLines; page++) {
         const res = await repoTools!.readFile(path, "head", startLine, startLine + 259, signal);
-        if (!res) break;
+        if (!res.ok) break;
         totalLines = res.totalLines;
-        const raw = res.content.replace(/^\s*\d+\s*\|\s?/gm, "");
+        const raw = res.rows.map((row) => row.text).join("\n");
         if (raw) parts.push(raw);
         if (startLine + 259 > totalLines) break;
         startLine += 260;
@@ -168,7 +174,10 @@ export async function buildSymbolImpactSummary(options: {
   await Promise.all(
     symbols.map(async (sym) => {
       try {
-        const matches = await repoTools.searchCode(sym.name, undefined, signal);
+        const searchResult = canSearch
+          ? await repoTools.searchCode(sym.name, undefined, signal)
+          : null;
+        const matches = searchResult?.ok ? searchResult.items : [];
         const callers: string[] = [];
         const tests: string[] = [];
         for (const m of matches.slice(0, 10)) {

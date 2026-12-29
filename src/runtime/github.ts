@@ -15,7 +15,13 @@ import type {
   PriorComment,
   Reconciliation,
   RememberedFinding,
+  RepoListResult,
   RepoPolicy,
+  RepoReadResult,
+  RepoSearchResult,
+  RepoToolCompleteness,
+  RepoToolError,
+  RepoToolErrorCode,
   RepoToolGateway,
   Run,
   ScmGateway,
@@ -35,6 +41,9 @@ import {
   hasExpandableHunk,
   isExpandableCodeFile,
 } from "./hunk-expansion.ts";
+import { runWithConcurrency } from "./tools/budget.ts";
+import { TOOL_LIMITS } from "./tools/limits.ts";
+import { windowLines } from "./tools/lines.ts";
 import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
 import { parseRuleMarkdown, ruleAppliesToPaths } from "./rules.ts";
@@ -65,6 +74,8 @@ const maxRepoFileReadBytes = 128_000;
 const maxHunkExpansionFiles = 8;
 const maxHunkExpansionBytes = 24_000;
 const maxErrorBodyBytes = 64_000;
+/** Per repository-tool request deadline; the parent cancellation signal always wins. */
+const repoToolRequestTimeoutMs = 10_000;
 
 const scmErrorMessages: Record<string, string> = {
   scm_auth: "GitHub authentication failed",
@@ -227,6 +238,10 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       throw new ScmResponseError({ code, ...facts });
     } catch (error) {
       if (error instanceof AppError) throw error;
+      // Preserve transport abort/timeout identity so the caller can classify it.
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        throw error;
+      }
       throw new AppError("scm_request_failed", "GitHub request failed");
     }
   }
@@ -305,7 +320,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     ref: string | null,
     signal: AbortSignal,
     maxBytes = 8_000,
-  ): Promise<{ content: string; oversized: boolean } | null> {
+  ): Promise<{ content: string; oversized: boolean; denied?: boolean; missing?: boolean } | null> {
     if (!safePath(path)) return null;
     const raw = await api(
       run,
@@ -315,17 +330,19 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       undefined,
       true,
     );
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+    if (raw === null) return { content: "", oversized: false, missing: true };
+    if (typeof raw !== "object" || Array.isArray(raw)) return null;
     const file = raw as Record<string, unknown>;
-    if (
-      file.type !== "file" ||
-      file.encoding !== "base64" ||
-      typeof file.content !== "string" ||
-      typeof file.size !== "number"
-    ) {
-      return null;
+    if (file.type === "symlink") {
+      return { content: "", oversized: false, denied: true };
     }
-    if (file.size > maxBytes) return { content: "", oversized: true };
+    if (file.type !== "file") return null;
+    // GitHub omits base64 content for files over its own limit (encoding "none"),
+    // so size must be classified as oversize before the encoding check.
+    if (typeof file.size === "number" && file.size > maxBytes) {
+      return { content: "", oversized: true };
+    }
+    if (file.encoding !== "base64" || typeof file.content !== "string") return null;
     const decoded = Buffer.from(file.content, "base64");
     if (decoded.byteLength > maxBytes || decoded.includes(0))
       return { content: "", oversized: true };
@@ -431,70 +448,206 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     cachedFiles: Snapshot["files"],
     preloadedHeadFiles?: ReadonlyMap<string, string>,
   ): RepoToolGateway {
-    const fileCache = new Map<string, string | null>();
+    // Positive entries live for the run (pinned refs); negative entries expire.
+    const positiveCache = new Map<string, string>();
+    const negativeCache = new Map<string, number>();
+    let httpAttempts = 0;
     if (preloadedHeadFiles) {
       for (const [filePath, content] of preloadedHeadFiles) {
-        fileCache.set(`head:${filePath}`, content);
+        positiveCache.set(`head:${filePath}`, content);
       }
     }
-    const searchCache = new Map<string, { path: string; fragment: string }[]>();
+    const searchCache = new Map<
+      string,
+      { items: { path: string; fragment: string }[]; completeness: RepoToolCompleteness }
+    >();
+
+    function reserveHttpAttempt(): RepoToolError | undefined {
+      if (httpAttempts >= TOOL_LIMITS.maxHttpAttemptsPerRun) {
+        return failure(
+          "budget_exhausted",
+          "Repository request budget exhausted for this run.",
+          true,
+        );
+      }
+      httpAttempts++;
+      return undefined;
+    }
+
+    function failure(
+      code: RepoToolErrorCode,
+      message: string,
+      retryable: boolean,
+      field?: string,
+    ): RepoToolError {
+      return { ok: false, code, message, retryable, ...(field ? { field } : {}) };
+    }
+
+    /** Exact directory boundary: "src" contains "src/x" but never "src2/x". */
+    function withinPrefix(value: string, prefix: string | undefined): boolean {
+      if (!prefix) return true;
+      return value === prefix || value.startsWith(`${prefix}/`);
+    }
+
+    function scopedSignal(signal?: AbortSignal): {
+      signal: AbortSignal;
+      deadline: AbortSignal;
+    } {
+      const deadline = AbortSignal.timeout(repoToolRequestTimeoutMs);
+      return { signal: signal ? AbortSignal.any([signal, deadline]) : deadline, deadline };
+    }
+
+    /**
+     * Maps transport facts to the typed tool contract before any generic null.
+     * Headers, URLs, tokens, retry-after and response bodies never reach a message.
+     */
+    function classify(
+      error: unknown,
+      signal: AbortSignal | undefined,
+      deadline: AbortSignal,
+    ): RepoToolError {
+      if (signal?.aborted) return failure("aborted", "Request was cancelled.", true);
+      if (deadline.aborted) return failure("timeout", "GitHub request timed out.", true);
+      if (error instanceof ScmResponseError) {
+        if (error.status === 401) return failure("unauthorized", "GitHub authorization failed.", false);
+        if (error.status === 429 || (error.status === 403 && error.rateLimited)) {
+          return failure("rate_limited", "GitHub rate limit exceeded.", true);
+        }
+        if (error.status === 403) return failure("unauthorized", "GitHub permission denied.", false);
+        if (error.status === 404) return failure("not_found", "Repository path not found.", false);
+        return failure("internal", "GitHub request failed.", true);
+      }
+      const name = error instanceof Error ? error.name : "";
+      if (name === "TimeoutError") return failure("timeout", "GitHub request timed out.", true);
+      if (name === "AbortError") {
+        // The transport combines the caller signal with a request deadline:
+        // without a caller abort, an AbortError means our deadline fired.
+        return signal?.aborted
+          ? failure("aborted", "Request was cancelled.", true)
+          : failure("timeout", "GitHub request timed out.", true);
+      }
+      if (error instanceof AppError) {
+        if (error.code === "scm_auth") {
+          return failure("unauthorized", "GitHub authorization failed.", false);
+        }
+        if (error.code === "scm_rate_limit") {
+          return failure("rate_limited", "GitHub rate limit exceeded.", true);
+        }
+        if (error.code === "scm_permission") {
+          return failure("unauthorized", "GitHub permission denied.", false);
+        }
+        if (error.code === "scm_repository_unavailable") {
+          return failure("not_found", "Repository path not found.", false);
+        }
+      }
+      return failure("internal", "GitHub request failed.", true);
+    }
 
     async function fetchFullFile(
       filePath: string,
       ref: "head" | "base",
       signal?: AbortSignal,
-    ): Promise<string | null> {
-      if (!safePath(filePath)) return null;
+    ): Promise<{ ok: true; content: string } | RepoToolError> {
+      if (!safePath(filePath)) {
+        return failure("invalid_arguments", "Invalid repository path.", false, "path");
+      }
+      if (signal?.aborted) return failure("aborted", "Request was cancelled.", true);
       const cacheKey = `${ref}:${filePath}`;
-      if (fileCache.has(cacheKey)) return fileCache.get(cacheKey) ?? null;
+      const cachedPositive = positiveCache.get(cacheKey);
+      if (cachedPositive !== undefined) return { ok: true, content: cachedPositive };
+      const negativeUntil = negativeCache.get(cacheKey);
+      if (negativeUntil !== undefined) {
+        if (negativeUntil > Date.now()) {
+          return failure("not_found", "File not found at the requested ref.", false);
+        }
+        negativeCache.delete(cacheKey);
+      }
+      const reserved = reserveHttpAttempt();
+      if (reserved) return reserved;
       const sha = ref === "base" ? baseSha : headSha;
+      const scoped = scopedSignal(signal);
       try {
         const res = await readBaseTextFile(
           run,
           filePath,
           sha,
-          signal ?? AbortSignal.timeout(10_000),
+          scoped.signal,
           maxRepoFileReadBytes,
         );
-        const content = res && !res.oversized ? res.content : null;
-        fileCache.set(cacheKey, content);
-        return content;
-      } catch {
-        fileCache.set(cacheKey, null);
-        return null;
+        if (res === null) {
+          // Malformed or unavailable response: report a miss but do not cache it.
+          return failure("not_found", "File not found at the requested ref.", false);
+        }
+        if (res.missing) {
+          // Only a definitive miss is cached, and only for the negative TTL.
+          negativeCache.set(cacheKey, Date.now() + TOOL_LIMITS.negativeCacheTtlMs);
+          return failure("not_found", "File not found at the requested ref.", false);
+        }
+        if (res.denied) {
+          return failure("denied", "The path is a symbolic link.", false, "path");
+        }
+        if (res.oversized) {
+          return failure("too_large", "File is too large or binary to read.", false);
+        }
+        positiveCache.set(cacheKey, res.content);
+        return { ok: true, content: res.content };
+      } catch (error) {
+        return classify(error, signal, scoped.deadline);
       }
     }
 
     return {
-      async readFile(filePath, ref, startLine = 1, endLine, signal) {
-        const full = await fetchFullFile(filePath, ref, signal);
-        if (full === null) return null;
-        const allLines = full.split(/\r?\n/);
-        const totalLines = allLines.length;
-        const start = Math.max(1, Math.min(totalLines, Math.floor(startLine)));
-        const maxSpan = 260;
-        const rawEnd = endLine ? Math.floor(endLine) : start + maxSpan - 1;
-        const end = Math.max(start, Math.min(totalLines, start + maxSpan - 1, rawEnd));
-        const numbered = allLines
-          .slice(start - 1, end)
-          .map((line, i) => `${String(start + i).padStart(4)} | ${line}`)
-          .join("\n");
-        return { path: filePath, ref, totalLines, content: numbered };
+      async readFile(filePath, ref, startLine = 1, endLine, signal): Promise<RepoReadResult> {
+        const selectedRef: "head" | "base" = ref === "base" ? "base" : "head";
+        const fetched = await fetchFullFile(filePath, selectedRef, signal);
+        if (!fetched.ok) return fetched;
+        const window = windowLines(fetched.content, startLine, endLine);
+        if (window.beyondEof) {
+          // The requested line does not exist; never clamp it onto another line.
+          return failure(
+            "not_found",
+            "The requested start line is beyond the end of the file.",
+            false,
+            "startLine",
+          );
+        }
+        const refSha = selectedRef === "base" ? baseSha : headSha;
+        return {
+          ok: true,
+          path: filePath,
+          ref: selectedRef,
+          refSha,
+          snapshotId: `${selectedRef}:${refSha}`,
+          totalLines: window.totalLines,
+          startLine: window.startLine,
+          endLine: window.endLine,
+          rows: window.rows,
+          truncated: window.truncated,
+        };
       },
 
-      async searchCode(query, pathPrefix, signal) {
+      async searchCode(query, pathPrefix, signal): Promise<RepoSearchResult> {
+        if (signal?.aborted) return failure("aborted", "Request was cancelled.", true);
         const trimmed = query.trim().slice(0, 120);
-        if (!trimmed) return [];
-        const cleanPrefix = pathPrefix && safePath(pathPrefix) ? pathPrefix : undefined;
-        const cacheKey = `${trimmed}::${cleanPrefix ?? ""}`;
+        if (!trimmed) {
+          return failure("invalid_arguments", "Search query is required.", false, "query");
+        }
+        if (pathPrefix && !safePath(pathPrefix)) {
+          // Never broaden an invalid prefix to the repository root.
+          return failure("invalid_arguments", "Invalid search path prefix.", false, "pathPrefix");
+        }
+        const cleanPrefix = pathPrefix || undefined;
+        const cacheKey = `head::${trimmed}::${cleanPrefix ?? ""}::page=1`;
         const cached = searchCache.get(cacheKey);
-        if (cached) return cached;
+        if (cached) {
+          return { ok: true, items: cached.items, completeness: cached.completeness };
+        }
 
         const lowerQuery = trimmed.toLowerCase();
         const tokens = lowerQuery.split(/[^a-z0-9_$]+/).filter((token) => token.length >= 2);
         const results: { path: string; fragment: string }[] = [];
         const addResult = (path: string, fragment: string, preferHeadOfPath = false) => {
-          if (!safePath(path)) return;
+          if (!safePath(path) || !withinPrefix(path, cleanPrefix)) return;
           const existingIndex = results.findIndex((item) => item.path === path);
           if (existingIndex !== -1) {
             if (preferHeadOfPath) results.splice(existingIndex, 1);
@@ -520,7 +673,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
 
         // 2. Overlay current PR head patches so changed files are always fresh and line-anchored.
         for (const file of cachedFiles) {
-          if (cleanPrefix && !file.path.startsWith(cleanPrefix)) continue;
+          if (!withinPrefix(file.path, cleanPrefix)) continue;
           const contents = extractRightLineContents(file.patch);
           for (const [lineNumber, text] of contents) {
             const lower = text.toLowerCase();
@@ -531,51 +684,76 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           }
         }
 
+        let searchFailure: RepoToolError | undefined;
+        let searchCompleteness: RepoToolCompleteness | undefined;
         if (results.length === 0) {
           const q = `${trimmed} repo:${run.owner}/${run.repository}${cleanPrefix ? ` path:${cleanPrefix}` : ""}`;
-          try {
-            const raw = await api(
-              run,
-              `/search/code?q=${encodeURIComponent(q)}&per_page=10`,
-              signal ?? AbortSignal.timeout(10_000),
-              "GET",
-              undefined,
-              true,
-            );
-            if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-              const items = (raw as { items?: unknown }).items;
-              if (Array.isArray(items)) {
-                for (const item of items.slice(0, 10)) {
-                  if (!item || typeof item !== "object") continue;
-                  const rec = item as { path?: unknown; name?: unknown };
-                  if (typeof rec.path !== "string" || !safePath(rec.path)) continue;
-                  if (cleanPrefix && !rec.path.startsWith(cleanPrefix)) continue;
-                  let fragment = "matched repository index";
-                  const full = await fetchFullFile(rec.path, "head", signal);
-                  if (full !== null) {
-                    const lines = full.split(/\r?\n/);
-                    const index = lines.findIndex((line) => {
-                      const lower = line.toLowerCase();
-                      return (
-                        lower.includes(lowerQuery) || tokens.some((token) => lower.includes(token))
-                      );
-                    });
-                    if (index >= 0) {
-                      fragment = `L${index + 1}: ${lines[index]!.trim().slice(0, 160)}`;
+          const reserved = reserveHttpAttempt();
+          if (reserved) {
+            searchFailure = reserved;
+          } else {
+            const scoped = scopedSignal(signal);
+            try {
+              const raw = await api(
+                run,
+                `/search/code?q=${encodeURIComponent(q)}&per_page=10`,
+                scoped.signal,
+                "GET",
+                undefined,
+                true,
+              );
+              if (raw === null) {
+                searchFailure = failure("not_found", "Code search is unavailable.", false);
+              } else if (typeof raw !== "object" || Array.isArray(raw)) {
+                searchFailure = failure("internal", "GitHub request failed.", true);
+              } else {
+                const items = (raw as { items?: unknown }).items;
+                if (!Array.isArray(items)) {
+                  searchFailure = failure("internal", "GitHub request failed.", true);
+                } else {
+                  const total = (raw as { total_count?: unknown }).total_count;
+                  searchCompleteness =
+                    typeof total !== "number"
+                      ? { status: "unknown", reason: "gateway_does_not_report_completeness" }
+                      : total > Math.min(items.length, 10)
+                        ? { status: "partial", reason: "result_limit" }
+                        : { status: "complete" };
+                  for (const item of items.slice(0, 10)) {
+                    if (!item || typeof item !== "object") continue;
+                    const rec = item as { path?: unknown; name?: unknown };
+                    if (typeof rec.path !== "string" || !safePath(rec.path)) continue;
+                    if (!withinPrefix(rec.path, cleanPrefix)) continue;
+                    let fragment = "matched repository index";
+                    const full = await fetchFullFile(rec.path, "head", signal);
+                    if (full.ok) {
+                      const lines = full.content.split(/\r?\n/);
+                      const index = lines.findIndex((line) => {
+                        const lower = line.toLowerCase();
+                        return (
+                          lower.includes(lowerQuery) ||
+                          tokens.some((token) => lower.includes(token))
+                        );
+                      });
+                      if (index >= 0) {
+                        fragment = `L${index + 1}: ${lines[index]!.trim().slice(0, 160)}`;
+                      }
                     }
+                    addResult(rec.path, fragment);
                   }
-                  addResult(rec.path, fragment);
                 }
               }
+            } catch (error) {
+              // Search API has stricter rate limits; classify it, then fall through to the
+              // in-snapshot scan. An empty local scan cannot prove absence when it failed.
+              searchFailure = classify(error, signal, scoped.deadline);
             }
-          } catch {
-            // Search API has stricter rate limits; fall through to in-snapshot/cache scan below.
           }
         }
 
+        if (searchFailure?.code === "aborted") return searchFailure;
         if (results.length === 0) {
           for (const file of cachedFiles) {
-            if (cleanPrefix && !file.path.startsWith(cleanPrefix)) continue;
+            if (!withinPrefix(file.path, cleanPrefix)) continue;
             const contents = extractRightLineContents(file.patch);
             for (const [lineNumber, text] of contents) {
               const lower = text.toLowerCase();
@@ -596,39 +774,72 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           finalResults.push(item);
           if (finalResults.length >= 10) break;
         }
-        searchCache.set(cacheKey, finalResults);
-        return finalResults;
+        if (finalResults.length === 0 && searchFailure) return searchFailure;
+        const completeness: RepoToolCompleteness =
+          searchCompleteness ??
+          {
+            status: "unknown",
+            reason: searchFailure
+              ? "search_unavailable"
+              : "gateway_does_not_report_completeness",
+          };
+        searchCache.set(cacheKey, { items: finalResults, completeness });
+        return { ok: true, items: finalResults, completeness };
       },
 
-      async listDirectory(dirPath, ref, signal) {
+      async listDirectory(dirPath, ref, signal): Promise<RepoListResult> {
+        if (signal?.aborted) return failure("aborted", "Request was cancelled.", true);
         const cleaned = dirPath.trim().replace(/^\/+|\/+$/g, "");
-        if (cleaned && !safePath(cleaned)) return [];
-        const sha = ref === "base" ? baseSha : headSha;
+        if (cleaned && !safePath(cleaned)) {
+          return failure("invalid_arguments", "Invalid directory path.", false, "path");
+        }
+        const selectedRef: "head" | "base" = ref === "base" ? "base" : "head";
+        const sha = selectedRef === "base" ? baseSha : headSha;
+        const reserved = reserveHttpAttempt();
+        if (reserved) return reserved;
+        const scoped = scopedSignal(signal);
         try {
           const raw = await api(
             run,
             `${base(run)}/contents/${cleaned ? encodeRepoPath(cleaned) : ""}?ref=${encodeURIComponent(sha)}`,
-            signal ?? AbortSignal.timeout(10_000),
+            scoped.signal,
             "GET",
             undefined,
             true,
           );
-          if (!Array.isArray(raw)) return [];
-          const out: { name: string; path: string; type: "file" | "dir" }[] = [];
+          if (raw === null) {
+            return failure("not_found", "Directory not found at the requested ref.", false, "path");
+          }
+          if (!Array.isArray(raw)) {
+            return failure("invalid_arguments", "Path is not a directory.", false, "path");
+          }
+          const prefix = cleaned ? `${cleaned}/` : "";
+          const entries: { name: string; path: string; type: "file" | "dir" }[] = [];
           for (const entry of raw.slice(0, 80)) {
             if (!entry || typeof entry !== "object") continue;
             const e = entry as Record<string, unknown>;
-            if (
-              typeof e.name === "string" &&
-              typeof e.path === "string" &&
-              (e.type === "file" || e.type === "dir")
-            ) {
-              out.push({ name: e.name, path: e.path, type: e.type });
-            }
+            if (typeof e.name !== "string" || typeof e.path !== "string") continue;
+            if (e.type !== "file" && e.type !== "dir") continue;
+            if (!e.name || e.name.includes("/") || e.name === "." || e.name === "..") continue;
+            if (!safePath(e.path)) continue;
+            // Containment, not just the entry name: a child of the requested directory only.
+            if (e.path !== `${prefix}${e.name}`) continue;
+            entries.push({ name: e.name, type: e.type, path: e.path });
           }
-          return out;
-        } catch {
-          return [];
+          return {
+            ok: true,
+            path: cleaned,
+            ref: selectedRef,
+            refSha: sha,
+            snapshotId: `${selectedRef}:${sha}`,
+            entries,
+            completeness:
+              raw.length > 80
+                ? { status: "partial", reason: "result_limit" }
+                : { status: "complete" },
+          };
+        } catch (error) {
+          return classify(error, signal, scoped.deadline);
         }
       },
     };
@@ -1142,8 +1353,11 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         .slice(0, maxHunkExpansionFiles);
 
       if (expansionCandidates.length > 0) {
-        const fetched = await Promise.all(
-          expansionCandidates.map(async (file) => {
+        let stopFetches = false;
+        const fetched = await runWithConcurrency(
+          expansionCandidates,
+          TOOL_LIMITS.maxConcurrentGitHubFetches,
+          async (file) => {
             try {
               const res = await readBaseTextFile(
                 run,
@@ -1153,14 +1367,22 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
                 maxRepoFileReadBytes,
               );
               return { file, res };
-            } catch {
+            } catch (error) {
+              const code = error instanceof AppError ? error.code : "";
+              if (code === "scm_rate_limit" || code === "scm_auth" || code === "scm_permission") {
+                // Throttled or unauthorized: stop dequeueing further fetches.
+                stopFetches = true;
+              }
               return { file, res: null };
             }
-          }),
+          },
+          () => signal.aborted || stopFetches,
         );
 
         let expandedBytesUsed = 0;
-        for (const { file, res } of fetched) {
+        for (const entry of fetched) {
+          if (!entry) continue;
+          const { file, res } = entry;
           if (!res || res.oversized || !res.content) continue;
           preloadedHeadFiles.set(file.path, res.content);
           if (expandedBytesUsed >= maxHunkExpansionBytes) continue;

@@ -72,13 +72,24 @@ test("buildTestContextSummary extracts headers from changed tests and sibling re
   expect(changedSummary).toContain("handles empty input");
 
   const readFile = vi.fn(async (path: string) => {
-    if (path !== "src/helper.test.ts") return null;
+    if (path !== "src/helper.test.ts") {
+      return { ok: false as const, code: "not_found" as const, message: "missing", retryable: false };
+    }
     return {
+      ok: true as const,
       path,
       ref: "head" as const,
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
       totalLines: 4,
-      content:
-        '   1 | describe("helper", () => {\n   2 |   test("computes values", () => {\n   3 |   });',
+      startLine: 1,
+      endLine: 3,
+      rows: [
+        { line: 1, text: 'describe("helper", () => {' },
+        { line: 2, text: '  test("computes values", () => {' },
+        { line: 3, text: "  });" },
+      ],
+      truncated: true,
     };
   });
   const siblingSummary = await buildTestContextSummary({
@@ -91,8 +102,20 @@ test("buildTestContextSummary extracts headers from changed tests and sibling re
     ],
     repoTools: {
       readFile,
-      searchCode: vi.fn(async () => []),
-      listDirectory: vi.fn(async () => []),
+      searchCode: vi.fn(async () => ({
+        ok: true as const,
+        items: [],
+        completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+      })),
+      listDirectory: vi.fn(async () => ({
+        ok: true as const,
+        path: "",
+        ref: "head" as const,
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        entries: [],
+        completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+      })),
     },
   });
   expect(siblingSummary).toContain("src/helper.test.ts");

@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, expect } from "vitest";
 import { runLocalReview, parseCliArgs, determineExitCode } from "./review.ts";
-import type { GeneratedOutput } from "../execution/contracts.ts";
+import { ByteBoundedLruCache, createLocalGitScmGateway } from "./local-scm.ts";
+import { runGatewayContractTests } from "../runtime/tools/gateway-contract.ts";
+import type { GeneratedOutput, Run } from "../execution/contracts.ts";
 
 const output: GeneratedOutput = {
   body: "Summary",
@@ -18,6 +20,29 @@ const generation = {
     return output;
   },
 };
+
+type TestContext = { onTestFinished: (fn: () => void) => void };
+
+function createRepo(context: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), "strivon-"));
+  context.onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd });
+  const write = (name: string, body: string) => {
+    mkdirSync(dirname(join(cwd, name)), { recursive: true });
+    writeFileSync(join(cwd, name), body);
+  };
+  const commit = (message: string) =>
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", message);
+  const revParse = (ref: string) =>
+    execFileSync("git", ["rev-parse", ref], { cwd }).toString().trim();
+  git("init", "-q", "-b", "main");
+  return { cwd, git, write, commit, revParse };
+}
+
+function rowText(read: { rows: Array<{ line: number; text: string }> }): string {
+  return read.rows.map((row) => row.text).join("\n");
+}
+
 test("CI gates annotation findings and rejects conflicting sources", () => {
   expect(parseCliArgs(["ci"]).failOn).toBe("high");
   expect(determineExitCode(output, "high")).toBe(0);
@@ -25,18 +50,15 @@ test("CI gates annotation findings and rejects conflicting sources", () => {
   expect(() => parseCliArgs(["review", "--base", "main", "--staged"])).toThrow();
   expect(() => parseCliArgs(["ci", "--post"])).toThrow();
 });
+
 test("local review reads the selected revision and only trusts base instructions", async ({
   onTestFinished,
 }) => {
-  const cwd = mkdtempSync(join(tmpdir(), "strivon-"));
-  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
-  const git = (...args: string[]) => execFileSync("git", args, { cwd });
-  git("init", "-q", "-b", "main");
-  const write = (name: string, body: string) => writeFileSync(join(cwd, name), body);
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
   write("AGENTS.md", "trusted policy");
   write("file.ts", "base");
   git("add", ".");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base");
+  commit("base");
   expect((await runLocalReview({ cwd, env: {}, staged: true })).rendered).toContain(
     "No reviewable changes.",
   );
@@ -56,16 +78,287 @@ test("local review reads the selected revision and only trusts base instructions
   expect(snapshot.trustedInstructions).toContain("trusted policy");
   expect(snapshot.trustedInstructions).not.toContain("untrusted change");
   expect(snapshot.files.find((file) => file.path === "file.ts")?.patch).toContain("+staged");
-  expect((await snapshot.repoTools!.readFile("file.ts", "head"))?.content).toContain("| staged");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "change");
+  const stagedRead = await snapshot.repoTools!.readFile("file.ts", "head");
+  expect(stagedRead.ok).toBe(true);
+  if (stagedRead.ok) {
+    expect(rowText(stagedRead)).toContain("staged");
+    expect(stagedRead.refSha).toBe("STAGED");
+    expect(stagedRead.snapshotId).toBe("head:STAGED");
+  }
+  commit("change");
   const committed = await runLocalReview({ cwd, generation, baseRef: "HEAD^" });
-  expect((await committed.snapshot.repoTools!.readFile("file.ts", "head"))?.content).toContain(
-    "| staged",
-  );
+  const committedRead = await committed.snapshot.repoTools!.readFile("file.ts", "head");
+  expect(committedRead.ok).toBe(true);
+  if (committedRead.ok) expect(rowText(committedRead)).toContain("staged");
   symlinkSync("/etc/hosts", join(cwd, "link"));
   git("add", "link");
   const local = await runLocalReview({ cwd, generation });
-  expect(await local.snapshot.repoTools!.readFile("link", "head")).toBeNull();
-  expect(await local.snapshot.repoTools!.readFile("../file.ts", "head")).toBeNull();
+  expect(await local.snapshot.repoTools!.readFile("link", "head")).toMatchObject({
+    ok: false,
+    code: "denied",
+  });
+  expect(await local.snapshot.repoTools!.readFile("../file.ts", "head")).toMatchObject({
+    ok: false,
+    code: "invalid_arguments",
+  });
   await expect(runLocalReview({ cwd, generation, baseRef: "bad-ref" })).rejects.toThrow();
+});
+
+test("local repo tools distinguish missing, oversized and out-of-repository reads", async ({
+  onTestFinished,
+}) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("small.ts", "line one\nline two\n");
+  write("large.ts", "x".repeat(256_001));
+  git("add", ".");
+  commit("files");
+  const { snapshot } = await runLocalReview({ cwd, generation });
+  const tools = snapshot.repoTools!;
+  expect(await tools.readFile("missing.ts", "head")).toMatchObject({
+    ok: false,
+    code: "not_found",
+  });
+  expect(await tools.readFile("small.ts", "head", 99)).toMatchObject({
+    ok: false,
+    code: "not_found",
+  });
+  expect(await tools.readFile("large.ts", "head")).toMatchObject({
+    ok: false,
+    code: "too_large",
+  });
+  expect(await tools.readFile("../outside.ts", "head")).toMatchObject({
+    ok: false,
+    code: "invalid_arguments",
+  });
+  write("later.ts", "later");
+  git("add", ".");
+  commit("later");
+  const pinned = await runLocalReview({ cwd, generation, baseRef: "HEAD^" });
+  expect(await pinned.snapshot.repoTools!.readFile("large.ts", "base")).toMatchObject({
+    ok: false,
+    code: "too_large",
+  });
+});
+
+test("local line windows preserve CRLF, blank lines and the trailing newline", async ({
+  onTestFinished,
+}) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("lines.ts", "a\r\n\r\nb\r\n");
+  git("add", ".");
+  commit("lines");
+  const { snapshot } = await runLocalReview({ cwd, generation });
+  const read = await snapshot.repoTools!.readFile("lines.ts", "head");
+  expect(read.ok).toBe(true);
+  if (read.ok) {
+    expect(read.totalLines).toBe(3);
+    expect(read.rows).toEqual([
+      { line: 1, text: "a" },
+      { line: 2, text: "" },
+      { line: 3, text: "b" },
+    ]);
+    expect(read.truncated).toBe(false);
+  }
+  const first = await snapshot.repoTools!.readFile("lines.ts", "head", 1, 1);
+  expect(first.ok).toBe(true);
+  if (first.ok) {
+    expect(first.rows).toEqual([{ line: 1, text: "a" }]);
+    expect(first.truncated).toBe(true);
+  }
+});
+
+test("local search and listing enforce exact directory boundaries", async ({ onTestFinished }) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("src/a.ts", "const needle = 1;\n");
+  write("src/huge.ts", "needle\n" + "x".repeat(256_001));
+  write("src2/b.ts", "const needle = 2;\n");
+  write("other/c.ts", "const needle = 3;\n");
+  git("add", ".");
+  commit("tree");
+  const { snapshot } = await runLocalReview({ cwd, generation });
+  const tools = snapshot.repoTools!;
+  const search = await tools.searchCode("needle", "src");
+  expect(search.ok).toBe(true);
+  if (search.ok) {
+    expect(search.items.map((item) => item.path)).toEqual(["src/a.ts"]);
+    expect(search.completeness).toEqual({
+      status: "partial",
+      reason: "source_unavailable",
+    });
+  }
+  const listing = await tools.listDirectory("src", "head");
+  expect(listing.ok).toBe(true);
+  if (listing.ok) {
+    expect(listing.entries.map((entry) => entry.path).sort()).toEqual(["src/a.ts", "src/huge.ts"]);
+    expect(listing.completeness.status).toBe("complete");
+  }
+  const rootListing = await tools.listDirectory("", "head");
+  expect(rootListing.ok).toBe(true);
+  if (rootListing.ok) {
+    expect(rootListing.entries.map((entry) => entry.name).sort()).toEqual(["other", "src", "src2"]);
+  }
+  const oversizedSearch = await tools.searchCode("needle", "src/huge.ts");
+  expect(oversizedSearch.ok).toBe(true);
+  if (oversizedSearch.ok) expect(oversizedSearch.items).toEqual([]);
+  expect(await tools.listDirectory("missing", "head")).toMatchObject({
+    ok: false,
+    code: "not_found",
+  });
+});
+
+test("local reads report the actual base and head ref identity", async ({ onTestFinished }) => {
+  const { cwd, git, write, commit, revParse } = createRepo({ onTestFinished });
+  write("file.ts", "base line\n");
+  write("base-only.ts", "only in base\n");
+  git("add", ".");
+  commit("base");
+  const baseSha = revParse("HEAD");
+  write("file.ts", "head line\n");
+  write("head-only.ts", "only in head\n");
+  git("rm", "-q", "base-only.ts");
+  git("add", ".");
+  commit("head");
+  const headSha = revParse("HEAD");
+  const { snapshot } = await runLocalReview({
+    cwd,
+    generation,
+    baseRef: "HEAD^",
+  });
+  const tools = snapshot.repoTools!;
+  const baseRead = await tools.readFile("file.ts", "base");
+  expect(baseRead.ok).toBe(true);
+  if (baseRead.ok) {
+    expect(baseRead.ref).toBe("base");
+    expect(baseRead.refSha).toBe(baseSha);
+    expect(baseRead.snapshotId).toBe(`base:${baseSha}`);
+    expect(baseRead.rows.map((row) => row.text)).toEqual(["base line"]);
+  }
+  const headRead = await tools.readFile("file.ts", "head");
+  expect(headRead.ok).toBe(true);
+  if (headRead.ok) {
+    expect(headRead.refSha).toBe(headSha);
+    expect(headRead.snapshotId).toBe(`head:${headSha}`);
+    expect(headRead.rows.map((row) => row.text)).toEqual(["head line"]);
+  }
+  const baseListing = await tools.listDirectory("", "base");
+  expect(baseListing.ok).toBe(true);
+  if (baseListing.ok) {
+    const names = baseListing.entries.map((entry) => entry.name);
+    expect(names).toContain("base-only.ts");
+    expect(names).not.toContain("head-only.ts");
+    expect(baseListing.refSha).toBe(baseSha);
+  }
+  const headListing = await tools.listDirectory("", "head");
+  expect(headListing.ok).toBe(true);
+  if (headListing.ok) {
+    const names = headListing.entries.map((entry) => entry.name);
+    expect(names).toContain("head-only.ts");
+    expect(names).not.toContain("base-only.ts");
+  }
+  const worktree = await runLocalReview({ cwd, generation });
+  const worktreeRead = await worktree.snapshot.repoTools!.readFile("file.ts", "head");
+  expect(worktreeRead.ok).toBe(true);
+  if (worktreeRead.ok) {
+    expect(worktreeRead.refSha).toBe("WORKTREE");
+    expect(worktreeRead.snapshotId).toBe("head:WORKTREE");
+  }
+});
+
+test("local repo tools stop on abort", async ({ onTestFinished }) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("file.ts", "content\n");
+  git("add", ".");
+  commit("file");
+  const { snapshot } = await runLocalReview({ cwd, generation });
+  const tools = snapshot.repoTools!;
+  const signal = AbortSignal.abort();
+  expect(await tools.readFile("file.ts", "head", 1, 1, signal)).toMatchObject({
+    ok: false,
+    code: "aborted",
+  });
+  expect(await tools.searchCode("content", undefined, signal)).toMatchObject({
+    ok: false,
+    code: "aborted",
+  });
+  expect(await tools.listDirectory("", "head", signal)).toMatchObject({
+    ok: false,
+    code: "aborted",
+  });
+});
+
+runGatewayContractTests("local-git", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "strivon-contract-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd });
+  const write = (name: string, body: string) => {
+    mkdirSync(dirname(join(cwd, name)), { recursive: true });
+    writeFileSync(join(cwd, name), body);
+  };
+  const commit = (message: string) =>
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", message);
+  git("init", "-q", "-b", "main");
+
+  write("src/a.ts", "base alpha\n");
+  write("base-only.ts", "base only\n");
+  git("add", ".");
+  commit("base");
+
+  write("src/a.ts", "alpha\nneedle one\n");
+  write("src2/b.ts", "beta\nneedle two\n");
+  write("src/window.ts", "one\ntwo\nthree\nfour\nfive\n");
+  write("src/empty.ts", "");
+  write("binary.ts", "a\u0000b");
+  write("large.ts", "x".repeat(300_000));
+  for (let index = 0; index <= 200; index++) write(`many/f${index}.ts`, "manyneedle\n");
+  symlinkSync("/etc/hosts", join(cwd, "link"));
+  git("add", ".");
+
+  const scm = createLocalGitScmGateway({ cwd });
+  const run: Run = {
+    id: "contract",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 1,
+    command: "review",
+    requestedHead: "head",
+    headSha: "head",
+    actor: null,
+    question: null,
+    dedupeKey: "contract",
+    status: "running",
+    output: null,
+    attempts: 1,
+  };
+  const snapshot = await scm.snapshot(run, AbortSignal.timeout(2_000));
+  return {
+    name: "local-git",
+    gateway: snapshot.repoTools!,
+    headFiles: {
+      "src/a.ts": "alpha\nneedle one\n",
+      "src2/b.ts": "beta\nneedle two\n",
+      "src/window.ts": "one\ntwo\nthree\nfour\nfive\n",
+      "src/empty.ts": "",
+    },
+    baseFiles: { "src/a.ts": "base alpha\n", "base-only.ts": "base only\n" },
+    oversizedPath: "large.ts",
+    symlinkPath: "link",
+    binaryPath: "binary.ts",
+    prefixProbe: { dir: "src", outsideDir: "src2", token: "needle" },
+    resultLimitProbe: { dir: "many", token: "manyneedle", listCap: 200, searchCap: 10 },
+    cleanup: () => rmSync(cwd, { recursive: true, force: true }),
+  };
+});
+
+test("byte-bounded LRU cache evicts least recently used entries", () => {
+  const cache = new ByteBoundedLruCache(10);
+  cache.set("a", "12345");
+  cache.set("b", "12345");
+  expect(cache.get("a")).toBe("12345");
+  cache.set("c", "12345");
+  expect(cache.get("b")).toBeUndefined();
+  expect(cache.get("a")).toBe("12345");
+  expect(cache.get("c")).toBe("12345");
+  cache.set("huge", "x".repeat(11));
+  expect(cache.get("huge")).toBeUndefined();
 });

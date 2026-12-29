@@ -1,6 +1,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { DiagramOutput, ModelUsage, Run, Snapshot } from "../../execution/contracts.ts";
 import { runBoundedAgentLoop, type CompleteFn } from "../agent-loop.ts";
+import type { RunBudget } from "../tools/budget.ts";
+import { resolveToolAllowlist } from "../tools/registry.ts";
 import { formatContextPrompt } from "../prompts.ts";
 import { cleanHtmlComments } from "../line-anchor.ts";
 import { parseDiagramPayload, type DiagramGraph, type DiagramNode } from "./graph.ts";
@@ -123,6 +125,7 @@ export async function generatePrDiagram(options: {
   budget: number;
   maxTokens: number;
   compactionThresholdBytes: number;
+  runBudget?: RunBudget;
   signal: AbortSignal;
 }): Promise<{ diagram: DiagramOutput; partial: boolean; usage: ModelUsage | null }> {
   const {
@@ -140,7 +143,11 @@ export async function generatePrDiagram(options: {
 
   const sourceIndex = buildPrSourceIndex(snapshot);
   const { knownPaths, changedFiles } = buildKnownPathSet(snapshot, sourceIndex.extraKnownPaths);
-  const hasTools = snapshot.repoTools !== undefined;
+  const toolAllowlist = resolveToolAllowlist({
+    phase: "investigation",
+    repoPolicy: snapshot.repoPolicy,
+  });
+  const hasTools = snapshot.repoTools !== undefined && toolAllowlist.size > 0;
   const systemPrompt = buildDiagramSystemPrompt(hasTools, run.question);
 
   const packed = formatContextPrompt({
@@ -175,6 +182,8 @@ export async function generatePrDiagram(options: {
       provider,
       modelId,
       repoTools: snapshot.repoTools,
+      allowedTools: toolAllowlist,
+      runBudget: options.runBudget,
       sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`,
       cacheRetention: "short",
       signal,

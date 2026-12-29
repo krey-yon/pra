@@ -5,6 +5,7 @@ import type {
   SnapshotFile,
 } from "../execution/contracts.ts";
 import { matchGlob } from "./repo-policy.ts";
+import { resolveToolAllowlist } from "./tools/registry.ts";
 
 const lockfileNames = new Set([
   "package-lock.json",
@@ -418,9 +419,11 @@ function testPathCandidates(sourcePath: string): string[] {
 export async function buildTestContextSummary(options: {
   files: readonly SnapshotFile[];
   repoTools?: RepoToolGateway | undefined;
+  allowedTools?: ReadonlySet<string>;
   signal?: AbortSignal;
 }): Promise<string> {
   const { files, repoTools, signal } = options;
+  const allowlist = options.allowedTools ?? resolveToolAllowlist({ phase: "prefetch" });
   const sourceFiles = files.filter((file) => !isTestFilePath(file.path));
   const changedTests = files.filter((file) => isTestFilePath(file.path));
   if (sourceFiles.length === 0) return "";
@@ -439,7 +442,7 @@ export async function buildTestContextSummary(options: {
       }
       continue;
     }
-    if (!repoTools || signal?.aborted) continue;
+    if (!repoTools || signal?.aborted || !allowlist.has("read_file")) continue;
     const candidates = testPathCandidates(source.path);
     let found = 0;
     for (const candidate of candidates) {
@@ -447,10 +450,10 @@ export async function buildTestContextSummary(options: {
       if (signal?.aborted) break;
       try {
         const res = await repoTools.readFile(candidate, "head", 1, 140, signal);
-        if (!res) continue;
+        if (!res.ok) continue;
         entries.push({
-          path: candidate,
-          headers: extractTestHeaders(res.content),
+          path: res.path,
+          headers: extractTestHeaders(res.rows.map((row) => row.text).join("\n")),
           changed: false,
         });
         found++;

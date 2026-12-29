@@ -1,6 +1,14 @@
 import { expect, test, vi } from "vitest";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { Finding, Run, Snapshot, SnapshotFile } from "../execution/contracts.ts";
+import type {
+  Finding,
+  RepoListResult,
+  RepoReadResult,
+  RepoSearchResult,
+  Run,
+  Snapshot,
+  SnapshotFile,
+} from "../execution/contracts.ts";
 import { buildCheckRunOutcome } from "../execution/orchestrator.ts";
 import { createGeneration } from "./generation.ts";
 import { parseAndAnchorReview, partitionFindingsByAnchor } from "./line-anchor.ts";
@@ -171,9 +179,26 @@ test("generation publishes tool-verified out-of-diff findings as annotations", a
     trustedInstructions: "",
     impactSummary: "- `callBroken` (src/caller.ts) | callers: src/caller.ts",
     repoTools: {
-      readFile: vi.fn(async () => null),
-      searchCode: vi.fn(async () => []),
-      listDirectory: vi.fn(async () => []),
+      readFile: vi.fn(async (): Promise<RepoReadResult> => ({
+        ok: false,
+        code: "not_found",
+        message: "missing",
+        retryable: false,
+      })),
+      searchCode: vi.fn(async (): Promise<RepoSearchResult> => ({
+        ok: true,
+        items: [],
+        completeness: { status: "unknown", reason: "gateway_does_not_report_completeness" },
+      })),
+      listDirectory: vi.fn(async (): Promise<RepoListResult> => ({
+        ok: true,
+        path: "",
+        ref: "head",
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        entries: [],
+        completeness: { status: "unknown", reason: "gateway_does_not_report_completeness" },
+      })),
     },
   };
   let call = 0;

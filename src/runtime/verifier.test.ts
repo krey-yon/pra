@@ -103,10 +103,16 @@ test("blocking check run outcome respects min_confidence gating", () => {
 
 test("critic uses bounded repo tools for disputed findings and records confidence", async () => {
   const readFile = vi.fn(async () => ({
+    ok: true as const,
     path: "src/a.ts",
     ref: "head" as const,
+    refSha: "head-sha",
+    snapshotId: "head:head-sha",
     totalLines: 10,
-    content: "   1 | function exists() {}",
+    startLine: 1,
+    endLine: 1,
+    rows: [{ line: 1, text: "function exists() {}" }],
+    truncated: true,
   }));
   const toolCall: ToolCall = {
     type: "toolCall",
@@ -143,8 +149,26 @@ test("critic uses bounded repo tools for disputed findings and records confidenc
       ...snapshot,
       repoTools: {
         readFile,
-        searchCode: vi.fn(async () => []),
-        listDirectory: vi.fn(async () => []),
+        searchCode: vi.fn(async () => ({
+          ok: true as const,
+          items: [],
+          completeness: {
+            status: "unknown" as const,
+            reason: "gateway_does_not_report_completeness",
+          },
+        })),
+        listDirectory: vi.fn(async () => ({
+          ok: true as const,
+          path: "",
+          ref: "head" as const,
+          refSha: "head-sha",
+          snapshotId: "head:head-sha",
+          entries: [],
+          completeness: {
+            status: "unknown" as const,
+            reason: "gateway_does_not_report_completeness",
+          },
+        })),
       },
     },
     model,

@@ -27,7 +27,8 @@ type ListField =
   | "ignoreAuthors"
   | "ignoreLabels"
   | "targetBranches"
-  | "excludedChecks";
+  | "excludedChecks"
+  | "allowedTools";
 type BooleanField =
   | "verifyFindings"
   | "enableSuggestions"
@@ -46,6 +47,8 @@ const LIST_KEY_MAP: Record<string, ListField> = {
   ignore_labels: "ignoreLabels",
   target_branches: "targetBranches",
   excluded_checks: "excludedChecks",
+  tools: "allowedTools",
+  allowed_tools: "allowedTools",
 };
 
 const BOOLEAN_KEY_MAP: Record<string, BooleanField> = {
@@ -243,13 +246,21 @@ export function parseRepoPolicyYaml(
     ...new Set([...base.ignorePatterns, ...(policy.ignorePatterns ?? [])]),
   ].slice(0, 50);
   for (const field of new Set(Object.values(LIST_KEY_MAP))) {
-    if (field === "ignorePatterns") continue;
+    if (field === "ignorePatterns" || field === "allowedTools") continue;
     if (base[field] || policy[field]) {
       resolved[field] = [...new Set([...(base[field] ?? []), ...(policy[field] ?? [])])].slice(
         0,
         50,
       );
     }
+  }
+  // An allowlist must narrow, never widen: intersect repository policy with the
+  // trusted base policy when both define one, and deduplicate.
+  if (policy.allowedTools !== undefined) {
+    const narrowed = base.allowedTools
+      ? policy.allowedTools.filter((name) => base.allowedTools!.includes(name))
+      : policy.allowedTools;
+    resolved.allowedTools = [...new Set(narrowed)].slice(0, 50);
   }
   if (base.hygiene || Object.keys(hygiene).length > 0) {
     resolved.hygiene = { ...base.hygiene, ...hygiene };

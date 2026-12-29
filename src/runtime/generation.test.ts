@@ -240,10 +240,33 @@ test("ReAct loop handles missing tool files gracefully, injects toolChoice none 
     repoTools: {
       readFile: async (p) =>
         p === "missing.ts"
-          ? null
-          : { path: p, ref: "head", totalLines: 10, content: "1 | " + "x".repeat(500) },
-      searchCode: async () => [],
-      listDirectory: async () => [{ name: "a.ts", path: "src/a.ts", type: "file" }],
+          ? { ok: false as const, code: "not_found" as const, message: "missing", retryable: false }
+          : {
+              ok: true as const,
+              path: p,
+              ref: "head" as const,
+              refSha: "head-sha",
+              snapshotId: "head:head-sha",
+              totalLines: 10,
+              startLine: 1,
+              endLine: 10,
+              rows: [{ line: 1, text: "x".repeat(500) }],
+              truncated: false,
+            },
+      searchCode: async () => ({
+        ok: true as const,
+        items: [],
+        completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+      }),
+      listDirectory: async () => ({
+        ok: true as const,
+        path: "",
+        ref: "head" as const,
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        entries: [{ name: "a.ts", path: "src/a.ts", type: "file" as const }],
+        completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+      }),
     },
     complete: async (_m, ctx, opts) => {
       calls.push({ ctx, opts });
@@ -490,9 +513,26 @@ test("multi-bundle hasTools review shares static prompt prefix up to <review_bat
       { path: "src/modB/second.ts", patch: largePatch("second"), changedLines: [1] },
     ],
     repoTools: {
-      readFile: async () => null,
-      searchCode: async () => [],
-      listDirectory: async () => [],
+      readFile: async () => ({
+        ok: false as const,
+        code: "not_found" as const,
+        message: "missing",
+        retryable: false,
+      }),
+      searchCode: async () => ({
+        ok: true as const,
+        items: [],
+        completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+      }),
+      listDirectory: async () => ({
+        ok: true as const,
+        path: "",
+        ref: "head" as const,
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        entries: [],
+        completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+      }),
     },
   };
 

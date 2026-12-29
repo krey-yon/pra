@@ -1,0 +1,680 @@
+import type { AssistantMessage, Context, ToolCall } from "@earendil-works/pi-ai";
+import { expect, test, vi } from "vitest";
+import type {
+  RepoListResult,
+  RepoToolCompleteness,
+  RepoToolGateway,
+  RepoReadResult,
+  RepoSearchResult,
+} from "../execution/contracts.ts";
+import { runBoundedAgentLoop } from "./agent-loop.ts";
+import { measureContextBytes } from "./context-budget.ts";
+import { createRunBudget } from "./tools/budget.ts";
+
+const model = {
+  id: "fixture-model",
+  name: "fixture-model",
+  provider: "custom",
+  api: "openai-completions" as const,
+  baseUrl: "http://127.0.0.1:8000/v1",
+  reasoning: false,
+  input: ["text"] as ("text" | "image")[],
+  contextWindow: 32_000,
+  maxTokens: 4096,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+};
+
+function assistant(
+  content: AssistantMessage["content"],
+  stopReason: AssistantMessage["stopReason"] = "stop",
+  tokens = { input: 10, output: 5 },
+): AssistantMessage {
+  return {
+    role: "assistant",
+    api: "openai-completions",
+    provider: "custom",
+    model: "fixture-model",
+    responseModel: "fixture-model",
+    content,
+    stopReason,
+    timestamp: Date.now(),
+    usage: {
+      input: tokens.input,
+      output: tokens.output,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: tokens.input + tokens.output,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  } as AssistantMessage;
+}
+
+function call(index: number, name = "read_file", path = `src/f${index}.ts`): ToolCall {
+  return {
+    type: "toolCall",
+    id: `tc-${index}`,
+    name,
+    arguments: name === "search_code" ? { query: `symbol${index}` } : { path },
+  };
+}
+
+function readSuccess(path: string, totalLines = 3): RepoReadResult {
+  return {
+    ok: true,
+    path,
+    ref: "head",
+    refSha: "head-sha",
+    snapshotId: "head:head-sha",
+    totalLines,
+    startLine: 1,
+    endLine: totalLines,
+    rows: Array.from({ length: totalLines }, (_, index) => ({
+      line: index + 1,
+      text: `line ${index + 1}`,
+    })),
+    truncated: false,
+  };
+}
+
+const UNKNOWN_COMPLETENESS: RepoToolCompleteness = {
+  status: "unknown",
+  reason: "gateway_does_not_report_completeness",
+};
+
+function makeGateway(overrides: Partial<RepoToolGateway> = {}): RepoToolGateway {
+  return {
+    readFile: vi.fn(async (path) => readSuccess(path)),
+    searchCode: vi.fn(async (): Promise<RepoSearchResult> => ({
+      ok: true,
+      items: [],
+      completeness: UNKNOWN_COMPLETENESS,
+    })),
+    listDirectory: vi.fn(async (): Promise<RepoListResult> => ({
+      ok: true,
+      path: "",
+      ref: "head",
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
+      entries: [],
+      completeness: UNKNOWN_COMPLETENESS,
+    })),
+    ...overrides,
+  };
+}
+
+/**
+ * Strict provider-side transcript check: every assistant tool-call group must be
+ * answered by adjacent tool results with the same IDs, in the same order.
+ */
+function assertPairedTranscript(messages: readonly unknown[]): void {
+  const msgs = messages as Array<{ role: string; content?: unknown; toolCallId?: string }>;
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i]!;
+    if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
+    const calls = (m.content as Array<{ type: string; id?: string }>).filter(
+      (c) => c.type === "toolCall",
+    );
+    for (let j = 0; j < calls.length; j++) {
+      const next = msgs[i + 1 + j];
+      if (!next || next.role !== "toolResult" || next.toolCallId !== calls[j]!.id) {
+        throw new Error(`orphan or reordered tool result for ${calls[j]!.id}`);
+      }
+    }
+  }
+}
+
+function toolResultText(message: unknown): string {
+  const content = (message as { content: Array<{ type: string; text?: string }> }).content;
+  return content
+    .filter((c) => c.type === "text")
+    .map((c) => c.text ?? "")
+    .join("\n");
+}
+
+function toolResultsAfter(messages: readonly unknown[], assistantIndex: number): unknown[] {
+  const results: unknown[] = [];
+  for (let i = assistantIndex + 1; i < messages.length; i++) {
+    const m = messages[i] as { role: string };
+    if (m.role !== "toolResult") break;
+    results.push(m);
+  }
+  return results;
+}
+
+function findAssistantWithCalls(messages: readonly unknown[]): number {
+  return messages.findIndex(
+    (m) =>
+      (m as { role: string }).role === "assistant" &&
+      Array.isArray((m as { content: unknown }).content) &&
+      ((m as { content: Array<{ type: string }> }).content as Array<{ type: string }>).some(
+        (c) => c.type === "toolCall",
+      ),
+  );
+}
+
+test("eight calls in one turn produce eight adjacent results in order with two budget errors", async () => {
+  const gateway = makeGateway();
+  const submitted: Context[] = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    turn++;
+    if (turn === 1) {
+      return assistant(
+        Array.from({ length: 8 }, (_, i) => call(i + 1)),
+        "toolUse",
+        { input: 100, output: 20 },
+      );
+    }
+    assertPairedTranscript(ctx.messages);
+    submitted.push(structuredClone(ctx));
+    return assistant([{ type: "text", text: "final answer" }], "stop", { input: 50, output: 10 });
+  });
+  const traceEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
+
+  const out = await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: gateway,
+    trace: (event, payload) => traceEvents.push({ event, payload }),
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(gateway.readFile).toHaveBeenCalledTimes(6);
+  expect(out.text).toBe("final answer");
+  expect(out.usage?.inputTokens).toBe(150);
+  expect(out.usage?.outputTokens).toBe(30);
+
+  const messages = submitted[0]!.messages;
+  const assistantIndex = findAssistantWithCalls(messages);
+  const results = toolResultsAfter(messages, assistantIndex);
+  expect(results).toHaveLength(8);
+  expect(results.map((r) => (r as { toolCallId: string }).toolCallId)).toEqual(
+    Array.from({ length: 8 }, (_, i) => `tc-${i + 1}`),
+  );
+  expect(results.map((r) => (r as { toolName: string }).toolName)).toEqual(
+    Array.from({ length: 8 }, () => "read_file"),
+  );
+  for (const r of results.slice(0, 6)) {
+    expect((r as { isError: boolean }).isError).toBe(false);
+  }
+  for (const r of results.slice(6)) {
+    expect((r as { isError: boolean }).isError).toBe(true);
+    expect(toolResultText(r)).toContain("budget_exhausted");
+  }
+
+  const toolTraces = traceEvents.filter((e) => e.event === "repo_tool_call");
+  expect(toolTraces).toHaveLength(8);
+  expect(toolTraces.filter((e) => e.payload.status !== "skipped")).toHaveLength(6);
+  expect(toolTraces.filter((e) => e.payload.status === "skipped")).toHaveLength(2);
+});
+
+test.each([1, 6, 7, 8])("%i calls: executes up to six and pairs every call", async (count) => {
+  const gateway = makeGateway();
+  let turn = 0;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    turn++;
+    if (turn === 1) {
+      return assistant(
+        Array.from({ length: count }, (_, i) => call(i + 1)),
+        "toolUse",
+      );
+    }
+    assertPairedTranscript(ctx.messages);
+    return assistant([{ type: "text", text: "done" }], "stop");
+  });
+
+  await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: gateway,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(gateway.readFile).toHaveBeenCalledTimes(Math.min(count, 6));
+});
+
+test("an empty tool-use turn is invalid model output", async () => {
+  const gateway = makeGateway();
+  const complete = vi.fn(async () => assistant([{ type: "text", text: "thinking" }], "toolUse"));
+
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete,
+      systemPrompt: "sys",
+      userPrompt: "diff",
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 3,
+      provider: "custom",
+      modelId: "fixture-model",
+      repoTools: gateway,
+      signal: AbortSignal.timeout(2_000),
+    }),
+  ).rejects.toMatchObject({ code: "invalid_model_output" });
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(gateway.readFile).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["duplicate", [call(1), { ...call(1), arguments: { path: "src/other.ts" } }]],
+  ["blank", [call(1), { ...call(2), id: "  " }]],
+  ["missing", [call(1), { ...call(2), id: undefined as unknown as string }]],
+] as const)("%s tool call IDs are rejected before any side effect", async (_label, calls) => {
+  const gateway = makeGateway();
+  const complete = vi.fn(async () => assistant([...calls], "toolUse"));
+
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete,
+      systemPrompt: "sys",
+      userPrompt: "diff",
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 3,
+      provider: "custom",
+      modelId: "fixture-model",
+      repoTools: gateway,
+      signal: AbortSignal.timeout(2_000),
+    }),
+  ).rejects.toMatchObject({ code: "invalid_model_output" });
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(gateway.readFile).not.toHaveBeenCalled();
+});
+
+test("mixed text and calls keeps the assistant message intact and pairs every call", async () => {
+  const gateway = makeGateway();
+  let turn = 0;
+  let secondContext: Context | undefined;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    turn++;
+    if (turn === 1) {
+      return assistant(
+        [
+          { type: "text", text: "I will inspect these files." },
+          call(1),
+          { type: "text", text: "And search for the symbol." },
+          call(2, "search_code"),
+        ],
+        "toolUse",
+      );
+    }
+    assertPairedTranscript(ctx.messages);
+    secondContext = structuredClone(ctx);
+    return assistant([{ type: "text", text: "done" }], "stop");
+  });
+
+  await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: gateway,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  const assistantIndex = findAssistantWithCalls(secondContext!.messages);
+  const assistantMsg = secondContext!.messages[assistantIndex] as {
+    content: Array<{ type: string; text?: string }>;
+  };
+  expect(
+    assistantMsg.content.filter((c) => c.type === "text").map((c) => c.text),
+  ).toEqual(["I will inspect these files.", "And search for the symbol."]);
+  expect(toolResultsAfter(secondContext!.messages, assistantIndex)).toHaveLength(2);
+  expect(gateway.readFile).toHaveBeenCalledTimes(1);
+  expect(gateway.searchCode).toHaveBeenCalledTimes(1);
+});
+
+test("invalid and failed attempts count toward the six-call budget", async () => {
+  const gateway = makeGateway({
+    readFile: vi.fn(async (path) => {
+      if (path === "src/f3.ts") throw new Error("gateway failure");
+      return readSuccess(path, 1);
+    }),
+  });
+  let turn = 0;
+  let secondContext: Context | undefined;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    turn++;
+    if (turn === 1) {
+      return assistant(
+        [
+          call(1),
+          // Missing required path: an invalid attempt that never reaches the gateway.
+          { type: "toolCall", id: "tc-2", name: "read_file", arguments: {} },
+          call(3),
+          call(4),
+          call(5),
+          call(6),
+          call(7),
+          call(8),
+        ],
+        "toolUse",
+      );
+    }
+    assertPairedTranscript(ctx.messages);
+    secondContext = structuredClone(ctx);
+    return assistant([{ type: "text", text: "done" }], "stop");
+  });
+
+  await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: gateway,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  // Six attempts: call 1 ok, call 2 invalid args, call 3 gateway failure, calls 4-6 ok.
+  expect(gateway.readFile).toHaveBeenCalledTimes(5);
+  const assistantIndex = findAssistantWithCalls(secondContext!.messages);
+  const results = toolResultsAfter(secondContext!.messages, assistantIndex);
+  expect(results).toHaveLength(8);
+  expect((results[1] as { isError: boolean }).isError).toBe(true);
+  expect((results[2] as { isError: boolean }).isError).toBe(true);
+  expect((results[3] as { isError: boolean }).isError).toBe(false);
+  for (const r of results.slice(6)) {
+    expect((r as { isError: boolean }).isError).toBe(true);
+    expect(toolResultText(r)).toContain("budget_exhausted");
+  }
+});
+
+test("tools disabled: a tool-use response is invalid output", async () => {
+  const complete = vi.fn(async () => assistant([call(1)], "toolUse"));
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete,
+      systemPrompt: "sys",
+      userPrompt: "diff",
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 3,
+      provider: "custom",
+      modelId: "fixture-model",
+      signal: AbortSignal.timeout(2_000),
+    }),
+  ).rejects.toMatchObject({ code: "invalid_model_output" });
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
+test("a one-turn tools-enabled loop forces a tool-free final answer", async () => {
+  let capturedOptions: Record<string, unknown> | undefined;
+  const complete = vi.fn(async (_m: unknown, _ctx: Context, opts: unknown) => {
+    capturedOptions = opts as Record<string, unknown>;
+    return assistant([{ type: "text", text: "final" }], "stop");
+  });
+
+  const out = await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 1,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: makeGateway(),
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(out.text).toBe("final");
+  expect(capturedOptions?.toolChoice).toBe("none");
+});
+
+test("a provider ignoring the final-turn tool ban is invalid output", async () => {
+  const complete = vi.fn(async () => assistant([call(1)], "toolUse"));
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete,
+      systemPrompt: "sys",
+      userPrompt: "diff",
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 1,
+      provider: "custom",
+      modelId: "fixture-model",
+      repoTools: makeGateway(),
+      signal: AbortSignal.timeout(2_000),
+    }),
+  ).rejects.toMatchObject({ code: "invalid_model_output" });
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
+test("cancellation mid-turn abandons the turn without submitting a partial transcript", async () => {
+  const controller = new AbortController();
+  const gateway = makeGateway({
+    readFile: vi.fn(async (path) => {
+      if (path === "src/f2.ts") controller.abort();
+      return readSuccess(path, 1);
+    }),
+  });
+  let turn = 0;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    turn++;
+    if (turn === 1) return assistant([call(1), call(2), call(3)], "toolUse");
+    assertPairedTranscript(ctx.messages);
+    return assistant([{ type: "text", text: "unexpected" }], "stop");
+  });
+
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete,
+      systemPrompt: "sys",
+      userPrompt: "diff",
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 3,
+      provider: "custom",
+      modelId: "fixture-model",
+      repoTools: gateway,
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ code: "model_aborted" });
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(gateway.readFile).toHaveBeenCalledTimes(2);
+});
+
+test("completion receives declarations derived from the registry, narrowed by policy", async () => {
+  let captured: Context | undefined;
+  await runBoundedAgentLoop({
+    model,
+    complete: async (_m: unknown, ctx: Context) => {
+      captured = ctx;
+      return assistant([{ type: "text", text: "ok" }], "stop");
+    },
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 2,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: makeGateway(),
+    allowedTools: new Set(["search_code"]),
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(captured?.tools?.map((tool) => tool.name)).toEqual(["search_code"]);
+  const schema = captured!.tools![0]!.parameters as { additionalProperties?: unknown };
+  expect(schema.additionalProperties).toBe(false);
+});
+
+test("an empty allowlist exposes no tools and keeps the loop single-turn", async () => {
+  let captured: Context | undefined;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    captured = ctx;
+    return assistant([{ type: "text", text: "ok" }], "stop");
+  });
+  const out = await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 4,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: makeGateway(),
+    allowedTools: new Set(),
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(out.text).toBe("ok");
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(captured?.tools).toBeUndefined();
+});
+
+test("an exhausted run budget fails before any completion", async () => {
+  const complete = vi.fn();
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete,
+      systemPrompt: "sys",
+      userPrompt: "diff",
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 4,
+      provider: "custom",
+      modelId: "fixture-model",
+      repoTools: makeGateway(),
+      runBudget: createRunBudget({ deadlineMs: 0 }),
+      signal: AbortSignal.timeout(2_000),
+    }),
+  ).rejects.toMatchObject({ code: "model_timeout" });
+  expect(complete).not.toHaveBeenCalled();
+});
+
+test("only the final-answer reserve remaining forces a tool-free turn", async () => {
+  let captured: Record<string, unknown> | undefined;
+  const complete = vi.fn(async (_m: unknown, _ctx: Context, opts: unknown) => {
+    captured = opts as Record<string, unknown>;
+    return assistant([{ type: "text", text: "final" }], "stop");
+  });
+  const runBudget = createRunBudget({ deadlineMs: 5_000 });
+  const out = await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 5,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: makeGateway(),
+    runBudget,
+    signal: AbortSignal.timeout(2_000),
+  });
+  expect(out.text).toBe("final");
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(captured?.toolChoice).toBe("none");
+  runBudget.dispose();
+});
+
+test("every completion stays within the declared input byte ceiling", async () => {
+  const maxInputBytes = 4_000;
+  const seen: number[] = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    seen.push(
+      measureContextBytes({
+        systemPrompt: ctx.systemPrompt ?? "",
+        messages: ctx.messages,
+        tools: ctx.tools,
+      }),
+    );
+    turn++;
+    if (turn <= 2) {
+      return assistant([call(turn)], "toolUse");
+    }
+    return assistant([{ type: "text", text: "final" }], "stop");
+  });
+
+  const out = await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: makeGateway({
+      readFile: vi.fn(async (path) => ({
+        ok: true as const,
+        path,
+        ref: "head" as const,
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        totalLines: 400,
+        startLine: 1,
+        endLine: 260,
+        rows: Array.from({ length: 260 }, (_, index) => ({
+          line: index + 1,
+          text: "z".repeat(120),
+        })),
+        truncated: true,
+      })),
+    }),
+    maxInputBytes,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(out.text).toBe("final");
+  expect(seen.length).toBe(3);
+  for (const bytes of seen) expect(bytes).toBeLessThanOrEqual(maxInputBytes);
+});
+
+test("an impossible input ceiling makes zero provider calls", async () => {
+  const complete = vi.fn(async () => assistant([{ type: "text", text: "unused" }], "stop"));
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete,
+      systemPrompt: "sys",
+      userPrompt: "x".repeat(20_000),
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 2,
+      provider: "custom",
+      modelId: "fixture-model",
+      maxInputBytes: 1_000,
+      signal: AbortSignal.timeout(2_000),
+    }),
+  ).rejects.toMatchObject({ code: "model_context_limit" });
+  expect(complete).not.toHaveBeenCalled();
+});

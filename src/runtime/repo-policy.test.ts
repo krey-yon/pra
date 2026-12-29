@@ -174,3 +174,17 @@ hygiene:
     minDescriptionChars: 10_000,
   });
 });
+
+test("tools allowlist parses as an override that cannot widen base policy", () => {
+  expect(parseRepoPolicyYaml("tools:\n  - read_file\n  - search_code\n").allowedTools).toEqual([
+    "read_file",
+    "search_code",
+  ]);
+  expect(parseRepoPolicyYaml("allowed_tools: [read_file]").allowedTools).toEqual(["read_file"]);
+  expect(parseRepoPolicyYaml("tools: []").allowedTools).toEqual([]);
+
+  const base = { ...DEFAULT_REPO_POLICY, allowedTools: ["read_file"] };
+  expect(
+    parseRepoPolicyYaml("tools:\n  - read_file\n  - search_code\n", base).allowedTools,
+  ).toEqual(["read_file"]);
+});

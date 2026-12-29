@@ -1,7 +1,13 @@
 import { expect, test, vi } from "vitest";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Pool } from "pg";
-import type { Run, Snapshot } from "../execution/contracts.ts";
+import type {
+  RepoListResult,
+  RepoReadResult,
+  RepoSearchResult,
+  Run,
+  Snapshot,
+} from "../execution/contracts.ts";
 import { ConsoleQueries } from "../console/queries.ts";
 import { ExecutionStore } from "../execution/store.ts";
 import { createGeneration } from "./generation.ts";
@@ -83,14 +89,32 @@ test("generation emits redacted agent_turn and repo_tool_call events without raw
     trustedInstructions: "",
     trace: (event, payload) => events.push({ event, payload }),
     repoTools: {
-      readFile: vi.fn(async () => ({
+      readFile: vi.fn(async (): Promise<RepoReadResult> => ({
+        ok: true,
         path: "src/a.ts",
-        ref: "head" as const,
+        ref: "head",
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
         totalLines: 2,
-        content: "   1 | SECRET_FILE_CONTENT_MARKER",
+        startLine: 1,
+        endLine: 1,
+        rows: [{ line: 1, text: "SECRET_FILE_CONTENT_MARKER" }],
+        truncated: true,
       })),
-      searchCode: vi.fn(async () => []),
-      listDirectory: vi.fn(async () => []),
+      searchCode: vi.fn(async (): Promise<RepoSearchResult> => ({
+        ok: true,
+        items: [],
+        completeness: { status: "unknown", reason: "gateway_does_not_report_completeness" },
+      })),
+      listDirectory: vi.fn(async (): Promise<RepoListResult> => ({
+        ok: true,
+        path: "",
+        ref: "head",
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        entries: [],
+        completeness: { status: "unknown", reason: "gateway_does_not_report_completeness" },
+      })),
     },
   };
   const complete = vi

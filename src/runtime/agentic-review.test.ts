@@ -184,15 +184,34 @@ test("parseAndAnchorReview parses fenced JSON and allows hunk context lines whil
 test("agent loop executes repo tools across multiple turns, compacts stale outputs, and wraps up on budget", async () => {
   const repoTools: RepoToolGateway = {
     readFile: vi.fn(async (path) => ({
+      ok: true as const,
       path,
       ref: "head" as const,
-      totalLines: 50,
-      content: "  1 | export function checkTenant(id: string) {\n  2 | " + "x".repeat(500),
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
+      totalLines: 2,
+      startLine: 1,
+      endLine: 2,
+      rows: [
+        { line: 1, text: "export function checkTenant(id: string) {" },
+        { line: 2, text: "x".repeat(500) },
+      ],
+      truncated: false,
     })),
-    searchCode: vi.fn(async () => [{ path: "src/caller.ts", fragment: "checkTenant(input.id)" }]),
-    listDirectory: vi.fn(async () => [
-      { name: "auth.ts", path: "src/auth.ts", type: "file" as const },
-    ]),
+    searchCode: vi.fn(async () => ({
+      ok: true as const,
+      items: [{ path: "src/caller.ts", fragment: "checkTenant(input.id)" }],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    })),
+    listDirectory: vi.fn(async () => ({
+      ok: true as const,
+      path: "",
+      ref: "head" as const,
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
+      entries: [{ name: "auth.ts", path: "src/auth.ts", type: "file" as const }],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    })),
   };
 
   let callCount = 0;
@@ -300,9 +319,7 @@ test("agent loop executes repo tools across multiple turns, compacts stale outpu
   ];
   const compacted = compactMessages(longHistory, 200);
   const oldTool = compacted[2] as Extract<(typeof compacted)[number], { role: "toolResult" }>;
-  expect((oldTool.content[0] as { text: string }).text).toContain(
-    "Compacted earlier read_file output",
-  );
+  expect((oldTool.content[0] as { text: string }).text).toContain('"compacted":true');
 });
 
 test("filterFindings deduplicates prior memory/bot comments and reflectOnFindings drops false positives", async () => {
@@ -443,13 +460,31 @@ test("parseLearningIntent detects /remember, /forget, and dismissal feedback", (
 test("createGeneration runs ReAct + reflection cleanly when repoTools are supplied", async () => {
   const repoTools: RepoToolGateway = {
     readFile: vi.fn(async () => ({
+      ok: true as const,
       path: "src/a.ts",
       ref: "head" as const,
-      totalLines: 10,
-      content: "   1 | after",
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
+      totalLines: 1,
+      startLine: 1,
+      endLine: 1,
+      rows: [{ line: 1, text: "after" }],
+      truncated: false,
     })),
-    searchCode: vi.fn(async () => []),
-    listDirectory: vi.fn(async () => []),
+    searchCode: vi.fn(async () => ({
+      ok: true as const,
+      items: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    })),
+    listDirectory: vi.fn(async () => ({
+      ok: true as const,
+      path: "",
+      ref: "head" as const,
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
+      entries: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    })),
   };
   let turn = 0;
   const complete = vi.fn(async () => {
@@ -569,16 +604,39 @@ test("symbol impact pre-pass resolves callers and test files into <change_impact
     files,
     signal: AbortSignal.timeout(1000),
     repoTools: {
-      readFile: async () => null,
-      listDirectory: async () => [],
-      searchCode: async (q) =>
-        q === "chargeCustomer"
-          ? [
-              { path: "src/billing/charge.ts", fragment: "def" },
-              { path: "src/api/checkout.ts", fragment: "await chargeCustomer(id)" },
-              { path: "src/billing/charge.test.ts", fragment: "expect(chargeCustomer" },
-            ]
-          : [],
+      readFile: async () => ({
+        ok: false as const,
+        code: "not_found" as const,
+        message: "missing",
+        retryable: false,
+      }),
+      listDirectory: async () => ({
+        ok: true as const,
+        path: "",
+        ref: "head" as const,
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        entries: [],
+        completeness: {
+          status: "unknown" as const,
+          reason: "gateway_does_not_report_completeness",
+        },
+      }),
+      searchCode: async (q) => ({
+        ok: true as const,
+        items:
+          q === "chargeCustomer"
+            ? [
+                { path: "src/billing/charge.ts", fragment: "def" },
+                { path: "src/api/checkout.ts", fragment: "await chargeCustomer(id)" },
+                { path: "src/billing/charge.test.ts", fragment: "expect(chargeCustomer" },
+              ]
+            : [],
+        completeness: {
+          status: "unknown" as const,
+          reason: "gateway_does_not_report_completeness",
+        },
+      }),
     },
   });
 
@@ -757,7 +815,17 @@ test("compactMessages preserves structural code highlights and skips already-com
 
   const history = [
     { role: "user" as const, content: "initial prompt", timestamp: 1 },
-    msg([{ type: "toolCall", id: "1", name: "read_file", arguments: { path: "src/auth/session.ts" } }], "toolUse"),
+    msg(
+      [
+        {
+          type: "toolCall",
+          id: "1",
+          name: "read_file",
+          arguments: { path: "src/auth/session.ts" },
+        },
+      ],
+      "toolUse",
+    ),
     {
       role: "toolResult" as const,
       toolCallId: "1",
@@ -788,12 +856,18 @@ test("compactMessages preserves structural code highlights and skips already-com
   ];
 
   const compacted = compactMessages(history, 200);
-  const firstCompacted = compacted[2] as Extract<(typeof compacted)[number], { role: "toolResult" }>;
+  const firstCompacted = compacted[2] as Extract<
+    (typeof compacted)[number],
+    { role: "toolResult" }
+  >;
   const summaryText = (firstCompacted.content[0] as { text: string }).text;
-  expect(summaryText).toContain("Compacted earlier read_file output");
+  expect(summaryText).toContain('"compacted":true');
   expect(summaryText).toContain("File: src/auth/session.ts");
   expect(summaryText).toContain("verifySession");
-  expect(summaryText.length).toBeLessThanOrEqual(320);
+  const summaryRecord = JSON.parse(
+    summaryText.slice(summaryText.indexOf("\n") + 1, summaryText.lastIndexOf("\n")),
+  ) as { payload: { summary: string } };
+  expect(summaryRecord.payload.summary.length).toBeLessThanOrEqual(320);
 
   // Re-running compaction must leave already-compacted messages untouched (no re-wrapping or mutation).
   const compactedTwice = compactMessages(compacted, 50);
@@ -809,18 +883,36 @@ test("runBoundedAgentLoop batches compaction to avoid single-turn prefix churn a
 
   const repoTools: RepoToolGateway = {
     readFile: vi.fn(async (path) => ({
+      ok: true as const,
       path,
       ref: "head" as const,
-      totalLines: 40,
-      content: [
-        "  1 | export function inspectTarget() {",
-        `  2 |   const filler = "${"y".repeat(420)}";`,
-        "  3 |   return filler;",
-        "  4 | }",
-      ].join("\n"),
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
+      totalLines: 4,
+      startLine: 1,
+      endLine: 4,
+      rows: [
+        { line: 1, text: "export function inspectTarget() {" },
+        { line: 2, text: `  const filler = "${"y".repeat(420)}";` },
+        { line: 3, text: "  return filler;" },
+        { line: 4, text: "}" },
+      ],
+      truncated: false,
     })),
-    searchCode: vi.fn(async () => []),
-    listDirectory: vi.fn(async () => []),
+    searchCode: vi.fn(async () => ({
+      ok: true as const,
+      items: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    })),
+    listDirectory: vi.fn(async () => ({
+      ok: true as const,
+      path: "",
+      ref: "head" as const,
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
+      entries: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    })),
   };
 
   let turn = 0;
@@ -880,8 +972,8 @@ test("runBoundedAgentLoop batches compaction to avoid single-turn prefix churn a
   // Turn 4 (index 4) has 2 oversized toolResults outside the tail and compacts them in one batch.
   const turn4Tool1 = JSON.stringify(seenContexts[4]!.messages[2]);
   const turn4Tool2 = JSON.stringify(seenContexts[4]!.messages[4]);
-  expect(turn4Tool1).toContain("Compacted earlier read_file output");
-  expect(turn4Tool2).toContain("Compacted earlier read_file output");
+  expect(turn4Tool1).toContain('\\"compacted\\":true');
+  expect(turn4Tool2).toContain('\\"compacted\\":true');
 
   // Turn 5 (index 5) has only 1 new uncompacted oversized result outside the tail, so turn 4 prefix stays stable.
   expect(seenContexts[5]!.messages.slice(0, 9)).toEqual(seenContexts[4]!.messages.slice(0, 9));
@@ -1148,4 +1240,3 @@ test("formatNumberedPatch renders [ctx] lines and parseAndAnchorReview rejects f
   expect(valid.findings).toHaveLength(1);
   expect(valid.findings[0]?.line).toBe(20);
 });
-

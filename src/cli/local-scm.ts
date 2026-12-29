@@ -7,12 +7,19 @@ import type {
   Finding,
   GeneratedOutput,
   Reconciliation,
+  RepoListResult,
+  RepoReadResult,
+  RepoSearchResult,
+  RepoToolError,
+  RepoToolErrorCode,
   ScmGateway,
   SkippedFile,
   Snapshot,
   SnapshotFile,
 } from "../execution/contracts.ts";
 import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "../runtime/diff-context.ts";
+import { windowLines } from "../runtime/tools/lines.ts";
+import { TOOL_LIMITS } from "../runtime/tools/limits.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "../runtime/repo-policy.ts";
 import { parseRuleMarkdown, ruleAppliesToPaths } from "../runtime/rules.ts";
 import { renderInlineFindingComment, renderPrComment } from "../runtime/comment-renderer.ts";
@@ -20,7 +27,7 @@ import { renderInlineFindingComment, renderPrComment } from "../runtime/comment-
 const execFileAsync = promisify(execFile);
 const emptyTreeSha = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-export type GitExec = (args: string[], cwd: string) => Promise<string>;
+export type GitExec = (args: string[], cwd: string, signal?: AbortSignal) => Promise<string>;
 
 export type LocalDiffEntry = {
   path: string;
@@ -142,24 +149,122 @@ function safeLocalPath(value: string): boolean {
     value.length <= 1_000 &&
     !value.startsWith("/") &&
     !value.includes("\\") &&
+    // eslint-disable-next-line no-control-regex
+    !/[\u0000-\u001f\u007f]/.test(value) &&
     !value.split("/").some((part) => part === ".." || part === ".")
   );
 }
 
-function numberedLines(content: string, startLine = 1, endLine?: number) {
-  const all = content.split(/\r?\n/);
-  const totalLines = all.length;
-  const start = Math.max(1, Math.min(totalLines, Math.floor(startLine)));
-  const maxSpan = 260;
-  const rawEnd = endLine ? Math.floor(endLine) : start + maxSpan - 1;
-  const end = Math.max(start, Math.min(totalLines, start + maxSpan - 1, rawEnd));
+const maxRepoFileBytes = 256_000;
+
+/** Byte-bounded LRU: evicts least recently used entries when over capacity. */
+export class ByteBoundedLruCache {
+  private readonly entries = new Map<string, string>();
+  private bytes = 0;
+  private readonly maxBytes: number;
+  constructor(maxBytes: number) {
+    this.maxBytes = maxBytes;
+  }
+
+  get(key: string): string | undefined {
+    const value = this.entries.get(key);
+    if (value === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    return value;
+  }
+
+  set(key: string, value: string): void {
+    const previous = this.entries.get(key);
+    if (previous !== undefined) {
+      this.bytes -= Buffer.byteLength(previous, "utf8");
+      this.entries.delete(key);
+    }
+    const size = Buffer.byteLength(value, "utf8");
+    if (size > this.maxBytes) return;
+    this.entries.set(key, value);
+    this.bytes += size;
+    while (this.bytes > this.maxBytes) {
+      const oldest = this.entries.keys().next();
+      if (oldest.done) break;
+      const oldestValue = this.entries.get(oldest.value)!;
+      this.entries.delete(oldest.value);
+      this.bytes -= Buffer.byteLength(oldestValue, "utf8");
+    }
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+/**
+ * Internal read outcome. The reason survives long enough for the tool gateway
+ * to report a typed error instead of collapsing every failure to null.
+ */
+type LocalRead =
+  | { ok: true; content: string }
+  | { ok: false; code: "not_found" | "too_large" | "denied" | "invalid_arguments" | "internal" };
+
+function toolError(code: RepoToolErrorCode, message: string, field?: string): RepoToolError {
   return {
-    totalLines,
-    content: all
-      .slice(start - 1, end)
-      .map((line, index) => `${String(start + index).padStart(4)} | ${line}`)
-      .join("\n"),
+    ok: false,
+    code,
+    message,
+    retryable: false,
+    ...(field ? { field } : {}),
   };
+}
+
+function abortedError(): RepoToolError {
+  return toolError("aborted", "The operation was aborted.");
+}
+
+function readError(result: {
+  code: "not_found" | "too_large" | "denied" | "invalid_arguments" | "internal";
+}): RepoToolError {
+  switch (result.code) {
+    case "not_found":
+      return toolError("not_found", "The requested file was not found.");
+    case "too_large":
+      return toolError("too_large", `The file exceeds the ${maxRepoFileBytes}-byte read limit.`);
+    case "denied":
+      return toolError("denied", "The path is outside the repository or is not a regular file.");
+    case "invalid_arguments":
+      return toolError("invalid_arguments", "The path is not repository-relative.", "path");
+    default:
+      return toolError("internal", "The repository could not be read.");
+  }
+}
+
+/** Classifies a git failure without exposing its stderr or message text. */
+function classifyGitFailure(error: unknown): "not_found" | "internal" {
+  const record = error as { stderr?: unknown; message?: unknown } | null;
+  const text = [
+    typeof record?.stderr === "string" ? record.stderr : "",
+    typeof record?.message === "string" ? record.message : "",
+  ]
+    .join("\n")
+    .toLowerCase();
+  if (
+    /does not exist|not in the working tree|exists on disk, but not in|bad file|bad object|invalid object name|not a valid object name|unknown revision|ambiguous argument|bad revision/.test(
+      text,
+    )
+  ) {
+    return "not_found";
+  }
+  return "internal";
+}
+
+/** Exact directory boundaries: `src` matches `src/x` but never `src2/x`. */
+function pathWithinPrefix(path: string, prefix: string): boolean {
+  if (!prefix) return true;
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+async function textOrNull(result: Promise<LocalRead>): Promise<string | null> {
+  const read = await result;
+  return read.ok ? read.content : null;
 }
 
 /** Zero-infrastructure local git SCM adapter backed by the runtime Snapshot contract. */
@@ -169,45 +274,100 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
   const root = resolve(options.cwd);
   const git: GitExec =
     options.exec ??
-    (async (args, cwd) => {
+    (async (args, cwd, signal) => {
       const { stdout } = await execFileAsync("git", args, {
         cwd,
         maxBuffer: 12 * 1024 * 1024,
+        ...(signal ? { signal } : {}),
       });
       return stdout;
     });
   let snapshotCache: Snapshot | undefined;
+  const pinnedContentCache = new ByteBoundedLruCache(TOOL_LIMITS.maxLocalSnapshotCacheBytes);
 
-  async function readGitFile(ref: string, path: string): Promise<string | null> {
-    if (!safeLocalPath(path)) return null;
+  async function gitEntryMode(
+    ref: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
     try {
-      return await git(["show", `${ref}:${path}`], root);
+      const listing =
+        ref === ""
+          ? await git(["--literal-pathspecs", "ls-files", "-s", "-z", "--", path], root, signal)
+          : await git(["--literal-pathspecs", "ls-tree", "-r", "-z", ref, "--", path], root, signal);
+      const entry = listing.split("\0").find(Boolean)?.trimStart();
+      return entry?.split(/\s+/)[0];
     } catch {
-      return null;
+      return undefined;
     }
   }
 
-  async function readBaseFile(baseSha: string, ref: string, path: string): Promise<string | null> {
-    if (!safeLocalPath(path)) return null;
+  async function readGitFile(
+    ref: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<LocalRead> {
+    if (!safeLocalPath(path)) return { ok: false, code: "invalid_arguments" };
+    const objectRef = `${ref}:${path}`;
+    // Only immutable object IDs are cached; HEAD and the index can move.
+    const cacheKey = objectRef;
+    const immutableRef = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(ref);
+    if (immutableRef) {
+      const cached = pinnedContentCache.get(cacheKey);
+      if (cached !== undefined) return { ok: true, content: cached };
+    }
+    try {
+      const mode = await gitEntryMode(ref, path, signal);
+      if (mode === "120000") return { ok: false, code: "denied" };
+      const size = Number((await git(["cat-file", "-s", objectRef], root, signal)).trim());
+      if (Number.isFinite(size) && size > maxRepoFileBytes) return { ok: false, code: "too_large" };
+    } catch (error) {
+      return { ok: false, code: classifyGitFailure(error) };
+    }
+    try {
+      const content = await git(["cat-file", "blob", objectRef], root, signal);
+      if (content.includes("\0")) return { ok: false, code: "too_large" };
+      if (immutableRef) pinnedContentCache.set(cacheKey, content);
+      return { ok: true, content };
+    } catch (error) {
+      return { ok: false, code: classifyGitFailure(error) };
+    }
+  }
+
+  async function readBaseFile(
+    baseSha: string,
+    ref: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<LocalRead> {
+    if (!safeLocalPath(path)) return { ok: false, code: "invalid_arguments" };
     if (options.baseRef || options.staged)
-      return readGitFile(baseSha === "WORKTREE" ? ref : baseSha, path);
-    return readGitFile("HEAD", path);
+      return readGitFile(baseSha === "WORKTREE" ? ref : baseSha, path, signal);
+    return readGitFile("HEAD", path, signal);
   }
 
   let tracked = new Set<string>();
   let headRef = "";
-  async function readHeadFile(path: string): Promise<string | null> {
-    if (!safeLocalPath(path)) return null;
-    if (!tracked.has(path)) return null;
-    if (options.staged || options.baseRef) return readGitFile(headRef, path);
+  let repositoryRoot: string | undefined;
+  async function readHeadFile(path: string, signal?: AbortSignal): Promise<LocalRead> {
+    if (!safeLocalPath(path)) return { ok: false, code: "invalid_arguments" };
+    if (!tracked.has(path)) return { ok: false, code: "not_found" };
+    if (options.staged || options.baseRef) return readGitFile(headRef, path, signal);
     try {
+      repositoryRoot ??= await realpath(root);
       const file = await realpath(join(root, path));
-      if (!safeLocalPath(relative(await realpath(root), file)) || (await stat(file)).size > 256000)
-        return null;
+      if (!safeLocalPath(relative(repositoryRoot, file))) return { ok: false, code: "denied" };
+      const info = await stat(file);
+      if (!info.isFile()) return { ok: false, code: "not_found" };
+      if (info.size > maxRepoFileBytes) return { ok: false, code: "too_large" };
       const content = await readFile(file, "utf8");
-      return content;
-    } catch {
-      return null;
+      if (content.includes("\0")) return { ok: false, code: "too_large" };
+      return { ok: true, content };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") return { ok: false, code: "not_found" };
+      if (code === "EACCES" || code === "EPERM") return { ok: false, code: "denied" };
+      return { ok: false, code: "internal" };
     }
   }
 
@@ -244,7 +404,7 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
     tracked = new Set(
       (
         await git(
-          options.baseRef ? ["ls-tree", "-rz", "--name-only", headSha] : ["ls-files", "-z"],
+          options.baseRef ? ["ls-tree", "-r", "-rz", "--name-only", headSha] : ["ls-files", "-z"],
           root,
         )
       )
@@ -266,8 +426,8 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
     }
 
     const policyText =
-      (await readBaseFile(baseSha, options.baseRef ?? "HEAD", ".strivon.yml").catch(() => null)) ??
-      (await readBaseFile(baseSha, options.baseRef ?? "HEAD", ".strivon.yaml").catch(() => null));
+      (await textOrNull(readBaseFile(baseSha, options.baseRef ?? "HEAD", ".strivon.yml"))) ??
+      (await textOrNull(readBaseFile(baseSha, options.baseRef ?? "HEAD", ".strivon.yaml")));
     const repoPolicy = policyText ? parseRepoPolicyYaml(policyText) : { ...DEFAULT_REPO_POLICY };
 
     const diffText = await git(
@@ -288,7 +448,10 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
         continue;
       }
       if (entry.patch === null) {
-        skippedFiles.push({ path: entry.path, reason: "binary or patch omitted" });
+        skippedFiles.push({
+          path: entry.path,
+          reason: "binary or patch omitted",
+        });
         continue;
       }
       const hunks = parsePatchHunks(entry.patch);
@@ -305,9 +468,7 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
     let trustedInstructions = "";
     const pathsToRead = ["AGENTS.md", "CLAUDE.md", ".strivon/rules.md"];
     for (const path of pathsToRead) {
-      const content = await readBaseFile(baseSha, options.baseRef ?? "HEAD", path).catch(
-        () => null,
-      );
+      const content = await textOrNull(readBaseFile(baseSha, options.baseRef ?? "HEAD", path));
       if (content?.trim()) {
         trustedInstructions += `\n[${path}]\n${content.slice(0, 8_000)}`;
       }
@@ -319,7 +480,7 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
       let budget = 6_000;
       for (const name of entriesFs.filter((n) => n.endsWith(".md")).slice(0, 20)) {
         if (budget <= 0) break;
-        const content = await readGitFile(baseSha, ".strivon/rules/" + name);
+        const content = await textOrNull(readGitFile(baseSha, ".strivon/rules/" + name));
         if (!content?.trim()) continue;
         const rule = parseRuleMarkdown(`.strivon/rules/${name}`, content);
         if (
@@ -340,6 +501,21 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
       trustedInstructions += `\n[.strivon.yml]\n${repoPolicy.extraInstructions}`;
     }
 
+    let baseTracked: Set<string> | undefined;
+    async function trackedAtBase(): Promise<Set<string>> {
+      if (baseTracked) return baseTracked;
+      if (baseSha === emptyTreeSha) {
+        baseTracked = new Set();
+        return baseTracked;
+      }
+      const listing = await git(["ls-tree", "-r", "-rz", "--name-only", baseSha], root);
+      baseTracked = new Set(listing.split("\0").filter(safeLocalPath));
+      return baseTracked;
+    }
+    const headSnapshotRef = (): string =>
+      options.staged ? "STAGED" : options.baseRef ? headSha : "WORKTREE";
+    const baseSnapshotRef = (): string => baseSha;
+
     const snapshot: Snapshot = {
       headSha,
       baseSha,
@@ -355,30 +531,83 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
       skippedFiles,
       repoPolicy,
       repoTools: {
-        async readFile(path, ref, startLine = 1, endLine) {
-          const content =
+        async readFile(path, ref, startLine = 1, endLine, signal): Promise<RepoReadResult> {
+          if (signal?.aborted) return abortedError();
+          const read =
             ref === "base"
-              ? await readBaseFile(baseSha, options.baseRef ?? "HEAD", path)
-              : await readHeadFile(path);
-          if (content === null) return null;
-          return { path, ref, ...numberedLines(content, startLine, endLine) };
+              ? await readBaseFile(baseSha, options.baseRef ?? "HEAD", path, signal)
+              : await readHeadFile(path, signal);
+          if (signal?.aborted) return abortedError();
+          if (!read.ok) return readError(read);
+          const window = windowLines(read.content, startLine, endLine);
+          if (window.beyondEof) {
+            return toolError(
+              "not_found",
+              "The requested start line is past the end of the file.",
+              "startLine",
+            );
+          }
+          const refSha = ref === "base" ? baseSnapshotRef() : headSnapshotRef();
+          return {
+            ok: true,
+            path,
+            ref,
+            refSha,
+            snapshotId: `${ref}:${refSha}`,
+            totalLines: window.totalLines,
+            startLine: window.startLine,
+            endLine: window.endLine,
+            rows: window.rows,
+            truncated: window.truncated,
+          };
         },
-        async searchCode(query, pathPrefix) {
+        async searchCode(query, pathPrefix, signal): Promise<RepoSearchResult> {
+          if (signal?.aborted) return abortedError();
           const terms = query
             .trim()
             .toLowerCase()
             .split(/[^a-z0-9_$]+/)
             .filter((term) => term.length >= 2);
-          if (terms.length === 0) return [];
+          if (terms.length === 0) {
+            return toolError("invalid_arguments", "Query must contain a searchable term.", "query");
+          }
+          const prefix = (pathPrefix ?? "").trim().replace(/^\/+|\/+$/g, "");
+          if (prefix && !safeLocalPath(prefix)) {
+            return toolError(
+              "invalid_arguments",
+              "Path prefix is not repository-relative.",
+              "pathPrefix",
+            );
+          }
+          const maxResults = 10;
+          const candidates = [...tracked].filter((path) => pathWithinPrefix(path, prefix));
+          const filesToScan = candidates.slice(0, TOOL_LIMITS.maxLocalSearchPaths);
+          // Any cap or unreadable source means coverage is partial; a fully
+          // scanned zero-match result is a confirmed empty scan.
+          let capped = candidates.length > filesToScan.length;
+          let incompleteSource = false;
+          let scannedBytes = 0;
           const results: { path: string; fragment: string }[] = [];
-          const filesToScan = [...tracked]
-            .filter((path) => path.startsWith(pathPrefix ?? ""))
-            .slice(0, 600);
           for (const rel of filesToScan) {
-            if (results.length >= 10) break;
-            const content = await readHeadFile(rel);
-            if (content === null || content.includes("\0")) continue;
-            const lines = content.split(/\r?\n/);
+            if (signal?.aborted) return abortedError();
+            if (results.length >= maxResults) {
+              capped = true;
+              break;
+            }
+            if (!safeLocalPath(rel)) continue;
+            const read = await readHeadFile(rel, signal);
+            if (signal?.aborted) return abortedError();
+            if (!read.ok) {
+              incompleteSource = true;
+              continue;
+            }
+            if (read.content.includes("\0")) continue;
+            scannedBytes += Buffer.byteLength(read.content, "utf8");
+            if (scannedBytes > TOOL_LIMITS.maxLocalSearchBytes) {
+              capped = true;
+              break;
+            }
+            const lines = read.content.split(/\r?\n/);
             for (let index = 0; index < lines.length; index++) {
               const lower = lines[index]!.toLowerCase();
               if (terms.some((term) => lower.includes(term))) {
@@ -390,19 +619,69 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
               }
             }
           }
-          return results;
+          return {
+            ok: true,
+            items: results,
+            completeness:
+              capped || incompleteSource
+                ? { status: "partial", reason: capped ? "result_limit" : "source_unavailable" }
+                : { status: "complete" },
+          };
         },
-        async listDirectory(path) {
+        async listDirectory(path, ref, signal): Promise<RepoListResult> {
+          if (signal?.aborted) return abortedError();
           const cleaned = path.trim().replace(/^\/+|\/+$/g, "");
-          const prefix = cleaned ? cleaned + "/" : "";
-          const entries = new Map<string, "dir" | "file">();
-          for (const path of tracked) {
-            if (!path.startsWith(prefix)) continue;
-            const [name, child] = path.slice(prefix.length).split("/");
-            if (name) entries.set(name, child ? "dir" : "file");
-            if (entries.size >= 200) break;
+          if (cleaned && !safeLocalPath(cleaned)) {
+            return toolError("invalid_arguments", "Path is not repository-relative.", "path");
           }
-          return [...entries].map(([name, type]) => ({ name, type, path: prefix + name }));
+          let paths: Set<string>;
+          try {
+            paths = ref === "base" ? await trackedAtBase() : tracked;
+          } catch {
+            return toolError("internal", "The repository tree could not be listed.");
+          }
+          if (signal?.aborted) return abortedError();
+          if (cleaned && paths.has(cleaned)) {
+            return toolError("invalid_arguments", "Path is not a directory.", "path");
+          }
+          const prefix = cleaned ? `${cleaned}/` : "";
+          const entries = new Map<string, "dir" | "file">();
+          let found = cleaned === "";
+          let capped = false;
+          for (const trackedPath of paths) {
+            if (!safeLocalPath(trackedPath)) continue;
+            if (!pathWithinPrefix(trackedPath, cleaned)) continue;
+            found = true;
+            if (trackedPath === cleaned) continue;
+            const [name, child] = trackedPath.slice(prefix.length).split("/");
+            if (!name) continue;
+            const entryPath = prefix + name;
+            if (!safeLocalPath(entryPath)) continue;
+            if (!entries.has(name)) {
+              if (entries.size >= 200) {
+                capped = true;
+                continue;
+              }
+              entries.set(name, child ? "dir" : "file");
+            }
+          }
+          if (!found) return toolError("not_found", "The requested directory was not found.");
+          const refSha = ref === "base" ? baseSnapshotRef() : headSnapshotRef();
+          return {
+            ok: true,
+            path: cleaned,
+            ref,
+            refSha,
+            snapshotId: `${ref}:${refSha}`,
+            entries: [...entries].map(([name, type]) => ({
+              name,
+              path: prefix + name,
+              type,
+            })),
+            completeness: capped
+              ? { status: "partial", reason: "result_limit" }
+              : { status: "complete" },
+          };
         },
       },
       trace: undefined,

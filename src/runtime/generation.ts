@@ -35,6 +35,7 @@ import {
 } from "./line-anchor.ts";
 import { computeMergeSignal } from "./merge-signal.ts";
 import { reviewBudget } from "./model-budget.ts";
+import { enforceContextBudget } from "./context-budget.ts";
 import {
   buildAskSystemPrompt,
   buildChecksSystemPrompt,
@@ -48,6 +49,9 @@ import { evaluateHygieneGates } from "./hygiene-gates.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
+import { createRunBudget, type RunBudget } from "./tools/budget.ts";
+import { TOOL_LIMITS } from "./tools/limits.ts";
+import { resolveToolAllowlist } from "./tools/registry.ts";
 import { filterFindings, reflectOnFindings, verifyCitationsDeterministically } from "./verifier.ts";
 
 export type Completion = (
@@ -221,14 +225,26 @@ export function createGeneration(
     async generate(run, snapshot, signal) {
       if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
       const policy = snapshot.repoPolicy ?? DEFAULT_REPO_POLICY;
-      const hasTools = snapshot.repoTools !== undefined;
+      const investigationTools = resolveToolAllowlist({
+        phase: "investigation",
+        repoPolicy: policy,
+      });
+      const hasTools = snapshot.repoTools !== undefined && investigationTools.size > 0;
+      // One deadline for the whole generation: bundles, repair, reflection and diagram.
+      const runBudget = createRunBudget({ deadlineMs: TOOL_LIMITS.generationDeadlineMs });
+      const onBudgetAbort = () => runBudget.dispose();
+      signal.addEventListener("abort", onBudgetAbort, { once: true });
+      const disposeBudget = () => {
+        signal.removeEventListener("abort", onBudgetAbort);
+        runBudget.dispose();
+      };
 
       if (run.command === "review") {
         const { maxTokens, inputBytes: budget } = reviewBudget(
           model.contextWindow,
           model.maxTokens,
         );
-        return generateReview({
+        const reviewed = await generateReview({
           run,
           snapshot,
           model,
@@ -242,8 +258,11 @@ export function createGeneration(
           utility: utilityRoute
             ? { model: utilityRoute.model, complete: utilityRoute.complete }
             : undefined,
+          runBudget,
           signal,
         });
+        disposeBudget();
+        return reviewed;
       }
 
       const useUtility =
@@ -262,6 +281,7 @@ export function createGeneration(
           const impact = await buildSymbolImpactSummary({
             files: snapshot.files,
             repoTools: snapshot.repoTools,
+            allowedTools: resolveToolAllowlist({ phase: "prefetch", repoPolicy: policy }),
             signal,
           });
           if (impact) snapshot.impactSummary = impact;
@@ -276,8 +296,10 @@ export function createGeneration(
           budget,
           maxTokens,
           compactionThresholdBytes,
+          runBudget,
           signal,
         });
+        disposeBudget();
         return {
           body: diagResult.diagram.explanation,
           findings: [],
@@ -318,6 +340,9 @@ export function createGeneration(
         provider: activeConfig.provider,
         modelId: activeConfig.modelId,
         repoTools: snapshot.repoTools,
+        allowedTools: investigationTools,
+        runBudget,
+        maxInputBytes: budget,
         trace: snapshot.trace,
         sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`,
         cacheRetention: "short",
@@ -338,6 +363,7 @@ export function createGeneration(
         output.body +=
           "\n\nCoverage is partial: some files or context were omitted by the configured review limits.";
       }
+      disposeBudget();
       return output;
     },
   };
@@ -355,6 +381,7 @@ async function generateReview(options: {
   policy: NonNullable<Snapshot["repoPolicy"]>;
   hasTools: boolean;
   utility?: { model: Model<Api>; complete: Completion };
+  runBudget: RunBudget;
   signal: AbortSignal;
 }): Promise<GeneratedOutput> {
   const {
@@ -368,15 +395,18 @@ async function generateReview(options: {
     compactionThresholdBytes,
     policy,
     hasTools,
+    runBudget,
     signal,
   } = options;
 
   const riskProfile = buildRiskProfile(snapshot.files);
+  const prefetchTools = resolveToolAllowlist({ phase: "prefetch", repoPolicy: policy });
   const relatedTests =
     snapshot.files.length > 0 && !signal.aborted
       ? await buildTestContextSummary({
           files: snapshot.files,
           repoTools: snapshot.repoTools,
+          allowedTools: prefetchTools,
           signal,
         }).catch(() => "")
       : "";
@@ -384,6 +414,7 @@ async function generateReview(options: {
     const impact = await buildSymbolImpactSummary({
       files: snapshot.files,
       repoTools: snapshot.repoTools,
+      allowedTools: prefetchTools,
       signal,
     });
     if (impact) snapshot.impactSummary = impact;
@@ -445,6 +476,7 @@ async function generateReview(options: {
       maxTokens,
       compactionThresholdBytes,
       maxFindings: policy.maxFindings,
+      runBudget,
       signal,
     });
     totalUsage = addUsage(totalUsage, result.usage);
@@ -471,6 +503,7 @@ async function generateReview(options: {
       ...(options.utility
         ? { utilityModel: options.utility.model, utilityComplete: options.utility.complete }
         : {}),
+      runBudget,
       signal,
     });
     findings = reflected.findings;
@@ -553,6 +586,7 @@ async function runAndAnchorBundle(options: {
   maxTokens: number;
   compactionThresholdBytes: number;
   maxFindings: number;
+  runBudget: RunBudget;
   signal: AbortSignal;
 }): Promise<BundleRunResult> {
   const {
@@ -572,6 +606,7 @@ async function runAndAnchorBundle(options: {
     maxTokens,
     compactionThresholdBytes,
     maxFindings,
+    runBudget,
     signal,
   } = options;
 
@@ -602,6 +637,12 @@ async function runAndAnchorBundle(options: {
     provider: config.provider,
     modelId: config.modelId,
     repoTools: snapshot.repoTools,
+    allowedTools: resolveToolAllowlist({
+      phase: "investigation",
+      repoPolicy: snapshot.repoPolicy,
+    }),
+    runBudget,
+    maxInputBytes: budget,
     trace: snapshot.trace,
     sessionId,
     cacheRetention: "short",
@@ -644,6 +685,8 @@ async function runAndAnchorBundle(options: {
       modelId: config.modelId,
       sessionId,
       cacheRetention: "short",
+      runBudget,
+      maxInputBytes: budget,
       signal,
     });
     usage = addUsage(usage, repair.usage);
@@ -712,6 +755,8 @@ async function runRepairTurn(options: {
   modelId: string;
   sessionId?: string;
   cacheRetention?: CacheRetention;
+  runBudget?: RunBudget;
+  maxInputBytes?: number;
   signal: AbortSignal;
 }): Promise<{ text: string; usage: ModelUsage | null }> {
   const {
@@ -768,13 +813,21 @@ async function runRepairTurn(options: {
 
   messages.push({ role: "user", content: repairInstructions, timestamp: now });
 
+  const boundedMessages = enforceContextBudget({
+    systemPrompt,
+    messages,
+    maxInputBytes:
+      options.maxInputBytes ?? reviewBudget(model.contextWindow, model.maxTokens).inputBytes,
+  }).messages;
+
   let result: AssistantMessage;
+  const repairScope = options.runBudget?.scoped(45_000, signal);
   try {
     result = await complete(
       model,
-      { systemPrompt, messages },
+      { systemPrompt, messages: boundedMessages },
       {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+        signal: repairScope?.signal ?? AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
         maxTokens,
         timeoutMs: 45_000,
         maxRetries: 0,
@@ -786,6 +839,8 @@ async function runRepairTurn(options: {
   } catch {
     logError(`model_repair_error:${provider}:${modelId}`);
     throw new AppError("model_request_failed", "model request failed");
+  } finally {
+    repairScope?.dispose();
   }
 
   if (signal.aborted) throw new AppError("model_aborted", "model request aborted");

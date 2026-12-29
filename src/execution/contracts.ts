@@ -191,6 +191,8 @@ export type RepoPolicy = {
   autoDiagnoseCi?: boolean;
   excludedChecks?: string[];
   allowInlineSuppressions?: boolean;
+  /** Repository tool allowlist from trusted base policy; absent means every tool. */
+  allowedTools?: string[];
   hygiene?: HygienePolicy;
 };
 export type RememberedFinding = {
@@ -218,6 +220,68 @@ export type PrMemoryContext = {
   prFindings: RememberedFinding[];
   repoRules: RepoRule[];
 };
+export type RepoToolErrorCode =
+  | "invalid_arguments"
+  | "unknown_tool"
+  | "denied"
+  | "budget_exhausted"
+  | "not_found"
+  | "too_large"
+  | "rate_limited"
+  | "unauthorized"
+  | "timeout"
+  | "aborted"
+  | "internal";
+
+/** Typed gateway/executor failure. Messages are host-authored and never echo raw exceptions. */
+export type RepoToolError = {
+  ok: false;
+  code: RepoToolErrorCode;
+  message: string;
+  field?: string;
+  retryable: boolean;
+};
+
+export type RepoToolCompleteness = {
+  status: "complete" | "partial" | "unknown";
+  reason?: string;
+};
+
+export type RepoReadSuccess = {
+  ok: true;
+  path: string;
+  ref: "head" | "base";
+  /** Actual immutable ref used for this content. */
+  refSha: string;
+  /** Identity of the captured content (pinned SHA; per-snapshot nonce for mutable local input). */
+  snapshotId: string;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  rows: Array<{ line: number; text: string }>;
+  truncated: boolean;
+};
+
+export type RepoSearchSuccess = {
+  ok: true;
+  items: Array<{ path: string; fragment: string }>;
+  completeness: RepoToolCompleteness;
+};
+
+export type RepoListSuccess = {
+  ok: true;
+  path: string;
+  ref: "head" | "base";
+  refSha: string;
+  snapshotId: string;
+  entries: Array<{ name: string; path: string; type: "file" | "dir" }>;
+  completeness: RepoToolCompleteness;
+};
+
+export type RepoReadResult = RepoReadSuccess | RepoToolError;
+export type RepoSearchResult = RepoSearchSuccess | RepoToolError;
+export type RepoListResult = RepoListSuccess | RepoToolError;
+
 export interface RepoToolGateway {
   readFile(
     path: string,
@@ -225,17 +289,17 @@ export interface RepoToolGateway {
     startLine?: number,
     endLine?: number,
     signal?: AbortSignal,
-  ): Promise<{ path: string; ref: "head" | "base"; totalLines: number; content: string } | null>;
+  ): Promise<RepoReadResult>;
   searchCode(
     query: string,
     pathPrefix?: string,
     signal?: AbortSignal,
-  ): Promise<{ path: string; fragment: string }[]>;
+  ): Promise<RepoSearchResult>;
   listDirectory(
     path: string,
     ref: "head" | "base",
     signal?: AbortSignal,
-  ): Promise<{ name: string; path: string; type: "file" | "dir" }[]>;
+  ): Promise<RepoListResult>;
 }
 export type Snapshot = {
   headSha: string;

@@ -77,9 +77,15 @@ fix_links: true
 trigger_buttons: true
 ignore:
   - "**/generated/**"
+tools:                      # optional allowlist; omit to keep all read-only tools
+  - read_file
+  - search_code
+  - list_directory
 extra_instructions: |
   Always enforce org_id tenant isolation on database queries.
 ```
+
+`tools` can only narrow the read-only tool set (`read_file`, `search_code`, `list_directory`); it never adds capabilities, and an empty list disables repository tools for the run. A tool denied by policy is not exposed to the model and cannot run even if the model calls it by name.
 
 On GitHub, Strivon reads the owner’s `.github` repository for a default-branch `.strivon.yml` using the same installation. Grant that installation access to the repository to share policy. Defaults are cached for 60 seconds. A repository can select built-in presets with `extends: [preset:strict, preset:security]`. Presets apply in order, followed by explicit repository values. Ignore patterns and excluded checks accumulate across layers. Remote URLs are ignored.
 
