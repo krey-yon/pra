@@ -1,0 +1,797 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>30 Open-Source Suggestions for Strivon (pra)</title>
+  <style>
+:root {
+  --bg: #f8f6f1;
+  --surface: #fffdf9;
+  --surface-alt: #f2ede3;
+  --ink: #26231e;
+  --muted: #5c5448;
+  --border: #e1d9ca;
+  --accent: #bc4724;
+  --accent-soft: #faeae4;
+  --p0-bg: #fde8e8; --p0-ink: #9b1c1c;
+  --p1-bg: #fef3c7; --p1-ink: #92400e;
+  --p2-bg: #e0f2fe; --p2-ink: #075985;
+  --p3-bg: #ede9fe; --p3-ink: #5b21b6;
+  --ok-bg: #dcfce7; --ok-ink: #166534;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.55;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+}
+code {
+  background: var(--surface-alt);
+  padding: 0.12rem 0.36rem;
+  border-radius: 4px;
+}
+.wrap {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+header.hero {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1.75rem;
+  margin-bottom: 1.5rem;
+}
+.eyebrow {
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+  font-weight: 700;
+  margin-bottom: 0.4rem;
+}
+h1 { margin: 0 0 0.5rem; font-size: 1.75rem; line-height: 1.25; }
+h2 { margin: 1.5rem 0 0.75rem; font-size: 1.15rem; }
+.subtitle { color: var(--muted); margin: 0; max-width: 78ch; }
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+.stat {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+}
+.stat strong { display: block; font-size: 1.35rem; color: var(--ink); }
+.stat span { font-size: 0.82rem; color: var(--muted); }
+.badge {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  vertical-align: middle;
+}
+.badge-P0 { background: var(--p0-bg); color: var(--p0-ink); }
+.badge-P1 { background: var(--p1-bg); color: var(--p1-ink); }
+.badge-P2 { background: var(--p2-bg); color: var(--p2-ink); }
+.badge-P3 { background: var(--p3-bg); color: var(--p3-ink); }
+.badge-done { background: var(--ok-bg); color: var(--ok-ink); }
+.badge-cat { background: var(--surface-alt); color: var(--ink); font-weight: 600; }
+.badge-repo { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+.controls input[type="search"] {
+  flex: 1 1 260px;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.92rem;
+}
+.filter-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 0.48rem 0.78rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.filter-btn.active {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+}
+.list {
+  display: grid;
+  gap: 0.65rem;
+}
+.row {
+  display: grid;
+  grid-template-columns: 3.1rem 1fr auto;
+  gap: 0.9rem;
+  align-items: start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 0.95rem 1.1rem;
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+.row:hover { border-color: var(--accent); transform: translateY(-1px); }
+.num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--accent);
+  padding-top: 0.1rem;
+}
+.row-title { font-weight: 700; font-size: 1rem; color: var(--ink); margin-bottom: 0.2rem; }
+.row-one { color: var(--muted); font-size: 0.92rem; margin-bottom: 0.45rem; }
+.meta { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.open-link {
+  font-size: 0.84rem;
+  font-weight: 700;
+  white-space: nowrap;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+}
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.25rem 1.4rem;
+  margin-top: 1.25rem;
+}
+.panel h2 { margin-top: 0; }
+.panel ul, .panel ol { margin: 0.4rem 0 0; padding-left: 1.25rem; }
+.panel li { margin-bottom: 0.45rem; }
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.pager { display: flex; gap: 0.6rem; }
+.pager a {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.75rem;
+}
+.repo-card, .rej-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.75rem 0.9rem;
+  font-size: 0.88rem;
+}
+.repo-card strong, .rej-card strong { display: block; margin-bottom: 0.2rem; }
+details summary { cursor: pointer; font-weight: 700; }
+@media (max-width: 680px) {
+  .row { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div class="eyebrow">Competitive OSS Audit &amp; Architecture Review · krey-yon/pra</div>
+      <h1>30 Validated Improvements for Strivon</h1>
+      <p class="subtitle">
+        Synthesized by 10 parallel research subagents across 21 self-hosted &amp; open-source repositories,
+        then critically audited by a skeptical architect reviewer to drop bloat, prevent duplicate features,
+        and keep only changes that fit Strivon's lean Node + PostgreSQL monolith.
+      </p>
+      <div class="stats">
+        <div class="stat"><strong>7 / 30</strong><span>Shipped &amp; merged (PRs #16, #18–#23)</span></div>
+        <div class="stat"><strong>23</strong><span>Remaining in backlog (#08–#30)</span></div>
+        <div class="stat"><strong>21</strong><span>Famous OSS repos compared</span></div>
+        <div class="stat"><strong>43 &rarr; 30</strong><span>Candidates audited &rarr; kept</span></div>
+      </div>
+    </header>
+
+    <div class="controls">
+      <input id="q" type="search" placeholder="Filter by title, one-liner, category, or source repo..." aria-label="Filter suggestions" />
+      <button class="filter-btn active" data-priority="ALL">All (30)</button>
+      <button class="filter-btn" data-priority="P0">P0 Quick Wins &amp; Bugs (6)</button>
+      <button class="filter-btn" data-priority="P1">P1 Core Quality (10)</button>
+      <button class="filter-btn" data-priority="P2">P2 Cost &amp; Observability (8)</button>
+      <button class="filter-btn" data-priority="P3">P3 Ops &amp; Scale (6)</button>
+    </div>
+
+    <main id="suggestions" class="list">
+      
+      <article class="row" data-priority="P0" data-text="fix worker-runtime.ts check run pass-through &amp; status fallback wire the missing publishcheckrun adapter in db worker mode and fall back to commit statuses when check runs aren't granted. github ux, ci &amp; policy go-gitea/gitea woodpecker-ci/woodpecker">
+        <div class="num">#01</div>
+        <div>
+          <div class="row-title"><a href="suggestions/01-fix-check-run-pass-through.html">Fix worker-runtime.ts Check Run Pass-Through &amp; Status Fallback</a></div>
+          <div class="row-one">Wire the missing publishCheckRun adapter in DB worker mode and fall back to commit statuses when Check Runs aren't granted.</div>
+          <div class="meta">
+            <span class="badge badge-done">Merged · PR #16</span>
+            <span class="badge badge-P0">P0</span>
+            <span class="badge badge-cat">GitHub UX, CI &amp; Policy</span>
+            <span class="badge badge-repo">go-gitea/gitea</span><span class="badge badge-repo">woodpecker-ci/woodpecker</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/01-fix-check-run-pass-through.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P0" data-text="fuzzy line anchoring &amp; 1-turn json/anchor repair loop snap off-by-a-few-lines findings to nearby hunk lines and run a single repair turn on malformed json instead of crashing the whole review. verification &amp; lifecycle aider-ai/aider swe-agent/swe-agent">
+        <div class="num">#02</div>
+        <div>
+          <div class="row-title"><a href="suggestions/02-fuzzy-line-anchoring-and-repair.html">Fuzzy Line Anchoring &amp; 1-Turn JSON/Anchor Repair Loop</a></div>
+          <div class="row-one">Snap off-by-a-few-lines findings to nearby hunk lines and run a single repair turn on malformed JSON instead of crashing the whole review.</div>
+          <div class="meta">
+            <span class="badge badge-done">Merged · PR #18</span>
+            <span class="badge badge-P0">P0</span>
+            <span class="badge badge-cat">Verification &amp; Lifecycle</span>
+            <span class="badge badge-repo">Aider-AI/aider</span><span class="badge badge-repo">SWE-agent/SWE-agent</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/02-fuzzy-line-anchoring-and-repair.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P0" data-text="early admission filtering &amp; dry_run mode skip drafts, bots, and non-target branches before fetching pr snapshots, and support a dry_run mode that logs findings without posting to github. github ux, ci &amp; policy renovatebot/renovate anc95/chatgpt-codereview">
+        <div class="num">#03</div>
+        <div>
+          <div class="row-title"><a href="suggestions/03-early-admission-filtering-and-dry-run.html">Early Admission Filtering &amp; dry_run Mode</a></div>
+          <div class="row-one">Skip drafts, bots, and non-target branches before fetching PR snapshots, and support a dry_run mode that logs findings without posting to GitHub.</div>
+          <div class="meta">
+            <span class="badge badge-done">Merged · PR #19</span>
+            <span class="badge badge-P0">P0</span>
+            <span class="badge badge-cat">GitHub UX, CI &amp; Policy</span>
+            <span class="badge badge-repo">renovatebot/renovate</span><span class="badge badge-repo">anc95/ChatGPT-CodeReview</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/03-early-admission-filtering-and-dry-run.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P0" data-text="prompt-cache-aware static-first ordering &amp; safe compaction place static repo rules ahead of dynamic pr metadata and append compaction summaries instead of mutating earlier tool turns. ai routing &amp; cost aider-ai/aider swe-agent/swe-agent">
+        <div class="num">#04</div>
+        <div>
+          <div class="row-title"><a href="suggestions/04-prompt-cache-static-ordering.html">Prompt-Cache-Aware Static-First Ordering &amp; Safe Compaction</a></div>
+          <div class="row-one">Place static repo rules ahead of dynamic PR metadata and append compaction summaries instead of mutating earlier tool turns.</div>
+          <div class="meta">
+            <span class="badge badge-done">Merged · PR #20</span>
+            <span class="badge badge-P0">P0</span>
+            <span class="badge badge-cat">AI Routing &amp; Cost</span>
+            <span class="badge badge-repo">Aider-AI/aider</span><span class="badge badge-repo">SWE-agent/SWE-agent</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/04-prompt-cache-static-ordering.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P0" data-text="inline nostrivon suppressions &amp; false_positive vs. wontfix split honor // nostrivon inline suppressions deterministically and separate false positives from intentional wontfix dismissals so repo memory isn't poisoned. verification &amp; lifecycle semgrep/semgrep sonarsource/sonarqube">
+        <div class="num">#05</div>
+        <div>
+          <div class="row-title"><a href="suggestions/05-inline-nostrivon-and-wontfix-split.html">Inline nostrivon Suppressions &amp; false_positive vs. wontfix Split</a></div>
+          <div class="row-one">Honor // nostrivon inline suppressions deterministically and separate false positives from intentional wontfix dismissals so repo memory isn't poisoned.</div>
+          <div class="meta">
+            <span class="badge badge-done">Merged · PR #21</span>
+            <span class="badge badge-P0">P0</span>
+            <span class="badge badge-cat">Verification &amp; Lifecycle</span>
+            <span class="badge badge-repo">semgrep/semgrep</span><span class="badge badge-repo">SonarSource/sonarqube</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/05-inline-nostrivon-and-wontfix-split.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P0" data-text="deterministic zero-token pr hygiene gates enforce #trivial skips, lockfile sync checks, and diff-size guardrails in .strivon.yml before spending a single llm token. github ux, ci &amp; policy danger/danger-js">
+        <div class="num">#06</div>
+        <div>
+          <div class="row-title"><a href="suggestions/06-deterministic-pr-hygiene-gates.html">Deterministic Zero-Token PR Hygiene Gates</a></div>
+          <div class="row-one">Enforce #trivial skips, lockfile sync checks, and diff-size guardrails in .strivon.yml before spending a single LLM token.</div>
+          <div class="meta">
+            <span class="badge badge-done">Merged · PR #22</span>
+            <span class="badge badge-P0">P0</span>
+            <span class="badge badge-cat">GitHub UX, CI &amp; Policy</span>
+            <span class="badge badge-repo">danger/danger-js</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/06-deterministic-pr-hygiene-gates.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="asymmetric enclosing-scope hunk expansion before turn 1 expand 3-line diff hunks upward to their enclosing function or block signature before turn 1 so the reviewer sees existing guards immediately. review intelligence &amp; context qodo-ai/pr-agent mattzcarey/code-review-gpt">
+        <div class="num">#07</div>
+        <div>
+          <div class="row-title"><a href="suggestions/07-asymmetric-hunk-expansion.html">Asymmetric Enclosing-Scope Hunk Expansion Before Turn 1</a></div>
+          <div class="row-one">Expand 3-line diff hunks upward to their enclosing function or block signature before Turn 1 so the reviewer sees existing guards immediately.</div>
+          <div class="meta">
+            <span class="badge badge-done">Merged · PR #23</span>
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Review Intelligence &amp; Context</span>
+            <span class="badge badge-repo">qodo-ai/pr-agent</span><span class="badge badge-repo">mattzcarey/code-review-gpt</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/07-asymmetric-hunk-expansion.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="tool-backed adversarial critic (reflectonfindings with repotools) give the verification critic bounded read-only repo tools to double-check unverified claims before any finding is posted. verification &amp; lifecycle all-hands-ai/openhands swe-agent/swe-agent">
+        <div class="num">#08</div>
+        <div>
+          <div class="row-title"><a href="suggestions/08-tool-backed-adversarial-critic.html">Tool-Backed Adversarial Critic (reflectOnFindings with repoTools)</a></div>
+          <div class="row-one">Give the verification critic bounded read-only repo tools to double-check unverified claims before any finding is posted.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Verification &amp; Lifecycle</span>
+            <span class="badge badge-repo">All-Hands-AI/OpenHands</span><span class="badge badge-repo">SWE-agent/SWE-agent</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/08-tool-backed-adversarial-critic.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="content-anchored line-hash finding identity &amp; rename tracking fingerprint findings by normalized surrounding code hash and category across file renames instead of fragile llm prose wording. verification &amp; lifecycle sonarsource/sonarqube semgrep/semgrep">
+        <div class="num">#09</div>
+        <div>
+          <div class="row-title"><a href="suggestions/09-content-anchored-finding-identity.html">Content-Anchored Line-Hash Finding Identity &amp; Rename Tracking</a></div>
+          <div class="row-one">Fingerprint findings by normalized surrounding code hash and category across file renames instead of fragile LLM prose wording.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Verification &amp; Lifecycle</span>
+            <span class="badge badge-repo">SonarSource/sonarqube</span><span class="badge badge-repo">semgrep/semgrep</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/09-content-anchored-finding-identity.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="bidirectional github review thread auto-resolution automatically resolve strivon's inline threads via graphql when fixed on new pushes and sync human thread dismissals via webhooks. verification &amp; lifecycle sonarsource/sonarqube semgrep/semgrep">
+        <div class="num">#10</div>
+        <div>
+          <div class="row-title"><a href="suggestions/10-bidirectional-thread-auto-resolution.html">Bidirectional GitHub Review Thread Auto-Resolution</a></div>
+          <div class="row-one">Automatically resolve Strivon's inline threads via GraphQL when fixed on new pushes and sync human thread dismissals via webhooks.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Verification &amp; Lifecycle</span>
+            <span class="badge badge-repo">SonarSource/sonarqube</span><span class="badge badge-repo">semgrep/semgrep</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/10-bidirectional-thread-auto-resolution.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="out-of-diff finding fallback via check run annotations publish verified defects on untouched caller files as github check run annotations instead of dropping or failing them. verification &amp; lifecycle reviewdog/reviewdog sonarsource/sonarqube">
+        <div class="num">#11</div>
+        <div>
+          <div class="row-title"><a href="suggestions/11-out-of-diff-check-annotations.html">Out-of-Diff Finding Fallback via Check Run Annotations</a></div>
+          <div class="row-one">Publish verified defects on untouched caller files as GitHub Check Run annotations instead of dropping or failing them.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Verification &amp; Lifecycle</span>
+            <span class="badge badge-repo">reviewdog/reviewdog</span><span class="badge badge-repo">SonarSource/sonarqube</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/11-out-of-diff-check-annotations.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="multi-line committable github suggestions support start_line and start_side for multi-line suggestion blocks after verifying contiguous hunk spans and balanced syntax fences. verification &amp; lifecycle qodo-ai/pr-agent reviewdog/reviewdog aider-ai/aider">
+        <div class="num">#12</div>
+        <div>
+          <div class="row-title"><a href="suggestions/12-multiline-committable-suggestions.html">Multi-Line Committable GitHub Suggestions</a></div>
+          <div class="row-one">Support start_line and start_side for multi-line suggestion blocks after verifying contiguous hunk spans and balanced syntax fences.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Verification &amp; Lifecycle</span>
+            <span class="badge badge-repo">qodo-ai/pr-agent</span><span class="badge badge-repo">reviewdog/reviewdog</span><span class="badge badge-repo">Aider-AI/aider</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/12-multiline-committable-suggestions.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="pr-time test pairing &amp; co-located source/test bundles pair modified source files with their sibling test files inside the same review bundle instead of starving tests to the back of the queue. review intelligence &amp; context tabbyml/tabby continuedev/continue">
+        <div class="num">#13</div>
+        <div>
+          <div class="row-title"><a href="suggestions/13-pr-time-test-pairing.html">PR-Time Test Pairing &amp; Co-Located Source/Test Bundles</a></div>
+          <div class="row-one">Pair modified source files with their sibling test files inside the same review bundle instead of starving tests to the back of the queue.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Review Intelligence &amp; Context</span>
+            <span class="badge badge-repo">TabbyML/tabby</span><span class="badge badge-repo">continuedev/continue</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/13-pr-time-test-pairing.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="glob-scoped .strivon/rules/*.md &amp; path-scoped repo_memory load only path-matching rules from basesha and scope learned repository conventions to matching file globs. review intelligence &amp; context continuedev/continue all-hands-ai/openhands">
+        <div class="num">#14</div>
+        <div>
+          <div class="row-title"><a href="suggestions/14-glob-scoped-rules-and-memory.html">Glob-Scoped .strivon/rules/*.md &amp; Path-Scoped repo_memory</a></div>
+          <div class="row-one">Load only path-matching rules from baseSha and scope learned repository conventions to matching file globs.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Review Intelligence &amp; Context</span>
+            <span class="badge badge-repo">continuedev/continue</span><span class="badge badge-repo">All-Hands-AI/OpenHands</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/14-glob-scoped-rules-and-memory.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="postgres commit-indexed symbol &amp; hybrid tsvector fts index index base-commit symbols and code chunks in postgresql tsvector with head-file overlays to replace github's rate-limited default-branch search. review intelligence &amp; context tabbyml/tabby continuedev/continue">
+        <div class="num">#15</div>
+        <div>
+          <div class="row-title"><a href="suggestions/15-postgres-commit-symbol-fts-index.html">Postgres Commit-Indexed Symbol &amp; Hybrid tsvector FTS Index</a></div>
+          <div class="row-one">Index base-commit symbols and code chunks in PostgreSQL tsvector with head-file overlays to replace GitHub's rate-limited default-branch search.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">Review Intelligence &amp; Context</span>
+            <span class="badge badge-repo">TabbyML/tabby</span><span class="badge badge-repo">continuedev/continue</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/15-postgres-commit-symbol-fts-index.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P1" data-text="sticky update-in-place summary comments &amp; opt-in managed /describe block update strivon's top-level summary comment in place across pushes and restrict optional /describe pr body edits to fenced markers. github ux, ci &amp; policy qodo-ai/pr-agent danger/danger-js">
+        <div class="num">#16</div>
+        <div>
+          <div class="row-title"><a href="suggestions/16-sticky-summary-and-managed-describe.html">Sticky Update-in-Place Summary Comments &amp; Opt-In Managed /describe Block</a></div>
+          <div class="row-one">Update Strivon's top-level summary comment in place across pushes and restrict optional /describe PR body edits to fenced markers.</div>
+          <div class="meta">
+            <span class="badge badge-P1">P1</span>
+            <span class="badge badge-cat">GitHub UX, CI &amp; Policy</span>
+            <span class="badge badge-repo">qodo-ai/pr-agent</span><span class="badge badge-repo">danger/danger-js</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/16-sticky-summary-and-managed-describe.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P2" data-text="wire actions-log.ts &amp; ci webhooks for /checks failure diagnosis connect the existing log parser and ci webhook handlers to diagnose failed github actions jobs against the pr diff on /checks. github ux, ci &amp; policy qodo-ai/pr-agent all-hands-ai/openhands swe-agent/swe-agent">
+        <div class="num">#17</div>
+        <div>
+          <div class="row-title"><a href="suggestions/17-wire-ci-log-diagnosis.html">Wire actions-log.ts &amp; CI Webhooks for /checks Failure Diagnosis</a></div>
+          <div class="row-one">Connect the existing log parser and CI webhook handlers to diagnose failed GitHub Actions jobs against the PR diff on /checks.</div>
+          <div class="meta">
+            <span class="badge badge-P2">P2</span>
+            <span class="badge badge-cat">GitHub UX, CI &amp; Policy</span>
+            <span class="badge badge-repo">qodo-ai/pr-agent</span><span class="badge badge-repo">All-Hands-AI/OpenHands</span><span class="badge badge-repo">SWE-agent/SWE-agent</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/17-wire-ci-log-diagnosis.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P2" data-text="token &amp; cache usd cost accounting + durable monthly spend caps snapshot provider token pricing per attempt and enforce atomic monthly per-repo/org spend caps in postgresql. ai routing &amp; cost berriai/litellm">
+        <div class="num">#18</div>
+        <div>
+          <div class="row-title"><a href="suggestions/18-token-cost-and-spend-caps.html">Token &amp; Cache USD Cost Accounting + Durable Monthly Spend Caps</a></div>
+          <div class="row-one">Snapshot provider token pricing per attempt and enforce atomic monthly per-repo/org spend caps in PostgreSQL.</div>
+          <div class="meta">
+            <span class="badge badge-P2">P2</span>
+            <span class="badge badge-cat">AI Routing &amp; Cost</span>
+            <span class="badge badge-repo">BerriAI/litellm</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/18-token-cost-and-spend-caps.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P2" data-text="multi-provider fallback chains, cooldowns &amp; overflow routing route around transient 429/5xx outages and context-window overflows using an explicit ordered fallback list and per-connection cooldowns. ai routing &amp; cost berriai/litellm">
+        <div class="num">#19</div>
+        <div>
+          <div class="row-title"><a href="suggestions/19-provider-fallback-chains-and-cooldowns.html">Multi-Provider Fallback Chains, Cooldowns &amp; Overflow Routing</a></div>
+          <div class="row-one">Route around transient 429/5xx outages and context-window overflows using an explicit ordered fallback list and per-connection cooldowns.</div>
+          <div class="meta">
+            <span class="badge badge-P2">P2</span>
+            <span class="badge badge-cat">AI Routing &amp; Cost</span>
+            <span class="badge badge-repo">BerriAI/litellm</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/19-provider-fallback-chains-and-cooldowns.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P2" data-text="opt-in private/lan/local model endpoints &amp; custom ca support allow host-admin-approved local or lan ollama/vllm endpoints and custom ca bundles while keeping ssrf and metadata-ip protections intact. ai routing &amp; cost tabbyml/tabby continuedev/continue">
+        <div class="num">#20</div>
+        <div>
+          <div class="row-title"><a href="suggestions/20-opt-in-private-local-model-endpoints.html">Opt-In Private/LAN/Local Model Endpoints &amp; Custom CA Support</a></div>
+          <div class="row-one">Allow host-admin-approved local or LAN Ollama/vLLM endpoints and custom CA bundles while keeping SSRF and metadata-IP protections intact.</div>
+          <div class="meta">
+            <span class="badge badge-P2">P2</span>
+            <span class="badge badge-cat">AI Routing &amp; Cost</span>
+            <span class="badge badge-repo">TabbyML/tabby</span><span class="badge badge-repo">continuedev/continue</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/20-opt-in-private-local-model-endpoints.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P2" data-text="turn-by-turn react &amp; verifier trace waterfall in reviewrundrawer record redacted agent turns, tool calls, and verifier decisions in strivon.run_event and render them as a timeline in the console drawer. observability &amp; evals langfuse/langfuse triggerdotdev/trigger.dev all-hands-ai/openhands swe-agent/swe-agent">
+        <div class="num">#21</div>
+        <div>
+          <div class="row-title"><a href="suggestions/21-react-verifier-trace-waterfall.html">Turn-by-Turn ReAct &amp; Verifier Trace Waterfall in ReviewRunDrawer</a></div>
+          <div class="row-one">Record redacted agent turns, tool calls, and verifier decisions in strivon.run_event and render them as a timeline in the Console drawer.</div>
+          <div class="meta">
+            <span class="badge badge-P2">P2</span>
+            <span class="badge badge-cat">Observability &amp; Evals</span>
+            <span class="badge badge-repo">langfuse/langfuse</span><span class="badge badge-repo">triggerdotdev/trigger.dev</span><span class="badge badge-repo">All-Hands-AI/OpenHands</span><span class="badge badge-repo">SWE-agent/SWE-agent</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/21-react-verifier-trace-waterfall.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P2" data-text="unified feedback scores, semantic eval judge &amp; --matrix leaderboard track pr disposition/reaction scores alongside a --matrix multi-model benchmark runner and semantic judge in eval/. observability &amp; evals langfuse/langfuse aider-ai/aider">
+        <div class="num">#22</div>
+        <div>
+          <div class="row-title"><a href="suggestions/22-feedback-scores-judge-and-eval-matrix.html">Unified Feedback Scores, Semantic Eval Judge &amp; --matrix Leaderboard</a></div>
+          <div class="row-one">Track PR disposition/reaction scores alongside a --matrix multi-model benchmark runner and semantic judge in eval/.</div>
+          <div class="meta">
+            <span class="badge badge-P2">P2</span>
+            <span class="badge badge-cat">Observability &amp; Evals</span>
+            <span class="badge badge-repo">langfuse/langfuse</span><span class="badge badge-repo">Aider-AI/aider</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/22-feedback-scores-judge-and-eval-matrix.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P2" data-text="two-tier role-based model routing (primary + fast utility) route /describe, /diagram, and json repair to an optional fast/cheap model while reserving the primary reasoning model for deep review. ai routing &amp; cost aider-ai/aider continuedev/continue block/goose">
+        <div class="num">#23</div>
+        <div>
+          <div class="row-title"><a href="suggestions/23-two-tier-role-model-routing.html">Two-Tier Role-Based Model Routing (Primary + Fast Utility)</a></div>
+          <div class="row-one">Route /describe, /diagram, and JSON repair to an optional fast/cheap model while reserving the primary reasoning model for deep review.</div>
+          <div class="meta">
+            <span class="badge badge-P2">P2</span>
+            <span class="badge badge-cat">AI Routing &amp; Cost</span>
+            <span class="badge badge-repo">Aider-AI/aider</span><span class="badge badge-repo">continuedev/continue</span><span class="badge badge-repo">block/goose</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/23-two-tier-role-model-routing.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P2" data-text="pr-time linked github issues (fixes #n) context provider fetch referenced same-repo github issues from pr descriptions so the reviewer verifies whether the pr actually solves the stated problem. review intelligence &amp; context qodo-ai/pr-agent">
+        <div class="num">#24</div>
+        <div>
+          <div class="row-title"><a href="suggestions/24-linked-github-issues-context.html">PR-Time Linked GitHub Issues (Fixes #N) Context Provider</a></div>
+          <div class="row-one">Fetch referenced same-repo GitHub Issues from PR descriptions so the reviewer verifies whether the PR actually solves the stated problem.</div>
+          <div class="meta">
+            <span class="badge badge-P2">P2</span>
+            <span class="badge badge-cat">Review Intelligence &amp; Context</span>
+            <span class="badge badge-repo">qodo-ai/pr-agent</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/24-linked-github-issues-context.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P3" data-text="per-repo concurrency limits, throttling &amp; failed run replay replace global batchsize: 1 serialization with bounded per-repo concurrency caps, hourly rate limits, and console single/bulk run replay. self-hosted ops &amp; governance triggerdotdev/trigger.dev renovatebot/renovate">
+        <div class="num">#25</div>
+        <div>
+          <div class="row-title"><a href="suggestions/25-per-repo-concurrency-and-replay.html">Per-Repo Concurrency Limits, Throttling &amp; Failed Run Replay</a></div>
+          <div class="row-one">Replace global batchSize: 1 serialization with bounded per-repo concurrency caps, hourly rate limits, and Console single/bulk run replay.</div>
+          <div class="meta">
+            <span class="badge badge-P3">P3</span>
+            <span class="badge badge-cat">Self-Hosted Ops &amp; Governance</span>
+            <span class="badge badge-repo">triggerdotdev/trigger.dev</span><span class="badge badge-repo">renovatebot/renovate</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/25-per-repo-concurrency-and-replay.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P3" data-text="durable fork-pr approval gating (held -&gt; queued ui &amp; policy) let maintainers approve or decline held external fork prs from the console or via /review under configurable repo approval_mode policies. self-hosted ops &amp; governance woodpecker-ci/woodpecker">
+        <div class="num">#26</div>
+        <div>
+          <div class="row-title"><a href="suggestions/26-durable-fork-pr-approval-gating.html">Durable Fork-PR Approval Gating (held -&gt; queued UI &amp; Policy)</a></div>
+          <div class="row-one">Let maintainers approve or decline held external fork PRs from the Console or via /review under configurable repo approval_mode policies.</div>
+          <div class="meta">
+            <span class="badge badge-P3">P3</span>
+            <span class="badge badge-cat">Self-Hosted Ops &amp; Governance</span>
+            <span class="badge badge-repo">woodpecker-ci/woodpecker</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/26-durable-fork-pr-approval-gating.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P3" data-text="zero-infra strivon ci local cli &amp; thin github action package strivon's exact src/runtime/ review engine into a zero-postgres local cli and thin github action over local git diff. ecosystem &amp; adoption reviewdog/reviewdog danger/danger-js mattzcarey/code-review-gpt block/goose">
+        <div class="num">#27</div>
+        <div>
+          <div class="row-title"><a href="suggestions/27-zero-infra-strivon-ci-cli.html">Zero-Infra strivon ci Local CLI &amp; Thin GitHub Action</a></div>
+          <div class="row-one">Package Strivon's exact src/runtime/ review engine into a zero-Postgres local CLI and thin GitHub Action over local git diff.</div>
+          <div class="meta">
+            <span class="badge badge-P3">P3</span>
+            <span class="badge badge-cat">Ecosystem &amp; Adoption</span>
+            <span class="badge badge-repo">reviewdog/reviewdog</span><span class="badge badge-repo">danger/danger-js</span><span class="badge badge-repo">mattzcarey/code-review-gpt</span><span class="badge badge-repo">block/goose</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/27-zero-infra-strivon-ci-cli.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P3" data-text="org-wide .github/.strivon.yml inheritance &amp; built-in presets inherit baseline review policies from an organization's .github/.strivon.yml (or console defaults) and named presets without copy-pasting configs across repos. github ux, ci &amp; policy renovatebot/renovate qodo-ai/pr-agent">
+        <div class="num">#28</div>
+        <div>
+          <div class="row-title"><a href="suggestions/28-org-wide-policy-inheritance.html">Org-Wide .github/.strivon.yml Inheritance &amp; Built-In Presets</a></div>
+          <div class="row-one">Inherit baseline review policies from an organization's .github/.strivon.yml (or Console defaults) and named presets without copy-pasting configs across repos.</div>
+          <div class="meta">
+            <span class="badge badge-P3">P3</span>
+            <span class="badge badge-cat">GitHub UX, CI &amp; Policy</span>
+            <span class="badge badge-repo">renovatebot/renovate</span><span class="badge badge-repo">qodo-ai/pr-agent</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/28-org-wide-policy-inheritance.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P3" data-text="worker heartbeat, redacted diagnostics &amp; host backup/restore scripts surface live worker heartbeats and a redacted diagnostics bundle in the console alongside host-side encrypted postgres backup/restore scripts. self-hosted ops &amp; governance coollabsio/coolify dokploy/dokploy">
+        <div class="num">#29</div>
+        <div>
+          <div class="row-title"><a href="suggestions/29-worker-heartbeat-diagnostics-backups.html">Worker Heartbeat, Redacted Diagnostics &amp; Host Backup/Restore Scripts</a></div>
+          <div class="row-one">Surface live worker heartbeats and a redacted diagnostics bundle in the Console alongside host-side encrypted Postgres backup/restore scripts.</div>
+          <div class="meta">
+            <span class="badge badge-P3">P3</span>
+            <span class="badge badge-cat">Self-Hosted Ops &amp; Governance</span>
+            <span class="badge badge-repo">coollabsio/coolify</span><span class="badge badge-repo">Dokploy/dokploy</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/29-worker-heartbeat-diagnostics-backups.html">Open details &rarr;</a>
+      </article>
+      <article class="row" data-priority="P3" data-text="invite-based multi-user rbac &amp; admin audit log expand strivon's singleton owner login into invite-based owner/admin/member roles backed by an immutable console audit log. self-hosted ops &amp; governance coollabsio/coolify dokploy/dokploy woodpecker-ci/woodpecker go-gitea/gitea">
+        <div class="num">#30</div>
+        <div>
+          <div class="row-title"><a href="suggestions/30-invite-rbac-and-audit-log.html">Invite-Based Multi-User RBAC &amp; Admin Audit Log</a></div>
+          <div class="row-one">Expand Strivon's singleton owner login into invite-based owner/admin/member roles backed by an immutable console audit log.</div>
+          <div class="meta">
+            <span class="badge badge-P3">P3</span>
+            <span class="badge badge-cat">Self-Hosted Ops &amp; Governance</span>
+            <span class="badge badge-repo">coollabsio/coolify</span><span class="badge badge-repo">Dokploy/dokploy</span><span class="badge badge-repo">woodpecker-ci/woodpecker</span><span class="badge badge-repo">go-gitea/gitea</span>
+          </div>
+        </div>
+        <a class="open-link" href="suggestions/30-invite-rbac-and-audit-log.html">Open details &rarr;</a>
+      </article>
+    </main>
+
+    <section class="panel">
+      <details>
+        <summary>What Our Critic Agent Rejected or Deferred (13 of 43 Candidates)</summary>
+        <p class="subtitle" style="margin-top: 0.6rem;">
+          A separate architect reviewer agent challenged every candidate against Strivon's ADRs,
+          security boundaries, and existing feature set. These 13 were cut or deferred:
+        </p>
+        <div class="grid-2" style="margin-top: 0.9rem;">
+          <div class="rej-card">
+            <strong>Ephemeral Docker Sandbox Execution</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: OpenHands, SWE-agent</div>
+            <div>Violates Strivon's no-Docker-socket security boundary (security.md), runs untrusted PR build scripts on the operator VM, and turns a lean Node+Postgres service into a heavy container orchestrator.</div>
+          </div><div class="rej-card">
+            <strong>Autonomous Multi-File Draft Fix PRs (/fix)</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: OpenHands, SWE-agent</div>
+            <div>Scope creep from PR reviewer to autonomous coding agent; forces escalating GitHub App permissions from Contents: Read to Write and duplicates existing Fix in Claude/Codex links.</div>
+          </div><div class="rej-card">
+            <strong>Full Tree-sitter PageRank Repo Map</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: Aider, Continue, Tabby</div>
+            <div>Strivon's worker has no local git clone; shipping multi-language native/WASM grammars + PageRank over full repos is premature when enclosing-hunk expansion (#7) + Postgres FTS index (#15) cover 90% of the gap.</div>
+          </div><div class="rej-card">
+            <strong>Bundled Semgrep/SAST Binaries &amp; SARIF Upload</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: Semgrep, Reviewdog</div>
+            <div>Bloats the lean Node container image and duplicates CI scanners teams already run; wiring Check Run annotations + /checks (#11, #17) leverages existing CI without maintaining SAST engines.</div>
+          </div><div class="rej-card">
+            <strong>External OTel / Langfuse Stack Integration</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: Langfuse</div>
+            <div>Explicitly cut in architecture specs (#48); single-VM operators shouldn't have to host ClickHouse/Redis/Langfuse just to inspect a PR run when Postgres run_event waterfall (#21) + cost accounting (#18) work out of the box.</div>
+          </div><div class="rej-card">
+            <strong>Auto-Promoting Private Dismissals into eval/</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: Langfuse</div>
+            <div>Writing live private/customer PR code and diffs automatically into repository eval fixtures creates severe privacy, licensing, and dataset-poisoning risks (review-quality.md).</div>
+          </div><div class="rej-card">
+            <strong>In-UI Prompt Management CMS</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: Langfuse</div>
+            <div>Runtime-editable prompt templates without typechecks or eval gates easily break strict JSON/citation anchoring; code-versioned prompt hashes inside evals are safer.</div>
+          </div><div class="rej-card">
+            <strong>MCP Client Extension Gateway</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: Goose, Shippie</div>
+            <div>Introduces SSRF, untrusted tool injection, and arbitrary process/network surfaces; explicitly deferred to P8 (security.md, delivery.md).</div>
+          </div><div class="rej-card">
+            <strong>Multi-Forge ScmGateway (Gitea/GitLab/Bitbucket)</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: Gitea, Woodpecker</div>
+            <div>Explicitly cut (#35) until GitHub v1 contracts, check runs, and release eval gates are rock-solid; supporting 4 forges prematurely fractures testing.</div>
+          </div><div class="rej-card">
+            <strong>Automated PR Triage Label Zoo</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: PR-Agent, Danger/Peril</div>
+            <div>Explicitly cut (#33: no labels zoo); effort/size/risk labels add noisy webhook churn when Merge Signal grades and Risk Profiles are already rendered cleanly.</div>
+          </div><div class="rej-card">
+            <strong>Live SSE Streaming &amp; Slack/Discord Chat Sinks</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: Coolify, Dokploy, Trigger.dev</div>
+            <div>Chat sinks are explicitly cut (#37), and short drawer polling handles single-VM log inspection without maintaining SSE connection state or outbound webhook secret sprawl.</div>
+          </div><div class="rej-card">
+            <strong>Security Hotspots Bucket &amp; Output Localization</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: SonarQube, ChatGPT-CodeReview</div>
+            <div>Unverified security hotspots reintroduce alert fatigue against Strivon's evidence-only gate (review-quality.md); i18n (#51) is deferred past v1.</div>
+          </div><div class="rej-card">
+            <strong>Composable Software-Quality Axis Gate Matrix</strong>
+            <div style="color: var(--accent); font-size: 0.78rem; margin-bottom: 0.25rem;">From: SonarQube, Renovate</div>
+            <div>Over-engineered taxonomy bloat on top of existing fail_on + Merge Signal; confidence gating belongs directly inside the verification pass (#8).</div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="panel">
+      <details>
+        <summary>21 Open-Source Repositories Researched</summary>
+        <div class="grid-2" style="margin-top: 0.9rem;">
+          <div class="repo-card">
+            <strong><code>qodo-ai/pr-agent</code></strong>
+            <div>AI PR review, dynamic context, sticky comments, /checks, compliance</div>
+          </div><div class="repo-card">
+            <strong><code>mattzcarey/code-review-gpt</code></strong>
+            <div>AST chunking, vector context, local CLI pre-push review</div>
+          </div><div class="repo-card">
+            <strong><code>anc95/ChatGPT-CodeReview</code></strong>
+            <div>Label gating, localization, lightweight webhook/action review</div>
+          </div><div class="repo-card">
+            <strong><code>All-Hands-AI/OpenHands</code></strong>
+            <div>Event stream, critic scoring, resolver, sandboxed verification</div>
+          </div><div class="repo-card">
+            <strong><code>SWE-agent/SWE-agent</code></strong>
+            <div>ACI search/navigation, cache-safe history, trajectories, chooser retry</div>
+          </div><div class="repo-card">
+            <strong><code>Aider-AI/aider</code></strong>
+            <div>Repo map, prompt cache layout, architect/editor split, fuzzy repair</div>
+          </div><div class="repo-card">
+            <strong><code>block/goose</code></strong>
+            <div>Recipes, isolated sub-agents, lead/worker routing, CLI/server parity</div>
+          </div><div class="repo-card">
+            <strong><code>reviewdog/reviewdog</code></strong>
+            <div>SARIF/rdjson ingestion, out-of-diff Check annotations, multi-line suggestions</div>
+          </div><div class="repo-card">
+            <strong><code>danger/danger-js</code></strong>
+            <div>Zero-token PR hygiene gates, sticky comment updates, CI runner</div>
+          </div><div class="repo-card">
+            <strong><code>go-gitea/gitea</code></strong>
+            <div>Self-hosted Git forge APIs, commit statuses, OIDC group mapping</div>
+          </div><div class="repo-card">
+            <strong><code>woodpecker-ci/woodpecker</code></strong>
+            <div>Fork/event approval gating, commit status fallback, forge adapter boundary</div>
+          </div><div class="repo-card">
+            <strong><code>semgrep/semgrep</code></strong>
+            <div>Deterministic rules, baseline isolation, nosemgrep inline directives</div>
+          </div><div class="repo-card">
+            <strong><code>SonarSource/sonarqube</code></strong>
+            <div>Line-hash finding identity, rename tracking, GraphQL thread sync, wontfix</div>
+          </div><div class="repo-card">
+            <strong><code>langfuse/langfuse</code></strong>
+            <div>Step trace trees, feedback/judge scores, prompt attribution</div>
+          </div><div class="repo-card">
+            <strong><code>BerriAI/litellm</code></strong>
+            <div>Token/cache USD pricing, spend caps, provider fallbacks &amp; cooldowns</div>
+          </div><div class="repo-card">
+            <strong><code>coollabsio/coolify</code></strong>
+            <div>Self-hosted admin UX, worker/server health, automated Postgres backups</div>
+          </div><div class="repo-card">
+            <strong><code>Dokploy/dokploy</code></strong>
+            <div>RBAC, admin audit logs, backup validation, proxy-safe log diagnostics</div>
+          </div><div class="repo-card">
+            <strong><code>TabbyML/tabby</code></strong>
+            <div>Incremental commit/FTS code index, local Ollama/vLLM inference</div>
+          </div><div class="repo-card">
+            <strong><code>continuedev/continue</code></strong>
+            <div>Glob-scoped .rules/*.md, role-based model routing, custom CA bundles</div>
+          </div><div class="repo-card">
+            <strong><code>renovatebot/renovate</code></strong>
+            <div>Org .github config inheritance, presets, throttling, dry-run mode</div>
+          </div><div class="repo-card">
+            <strong><code>triggerdotdev/trigger.dev</code></strong>
+            <div>Per-repo concurrency keys, dead-letter single/bulk replay, run waterfall</div>
+          </div>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const q = document.getElementById("q");
+      const btns = Array.from(document.querySelectorAll(".filter-btn"));
+      const rows = Array.from(document.querySelectorAll(".row"));
+      let activePriority = "ALL";
+      function apply() {
+        const needle = (q.value || "").trim().toLowerCase();
+        for (const row of rows) {
+          const okPriority = activePriority === "ALL" || row.dataset.priority === activePriority;
+          const okText = !needle || row.dataset.text.includes(needle);
+          row.style.display = okPriority && okText ? "" : "none";
+        }
+      }
+      q.addEventListener("input", apply);
+      for (const btn of btns) {
+        btn.addEventListener("click", () => {
+          activePriority = btn.dataset.priority;
+          for (const b of btns) b.classList.toggle("active", b === btn);
+          apply();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

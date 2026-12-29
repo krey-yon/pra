@@ -1,0 +1,1647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>50-60 Restro &amp; Party Hall · Menu</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #faf6ee; --panel: #fffdf8; --ink: #221d15; --muted: #7c7264;
+  --line: #e9e0d1; --accent: #b4552d; --accent-soft: #f6e6da;
+  --green: #1c7a3c; --shadow: 0 10px 30px rgba(64, 45, 20, .07);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+h1, h2, h3 { font-family: Fraunces, Georgia, "Times New Roman", serif; margin: 0; }
+
+.hero { position: relative; max-width: 1180px; margin: 0 auto; padding: 56px 24px 10px; text-align: center; }
+.eyebrow { letter-spacing: .22em; text-transform: uppercase; font-size: 11px; font-weight: 700; color: var(--accent); }
+.hero h1 { font-size: clamp(34px, 6vw, 62px); line-height: 1.02; margin: 12px 0 8px; letter-spacing: -.02em; }
+.hero .sub { color: var(--muted); font-size: 15px; margin: 0 auto; max-width: 560px; }
+.badges { display: flex; gap: 8px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
+.badge { border: 1px solid var(--line); background: var(--panel); padding: 7px 12px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; color: #4a4238; }
+.badge.veg { color: var(--green); border-color: #cfe3d4; background: #f3faf4; }
+.strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; max-width: 900px; margin: 30px auto 0; }
+.strip img { width: 100%; height: 130px; object-fit: cover; border-radius: 14px; box-shadow: var(--shadow); }
+
+.toolbar { position: sticky; top: 0; z-index: 20; margin-top: 26px;
+  background: rgba(250, 246, 238, .9); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.toolbar-inner { max-width: 1180px; margin: 0 auto; padding: 12px 24px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.search { flex: 1; min-width: 220px; display: flex; align-items: center; gap: 8px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.search input { border: 0; outline: 0; background: transparent; width: 100%; font: inherit; color: var(--ink); }
+.search svg { flex: none; opacity: .55; }
+.chips { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; max-width: 100%; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { white-space: nowrap; border: 1px solid var(--line); background: var(--panel); color: #4a4238;
+  border-radius: 999px; padding: 9px 13px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.chip span { color: var(--muted); font-weight: 500; margin-left: 2px; }
+.chip:hover { border-color: #d8cbb6; }
+.chip.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+.chip.active span { color: #cfc6b8; }
+
+.menu { max-width: 1180px; margin: 0 auto; padding: 10px 24px 70px; }
+.cat-section { padding-top: 44px; }
+.cat-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
+.cat-head h2 { font-size: clamp(22px, 3vw, 30px); letter-spacing: -.01em; }
+.cat-head .count { color: var(--muted); font-size: 12.5px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden;
+  box-shadow: var(--shadow); display: flex; flex-direction: column; transition: transform .18s ease, box-shadow .18s ease; }
+.card:hover { transform: translateY(-2px); box-shadow: 0 16px 36px rgba(64, 45, 20, .11); }
+.thumb { position: relative; aspect-ratio: 4 / 3; background: #f1e8d8; overflow: hidden; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb-fallback { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; font-size: 38px; opacity: .35; }
+.thumb.noimg .thumb-fallback { display: flex; }
+.card-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.card-head { display: flex; gap: 8px; align-items: flex-start; }
+.card-head h3 { font-size: 17.5px; line-height: 1.25; font-weight: 600; }
+.veg-mark { margin-top: 3px; flex: none; display: inline-flex; }
+.desc { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.price { margin: auto 0 0; font-weight: 700; font-size: 15px; color: var(--ink); }
+.variations { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.var { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 8px;
+  padding: 4px 8px; font-size: 11.5px; background: #fbf8f1; }
+.var-name { color: var(--muted); }
+.var-price { font-weight: 700; }
+
+.empty { display: none; text-align: center; color: var(--muted); padding: 60px 0; }
+.empty.show { display: block; }
+footer { border-top: 1px solid var(--line); padding: 26px 24px 40px; text-align: center; color: var(--muted); font-size: 12px; }
+footer b { color: var(--ink); font-family: Fraunces, serif; }
+
+@media (max-width: 640px) {
+  .strip { grid-template-columns: repeat(2, 1fr); }
+  .strip img { height: 110px; }
+  .grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .card-head h3 { font-size: 14.5px; }
+  .card-body { padding: 10px 11px 12px; }
+  .desc { display: none; }
+  .menu { padding: 0 14px 50px; }
+  .toolbar-inner { padding: 10px 14px; }
+}
+@media print {
+  .toolbar, .strip { display: none; }
+  .card { break-inside: avoid; box-shadow: none; }
+  .thumb img { display: block; }
+  body { background: #fff; }
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <p class="eyebrow">Dine-in Menu</p>
+  <h1>50-60 Restro<br>&amp; Party Hall</h1>
+  <p class="sub">A pure-vegetarian kitchen serving tandoor classics, South Indian favourites, pizzas, Indo-Chinese plates and coolers.</p>
+  <div class="badges">
+    <span class="badge veg">● Pure Veg</span>
+    <span class="badge">167 dishes</span>
+    <span class="badge">17 categories</span>
+    <span class="badge">Prices in ₹</span>
+  </div>
+  <div class="strip"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f2/Paneer_tikka.jpg/3840px-Paneer_tikka.jpg" alt="paneer tikka" loading="lazy" onerror="this.remove()"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/91/Pizza-3007395.jpg/3840px-Pizza-3007395.jpg" alt="pizza" loading="lazy" onerror="this.remove()"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="momos" loading="lazy" onerror="this.remove()"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="milkshake" loading="lazy" onerror="this.remove()"></div>
+</header>
+
+<nav class="toolbar">
+  <div class="toolbar-inner">
+    <label class="search">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <input id="q" type="search" placeholder="Search dishes…" autocomplete="off">
+    </label>
+    <div class="chips"><button class="chip" data-target="#cat-pizza">PIZZA <span>7</span></button><button class="chip" data-target="#cat-south-indian">South Indian <span>11</span></button><button class="chip" data-target="#cat-bevrages-shakes">Bevrages &amp; Shakes <span>11</span></button><button class="chip" data-target="#cat-bevrages-mojito-coolers">Bevrages Mojito &amp; Coolers <span>12</span></button><button class="chip" data-target="#cat-bevrages-hot-cold-beverages">Bevrages Hot &amp; Cold Beverages <span>2</span></button><button class="chip" data-target="#cat-chinees-momos">CHINEES Momos <span>10</span></button><button class="chip" data-target="#cat-continental">Continental <span>21</span></button><button class="chip" data-target="#cat-chinease">Chinease <span>9</span></button><button class="chip" data-target="#cat-starter-tandoor">Starter Tandoor <span>13</span></button><button class="chip" data-target="#cat-rice-noodles">Rice &amp; Noodles <span>13</span></button><button class="chip" data-target="#cat-salads">Salads <span>7</span></button><button class="chip" data-target="#cat-main-course">Main Course <span>25</span></button><button class="chip" data-target="#cat-breads">Breads <span>15</span></button><button class="chip" data-target="#cat-raita">RAITA <span>2</span></button><button class="chip" data-target="#cat-water">water <span>2</span></button><button class="chip" data-target="#cat-dessert">Dessert <span>5</span></button><button class="chip" data-target="#cat-soup">soup <span>2</span></button></div>
+  </div>
+</nav>
+
+<main class="menu">
+  <div id="sections">
+    <section class="cat-section" id="cat-pizza" data-cat="PIZZA">
+      <div class="cat-head">
+        <h2>PIZZA</h2>
+        <span class="count">7 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="onion pizza" data-cat="PIZZA">
+          <div class="thumb"><img src="https://dineinpetweb.gumlet.io/homewebsite/476703/thumb_17923166810_2026_10_18_15_14_20_onion_pizza_1.jpg" alt="Onion Pizza" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Onion Pizza</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Small</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">Medium</span><span class="var-price">₹299</span></span><span class="var"><span class="var-name">Large</span><span class="var-price">₹399</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="capsicum pizza" data-cat="PIZZA">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/91/Pizza-3007395.jpg/3840px-Pizza-3007395.jpg" alt="Capsicum Pizza" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Capsicum Pizza</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Small</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">Medium</span><span class="var-price">₹299</span></span><span class="var"><span class="var-name">Large</span><span class="var-price">₹399</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="mushroom pizza" data-cat="PIZZA">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/91/Pizza-3007395.jpg/3840px-Pizza-3007395.jpg" alt="Mushroom Pizza" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Mushroom Pizza</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Small</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">Medium</span><span class="var-price">₹299</span></span><span class="var"><span class="var-name">Large</span><span class="var-price">₹399</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="veg pizza" data-cat="PIZZA">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/91/Pizza-3007395.jpg/3840px-Pizza-3007395.jpg" alt="Veg Pizza" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Pizza</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Small</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">Medium</span><span class="var-price">₹299</span></span><span class="var"><span class="var-name">Large</span><span class="var-price">₹399</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="golden corn pizza" data-cat="PIZZA">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/91/Pizza-3007395.jpg/3840px-Pizza-3007395.jpg" alt="Golden Corn Pizza" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Golden Corn Pizza</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Small</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">Medium</span><span class="var-price">₹299</span></span><span class="var"><span class="var-name">Large</span><span class="var-price">₹399</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="margherita pizza" data-cat="PIZZA">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/91/Pizza-3007395.jpg/3840px-Pizza-3007395.jpg" alt="Margherita Pizza" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Margherita Pizza</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Small</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">Medium</span><span class="var-price">₹299</span></span><span class="var"><span class="var-name">Large</span><span class="var-price">₹399</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="paneer tikka pizza" data-cat="PIZZA">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/91/Pizza-3007395.jpg/3840px-Pizza-3007395.jpg" alt="Paneer Tikka Pizza" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Tikka Pizza</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Small</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">Medium</span><span class="var-price">₹299</span></span><span class="var"><span class="var-name">Large</span><span class="var-price">₹399</span></span></div>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-south-indian" data-cat="South Indian">
+      <div class="cat-head">
+        <h2>South Indian</h2>
+        <span class="count">11 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="masala dosa" data-cat="South Indian">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/Masala_Dosa_2023.jpg/3840px-Masala_Dosa_2023.jpg" alt="Masala Dosa" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Masala Dosa</h3></div>
+            
+            <p class="price">₹220</p>
+          </div>
+        </article>
+        <article class="card" data-name="medu vada sambar" data-cat="South Indian">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1b/Medu_Vada.JPG" alt="Medu Vada Sambar" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Medu Vada Sambar</h3></div>
+            
+            <p class="price">₹200</p>
+          </div>
+        </article>
+        <article class="card" data-name="idli sambar" data-cat="South Indian">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/11/Idli_Sambar.JPG" alt="Idli Sambar" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Idli Sambar</h3></div>
+            
+            <p class="price">₹200</p>
+          </div>
+        </article>
+        <article class="card" data-name="masala idli" data-cat="South Indian">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/11/Idli_Sambar.JPG" alt="Masala Idli" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Masala Idli</h3></div>
+            
+            <p class="price">₹230</p>
+          </div>
+        </article>
+        <article class="card" data-name="fried idli" data-cat="South Indian">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/11/Idli_Sambar.JPG" alt="Fried Idli" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Fried Idli</h3></div>
+            
+            <p class="price">₹230</p>
+          </div>
+        </article>
+        <article class="card" data-name="plane dosa" data-cat="South Indian">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/Dosa_at_Sri_Ganesha_Restauran%2C_Bangkok_%2844570742744%29.jpg/3840px-Dosa_at_Sri_Ganesha_Restauran%2C_Bangkok_%2844570742744%29.jpg" alt="Plane Dosa" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Plane Dosa</h3></div>
+            
+            <p class="price">₹190</p>
+          </div>
+        </article>
+        <article class="card" data-name="cheese dosa" data-cat="South Indian">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/Dosa_at_Sri_Ganesha_Restauran%2C_Bangkok_%2844570742744%29.jpg/3840px-Dosa_at_Sri_Ganesha_Restauran%2C_Bangkok_%2844570742744%29.jpg" alt="Cheese Dosa" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Cheese Dosa</h3></div>
+            
+            <p class="price">₹240</p>
+          </div>
+        </article>
+        <article class="card" data-name="masala cheese dossa" data-cat="South Indian">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/49/Vegetarian_Curry.jpeg" alt="Masala Cheese Dossa" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Masala Cheese Dossa</h3></div>
+            
+            <p class="price">₹250</p>
+          </div>
+        </article>
+        <article class="card" data-name="plane utpam" data-cat="South Indian">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/c6/Mini_Uttappam.jpg" alt="Plane Utpam" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Plane Utpam</h3></div>
+            
+            <p class="price">₹190</p>
+          </div>
+        </article>
+        <article class="card" data-name="onion utpam" data-cat="South Indian">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/c6/Mini_Uttappam.jpg" alt="Onion Utpam" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Onion Utpam</h3></div>
+            
+            <p class="price">₹200</p>
+          </div>
+        </article>
+        <article class="card" data-name="masala utpam" data-cat="South Indian">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/c6/Mini_Uttappam.jpg" alt="Masala Utpam" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥘</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Masala Utpam</h3></div>
+            
+            <p class="price">₹230</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-bevrages-shakes" data-cat="Bevrages &amp; Shakes">
+      <div class="cat-head">
+        <h2>Bevrages &amp; Shakes</h2>
+        <span class="count">11 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="cold coffee" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/8/89/Chai_In_Sakora.jpg" alt="Cold Coffee" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Cold Coffee</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">With ice Cream</span><span class="var-price">₹179</span></span><span class="var"><span class="var-name">Regular</span><span class="var-price">₹149</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="chocholate shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Chocholate Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Chocholate Shake</h3></div>
+            
+            <p class="price">₹160</p>
+          </div>
+        </article>
+        <article class="card" data-name="vanilla shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Vanilla Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Vanilla Shake</h3></div>
+            
+            <p class="price">₹150</p>
+          </div>
+        </article>
+        <article class="card" data-name="strawberry shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Strawberry Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Strawberry Shake</h3></div>
+            
+            <p class="price">₹160</p>
+          </div>
+        </article>
+        <article class="card" data-name="mango shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Mango Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Mango Shake</h3></div>
+            
+            <p class="price">₹160</p>
+          </div>
+        </article>
+        <article class="card" data-name="oreo shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Oreo Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Oreo Shake</h3></div>
+            
+            <p class="price">₹180</p>
+          </div>
+        </article>
+        <article class="card" data-name="kitkat shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Kitkat Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Kitkat Shake</h3></div>
+            
+            <p class="price">₹190</p>
+          </div>
+        </article>
+        <article class="card" data-name="butterscotch shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Butterscotch Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Butterscotch Shake</h3></div>
+            
+            <p class="price">₹160</p>
+          </div>
+        </article>
+        <article class="card" data-name="pineapple shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Pineapple Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Pineapple Shake</h3></div>
+            
+            <p class="price">₹150</p>
+          </div>
+        </article>
+        <article class="card" data-name="bubblegum shake" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/68/Strawberry_milk_shake_%28cropped%29.jpg" alt="Bubblegum Shake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Bubblegum Shake</h3></div>
+            
+            <p class="price">₹160</p>
+          </div>
+        </article>
+        <article class="card" data-name="lassi" data-cat="Bevrages &amp; Shakes">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f1/Salt_lassi.jpg" alt="Lassi" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥤</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Lassi</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Sweat</span><span class="var-price">₹129</span></span><span class="var"><span class="var-name">SALTED</span><span class="var-price">₹129</span></span><span class="var"><span class="var-name">Masala</span><span class="var-price">₹129</span></span></div>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-bevrages-mojito-coolers" data-cat="Bevrages Mojito &amp; Coolers">
+      <div class="cat-head">
+        <h2>Bevrages Mojito &amp; Coolers</h2>
+        <span class="count">12 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="virgin mojito" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/15-09-26-RalfR-WLC-0072.jpg?width=640" alt="Virgin Mojito" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Virgin Mojito</h3></div>
+            
+            <p class="price">₹150</p>
+          </div>
+        </article>
+        <article class="card" data-name="lemon mint cooler" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/10/Lemonade_-_27682817724.jpg" alt="Lemon Mint Cooler" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Lemon Mint Cooler</h3></div>
+            
+            <p class="price">₹150</p>
+          </div>
+        </article>
+        <article class="card" data-name="passion fruit mojito" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/15-09-26-RalfR-WLC-0072.jpg?width=640" alt="Passion Fruit Mojito" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Passion Fruit Mojito</h3></div>
+            
+            <p class="price">₹170</p>
+          </div>
+        </article>
+        <article class="card" data-name="green apple mojito" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/15-09-26-RalfR-WLC-0072.jpg?width=640" alt="Green Apple Mojito" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Green Apple Mojito</h3></div>
+            
+            <p class="price">₹160</p>
+          </div>
+        </article>
+        <article class="card" data-name="cranberry cooler" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/10/Lemonade_-_27682817724.jpg" alt="Cranberry Cooler" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Cranberry Cooler</h3></div>
+            
+            <p class="price">₹150</p>
+          </div>
+        </article>
+        <article class="card" data-name="orange blast" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/10/Lemonade_-_27682817724.jpg" alt="Orange Blast" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Orange Blast</h3></div>
+            
+            <p class="price">₹170</p>
+          </div>
+        </article>
+        <article class="card" data-name="mint lemonade" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/10/Lemonade_-_27682817724.jpg" alt="Mint Lemonade" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Mint Lemonade</h3></div>
+            
+            <p class="price">₹150</p>
+          </div>
+        </article>
+        <article class="card" data-name="virgin pina colada" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/b/b2/Pi%C3%B1a_Colada.jpg" alt="Virgin Pina Colada" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Virgin Pina Colada</h3></div>
+            
+            <p class="price">₹160</p>
+          </div>
+        </article>
+        <article class="card" data-name="cold drink" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/2/27/Coca_Cola_Flasche_-_Original_Taste.jpg" alt="Cold Drink" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Cold Drink</h3></div>
+            <p class="desc">300ml</p>
+            <p class="price">₹50</p>
+          </div>
+        </article>
+        <article class="card" data-name="fresh lime water" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/10/Lemonade_-_27682817724.jpg" alt="Fresh Lime Water" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Fresh Lime Water</h3></div>
+            
+            <p class="price">₹99</p>
+          </div>
+        </article>
+        <article class="card" data-name="ice" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/2/27/Coca_Cola_Flasche_-_Original_Taste.jpg" alt="Ice" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Ice</h3></div>
+            
+            <p class="price">₹25</p>
+          </div>
+        </article>
+        <article class="card" data-name="soda" data-cat="Bevrages Mojito &amp; Coolers">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/2/27/Coca_Cola_Flasche_-_Original_Taste.jpg" alt="Soda" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍹</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Soda</h3></div>
+            
+            <p class="price">₹30</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-bevrages-hot-cold-beverages" data-cat="Bevrages Hot &amp; Cold Beverages">
+      <div class="cat-head">
+        <h2>Bevrages Hot &amp; Cold Beverages</h2>
+        <span class="count">2 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="classic tea" data-cat="Bevrages Hot &amp; Cold Beverages">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f1/Salt_lassi.jpg" alt="Classic Tea" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">☕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Classic Tea</h3></div>
+            
+            <p class="price">₹25</p>
+          </div>
+        </article>
+        <article class="card" data-name="classic coffe" data-cat="Bevrages Hot &amp; Cold Beverages">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f1/Salt_lassi.jpg" alt="Classic Coffe" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">☕</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Classic Coffe</h3></div>
+            
+            <p class="price">₹60</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-chinees-momos" data-cat="CHINEES Momos">
+      <div class="cat-head">
+        <h2>CHINEES Momos</h2>
+        <span class="count">10 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="veg momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="Veg Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Momos</h3></div>
+            
+            <p class="price">₹179</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg fried momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="Veg Fried Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Fried Momos</h3></div>
+            
+            <p class="price">₹199</p>
+          </div>
+        </article>
+        <article class="card" data-name="pan fried momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="Pan Fried Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Pan Fried Momos</h3></div>
+            
+            <p class="price">₹229</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg kurkure momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="Veg Kurkure Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Kurkure Momos</h3></div>
+            
+            <p class="price">₹249</p>
+          </div>
+        </article>
+        <article class="card" data-name="5060 momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="5060 Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>5060 Momos</h3></div>
+            
+            <p class="price">₹269</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer steam momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="Paneer Steam Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Steam Momos</h3></div>
+            
+            <p class="price">₹199</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer fried momoms" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="Paneer Fried Momoms" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Fried Momoms</h3></div>
+            
+            <p class="price">₹219</p>
+          </div>
+        </article>
+        <article class="card" data-name="pan fried paneer momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="Pan Fried Paneer Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Pan Fried Paneer Momos</h3></div>
+            
+            <p class="price">₹229</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer kurkure momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="Paneer Kurkure Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Kurkure Momos</h3></div>
+            
+            <p class="price">₹269</p>
+          </div>
+        </article>
+        <article class="card" data-name="5060 paneer momos" data-cat="CHINEES Momos">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a1/Momo_nepal.jpg" alt="5060 Paneer Momos" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥟</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>5060 Paneer Momos</h3></div>
+            
+            <p class="price">₹289</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-continental" data-cat="Continental">
+      <div class="cat-head">
+        <h2>Continental</h2>
+        <span class="count">21 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="garlic bread" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/5/59/Garlicbread.jpg/3840px-Garlicbread.jpg" alt="Garlic Bread" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Garlic Bread</h3></div>
+            
+            <p class="price">₹180</p>
+          </div>
+        </article>
+        <article class="card" data-name="chees garlic bread" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/5/59/Garlicbread.jpg/3840px-Garlicbread.jpg" alt="Chees Garlic Bread" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Chees Garlic Bread</h3></div>
+            
+            <p class="price">₹220</p>
+          </div>
+        </article>
+        <article class="card" data-name="tomato bruschetta" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1f/2014_Bruschetta_The_Larder_Chiang_Mai.jpg" alt="Tomato Bruschetta" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Tomato Bruschetta</h3></div>
+            
+            <p class="price">₹250</p>
+          </div>
+        </article>
+        <article class="card" data-name="oliv bruschetta" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1f/2014_Bruschetta_The_Larder_Chiang_Mai.jpg" alt="Oliv Bruschetta" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Oliv Bruschetta</h3></div>
+            
+            <p class="price">₹250</p>
+          </div>
+        </article>
+        <article class="card" data-name="cheesebruschetta" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1f/2014_Bruschetta_The_Larder_Chiang_Mai.jpg" alt="Cheesebruschetta" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Cheesebruschetta</h3></div>
+            
+            <p class="price">₹270</p>
+          </div>
+        </article>
+        <article class="card" data-name="stuff mushroom" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f8/Matar_mushroom.jpg" alt="Stuff Mushroom" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Stuff Mushroom</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="french fries" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/8/83/French_Fries.JPG" alt="French Fries" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>French Fries</h3></div>
+            
+            <p class="price">₹149</p>
+          </div>
+        </article>
+        <article class="card" data-name="peri peri fries" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/8/83/French_Fries.JPG" alt="Peri Peri Fries" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Peri Peri Fries</h3></div>
+            
+            <p class="price">₹179</p>
+          </div>
+        </article>
+        <article class="card" data-name="chees patato wedges" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/0/04/Potato_wedges_at_Mensa_Paderborn_%2811956794164%29.jpg" alt="Chees Patato Wedges" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Chees Patato Wedges</h3></div>
+            
+            <p class="price">₹250</p>
+          </div>
+        </article>
+        <article class="card" data-name="nachos with cheese sauce" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Nachos-cheese.jpg" alt="Nachos With Cheese Sauce" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Nachos With Cheese Sauce</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="corn cheese ball" data-cat="Continental">
+          <div class="thumb noimg"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Corn Cheese Ball</h3></div>
+            
+            <p class="price">₹310</p>
+          </div>
+        </article>
+        <article class="card" data-name="vegetable tempura" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/2/2e/Tempura_01.jpg" alt="Vegetable Tempura" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Vegetable Tempura</h3></div>
+            
+            <p class="price">₹340</p>
+          </div>
+        </article>
+        <article class="card" data-name="grilled vegetable" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0a/Flame-grilled_vegetables.jpg/960px-Flame-grilled_vegetables.jpg" alt="Grilled Vegetable" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Grilled Vegetable</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg burger" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e0/%D7%94%D7%9E%D7%91%D7%95%D7%A8%D7%92%D7%A8_%D7%98%D7%91%D7%A2%D7%95%D7%A0%D7%99.jpg/3840px-%D7%94%D7%9E%D7%91%D7%95%D7%A8%D7%92%D7%A8_%D7%98%D7%91%D7%A2%D7%95%D7%A0%D7%99.jpg" alt="Veg Burger" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Burger</h3></div>
+            
+            <p class="price">₹180</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer cheese burger" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e0/%D7%94%D7%9E%D7%91%D7%95%D7%A8%D7%92%D7%A8_%D7%98%D7%91%D7%A2%D7%95%D7%A0%D7%99.jpg/3840px-%D7%94%D7%9E%D7%91%D7%95%D7%A8%D7%92%D7%A8_%D7%98%D7%91%D7%A2%D7%95%D7%A0%D7%99.jpg" alt="Paneer Cheese Burger" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Cheese Burger</h3></div>
+            
+            <p class="price">₹250</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer burger" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e0/%D7%94%D7%9E%D7%91%D7%95%D7%A8%D7%92%D7%A8_%D7%98%D7%91%D7%A2%D7%95%D7%A0%D7%99.jpg/3840px-%D7%94%D7%9E%D7%91%D7%95%D7%A8%D7%92%D7%A8_%D7%98%D7%91%D7%A2%D7%95%D7%A0%D7%99.jpg" alt="Paneer Burger" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Burger</h3></div>
+            
+            <p class="price">₹220</p>
+          </div>
+        </article>
+        <article class="card" data-name="aalo tikki burger" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e0/%D7%94%D7%9E%D7%91%D7%95%D7%A8%D7%92%D7%A8_%D7%98%D7%91%D7%A2%D7%95%D7%A0%D7%99.jpg/3840px-%D7%94%D7%9E%D7%91%D7%95%D7%A8%D7%92%D7%A8_%D7%98%D7%91%D7%A2%D7%95%D7%A0%D7%99.jpg" alt="Aalo Tikki Burger" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Aalo Tikki Burger</h3></div>
+            
+            <p class="price">₹200</p>
+          </div>
+        </article>
+        <article class="card" data-name="alfredo pasta" data-cat="Continental">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Fettuccine_Alfredo_originals.jpg?width=640" alt="Alfredo Pasta" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Alfredo Pasta</h3></div>
+            
+            <p class="price">₹330</p>
+          </div>
+        </article>
+        <article class="card" data-name="arrabbiata pasta" data-cat="Continental">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/cd/Penne_Arrabbiata.jpg" alt="Arrabbiata Pasta" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Arrabbiata Pasta</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="mix souce pasta" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3f/%28Pasta%29_by_David_Adam_Kess_%28pic.2%29.jpg/3840px-%28Pasta%29_by_David_Adam_Kess_%28pic.2%29.jpg" alt="Mix Souce Pasta" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Mix Souce Pasta</h3></div>
+            
+            <p class="price">₹310</p>
+          </div>
+        </article>
+        <article class="card" data-name="sandwitch" data-cat="Continental">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/5/51/Club_sandwich_at_Caf%C3%A9_Picnic.jpg/3840px-Club_sandwich_at_Caf%C3%A9_Picnic.jpg" alt="Sandwitch" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍝</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Sandwitch</h3></div>
+            <p class="desc">Variation available</p>
+            <div class="variations"><span class="var"><span class="var-name">veg</span><span class="var-price">₹179</span></span><span class="var"><span class="var-name">Veg Grilled</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">paneer</span><span class="var-price">₹199</span></span><span class="var"><span class="var-name">Paneer Grilled</span><span class="var-price">₹220</span></span><span class="var"><span class="var-name">Veg club</span><span class="var-price">₹230</span></span><span class="var"><span class="var-name">Paneer Club</span><span class="var-price">₹250</span></span></div>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-chinease" data-cat="Chinease">
+      <div class="cat-head">
+        <h2>Chinease</h2>
+        <span class="count">9 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="chilli mushroom" data-cat="Chinease">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/2/22/3_mushroom_curry_noodle_soup_with_ph%E1%BB%9F_-_Pho_2025-11-12.jpg/960px-3_mushroom_curry_noodle_soup_with_ph%E1%BB%9F_-_Pho_2025-11-12.jpg" alt="Chilli Mushroom" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Chilli Mushroom</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="chilli paneer" data-cat="Chinease">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/9/96/A_full_plate_chilli_paneer_in_Kolkata%2C_West_Bengal.jpg/960px-A_full_plate_chilli_paneer_in_Kolkata%2C_West_Bengal.jpg" alt="Chilli Paneer" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Chilli Paneer</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Dry</span><span class="var-price">₹350</span></span><span class="var"><span class="var-name">Gravy</span><span class="var-price">₹370</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="crspi corn" data-cat="Chinease">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/49/Vegetarian_Curry.jpeg" alt="Crspi Corn" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Crspi Corn</h3></div>
+            
+            <p class="price">₹310</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg manchurian" data-cat="Chinease">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b1/Chilli_gobi_2.jpg/960px-Chilli_gobi_2.jpg" alt="Veg Manchurian" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Manchurian</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Dry</span><span class="var-price">₹300</span></span><span class="var"><span class="var-name">Gravy</span><span class="var-price">₹330</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="corn salt &amp; paper" data-cat="Chinease">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/49/Vegetarian_Curry.jpeg" alt="Corn Salt &amp; Paper" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Corn Salt &amp; Paper</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="vegitabli salt &amp; paper" data-cat="Chinease">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/49/Vegetarian_Curry.jpeg" alt="Vegitabli Salt &amp; Paper" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Vegitabli Salt &amp; Paper</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="chilli patato" data-cat="Chinease">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/49/Vegetarian_Curry.jpeg" alt="Chilli Patato" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Chilli Patato</h3></div>
+            
+            <p class="price">₹230</p>
+          </div>
+        </article>
+        <article class="card" data-name="honey chilli patato" data-cat="Chinease">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/49/Vegetarian_Curry.jpeg" alt="Honey Chilli Patato" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Honey Chilli Patato</h3></div>
+            
+            <p class="price">₹290</p>
+          </div>
+        </article>
+        <article class="card" data-name="thai spring roll" data-cat="Chinease">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1e/Spring_Rolls_%283357696061%29.jpg" alt="Thai Spring Roll" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥡</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Thai Spring Roll</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-starter-tandoor" data-cat="Starter Tandoor">
+      <div class="cat-head">
+        <h2>Starter Tandoor</h2>
+        <span class="count">13 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="paneer tikka" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f2/Paneer_tikka.jpg/3840px-Paneer_tikka.jpg" alt="Paneer Tikka" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Tikka</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="lahsuni paneer tikka" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f2/Paneer_tikka.jpg/3840px-Paneer_tikka.jpg" alt="Lahsuni Paneer Tikka" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Lahsuni Paneer Tikka</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="amritsari paneer tikka" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f2/Paneer_tikka.jpg/3840px-Paneer_tikka.jpg" alt="Amritsari Paneer Tikka" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Amritsari Paneer Tikka</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="papad crush paneer tikka" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f2/Paneer_tikka.jpg/3840px-Paneer_tikka.jpg" alt="Papad Crush Paneer Tikka" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Papad Crush Paneer Tikka</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="dahi ke kabab" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b0/Dahi_Kebab.jpg/960px-Dahi_Kebab.jpg" alt="Dahi Ke Kabab" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Dahi Ke Kabab</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="dahi ke sholey" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b0/Dahi_Kebab.jpg/960px-Dahi_Kebab.jpg" alt="Dahi Ke Sholey" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Dahi Ke Sholey</h3></div>
+            
+            <p class="price">₹340</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg seek kabab" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/ce/Hara_Bhara_kebab_with_cheese.jpg" alt="Veg Seek Kabab" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Seek Kabab</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="stuff cheese mushroom" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f8/Matar_mushroom.jpg" alt="Stuff Cheese Mushroom" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Stuff Cheese Mushroom</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="tandoori soya chaap" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3b/Naan_served_with_dry_soya_chaap_in_India.jpg/960px-Naan_served_with_dry_soya_chaap_in_India.jpg" alt="Tandoori Soya Chaap" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Tandoori Soya Chaap</h3></div>
+            
+            <p class="price">₹360</p>
+          </div>
+        </article>
+        <article class="card" data-name="malai soya chaap" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3b/Naan_served_with_dry_soya_chaap_in_India.jpg/960px-Naan_served_with_dry_soya_chaap_in_India.jpg" alt="Malai Soya Chaap" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Malai Soya Chaap</h3></div>
+            
+            <p class="price">₹370</p>
+          </div>
+        </article>
+        <article class="card" data-name="corn cheese kabab" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/ce/Hara_Bhara_kebab_with_cheese.jpg" alt="Corn Cheese Kabab" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Corn Cheese Kabab</h3></div>
+            
+            <p class="price">₹340</p>
+          </div>
+        </article>
+        <article class="card" data-name="hara bhara kabab" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/ce/Hara_Bhara_kebab_with_cheese.jpg" alt="Hara Bhara Kabab" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Hara Bhara Kabab</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="masroom tikka" data-cat="Starter Tandoor">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/49/Vegetarian_Curry.jpeg" alt="Masroom Tikka" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍢</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Masroom Tikka</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-rice-noodles" data-cat="Rice &amp; Noodles">
+      <div class="cat-head">
+        <h2>Rice &amp; Noodles</h2>
+        <span class="count">13 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="veg. noodles" data-cat="Rice &amp; Noodles">
+          <div class="thumb noimg"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg. Noodles</h3></div>
+            
+            <p class="price">₹250</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg hakka noodles" data-cat="Rice &amp; Noodles">
+          <div class="thumb noimg"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Hakka Noodles</h3></div>
+            
+            <p class="price">₹280</p>
+          </div>
+        </article>
+        <article class="card" data-name="chilli garlic noodles" data-cat="Rice &amp; Noodles">
+          <div class="thumb noimg"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Chilli Garlic Noodles</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="singhapuri noodles" data-cat="Rice &amp; Noodles">
+          <div class="thumb noimg"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Singhapuri Noodles</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="pan fried noodles" data-cat="Rice &amp; Noodles">
+          <div class="thumb noimg"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Pan Fried Noodles</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="sechezwan noodles" data-cat="Rice &amp; Noodles">
+          <div class="thumb noimg"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Sechezwan Noodles</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg fried rice" data-cat="Rice &amp; Noodles">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Veg Fried Rice" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Fried Rice</h3></div>
+            
+            <p class="price">₹270</p>
+          </div>
+        </article>
+        <article class="card" data-name="sechezwan fried rice" data-cat="Rice &amp; Noodles">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Sechezwan Fried Rice" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Sechezwan Fried Rice</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="chilli garlic fried rice" data-cat="Rice &amp; Noodles">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Chilli Garlic Fried Rice" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Chilli Garlic Fried Rice</h3></div>
+            
+            <p class="price">₹290</p>
+          </div>
+        </article>
+        <article class="card" data-name="red thai curry" data-cat="Rice &amp; Noodles">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5a/Cauliflower_curry.jpg/960px-Cauliflower_curry.jpg" alt="Red Thai Curry" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Red Thai Curry</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="green thai curry" data-cat="Rice &amp; Noodles">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5a/Cauliflower_curry.jpg/960px-Cauliflower_curry.jpg" alt="Green Thai Curry" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Green Thai Curry</h3></div>
+            
+            <p class="price">₹330</p>
+          </div>
+        </article>
+        <article class="card" data-name="special extra veggies noodle" data-cat="Rice &amp; Noodles">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/49/Vegetarian_Curry.jpeg" alt="Special Extra Veggies Noodle" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Special Extra Veggies Noodle</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer fried rice" data-cat="Rice &amp; Noodles">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Paneer Fried Rice" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍜</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Fried Rice</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-salads" data-cat="Salads">
+      <div class="cat-head">
+        <h2>Salads</h2>
+        <span class="count">7 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="caesar" data-cat="Salads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/2/23/Caesar_salad_%282%29.jpg" alt="Caesar" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥗</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Caesar</h3></div>
+            
+            <p class="price">₹270</p>
+          </div>
+        </article>
+        <article class="card" data-name="greek salad" data-cat="Salads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f2/Greece_Food_Horiatiki.JPG" alt="Greek Salad" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥗</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Greek Salad</h3></div>
+            
+            <p class="price">₹280</p>
+          </div>
+        </article>
+        <article class="card" data-name="russian salad" data-cat="Salads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/8/89/%D0%A1%D0%B0%D0%BB%D0%B0%D1%82_%D0%9E%D0%BB%D0%B8%D0%B2%D1%8C%D0%B5_03.jpg" alt="Russian Salad" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥗</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Russian Salad</h3></div>
+            
+            <p class="price">₹290</p>
+          </div>
+        </article>
+        <article class="card" data-name="pasta salad" data-cat="Salads">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3f/%28Pasta%29_by_David_Adam_Kess_%28pic.2%29.jpg/3840px-%28Pasta%29_by_David_Adam_Kess_%28pic.2%29.jpg" alt="Pasta Salad" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥗</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Pasta Salad</h3></div>
+            
+            <p class="price">₹280</p>
+          </div>
+        </article>
+        <article class="card" data-name="apple waldorf" data-cat="Salads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/3/39/Waldorfsalat.jpg" alt="Apple Waldorf" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥗</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Apple Waldorf</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="potato salad" data-cat="Salads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/e/e9/Potato_salad_%281%29.jpg" alt="Potato Salad" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥗</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Potato Salad</h3></div>
+            
+            <p class="price">₹250</p>
+          </div>
+        </article>
+        <article class="card" data-name="green salad" data-cat="Salads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/9/94/Salad_platter.jpg" alt="Green Salad" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥗</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Green Salad</h3></div>
+            
+            <p class="price">₹220</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-main-course" data-cat="Main Course">
+      <div class="cat-head">
+        <h2>Main Course</h2>
+        <span class="count">25 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="tawa chaap masala" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3b/Naan_served_with_dry_soya_chaap_in_India.jpg/960px-Naan_served_with_dry_soya_chaap_in_India.jpg" alt="Tawa Chaap Masala" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Tawa Chaap Masala</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="daal makhani" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/6/69/Punjabi_style_Dal_Makhani.jpg" alt="Daal Makhani" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Daal Makhani</h3></div>
+            
+            <p class="price">₹380</p>
+          </div>
+        </article>
+        <article class="card" data-name="shahi paneer" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/ad/Shahi_panner.jpg" alt="Shahi Paneer" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Shahi Paneer</h3></div>
+            
+            <p class="price">₹380</p>
+          </div>
+        </article>
+        <article class="card" data-name="kadhai paneer" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/7/7d/Kadai_Paneer-Delhi-12.jpg" alt="Kadhai Paneer" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Kadhai Paneer</h3></div>
+            
+            <p class="price">₹390</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer do pyaja" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7d/Paneer_Do-Pyaza.jpg/960px-Paneer_Do-Pyaza.jpg" alt="Paneer Do Pyaja" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Do Pyaja</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer butter masala" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/2/20/Butter_Roti_and_Paneer_Butter_Masala_at_Praha.jpg/960px-Butter_Roti_and_Paneer_Butter_Masala_at_Praha.jpg" alt="Paneer Butter Masala" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Butter Masala</h3></div>
+            
+            <p class="price">₹380</p>
+          </div>
+        </article>
+        <article class="card" data-name="mix veg" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a9/Aloo_Ghobi.jpg" alt="Mix Veg" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Mix Veg</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="steam rice" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/8/89/Chai_In_Sakora.jpg" alt="Steam Rice" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Steam Rice</h3></div>
+            
+            <p class="price">₹150</p>
+          </div>
+        </article>
+        <article class="card" data-name="jeera rice" data-cat="Main Course">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Jeera Rice" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Jeera Rice</h3></div>
+            
+            <p class="price">₹170</p>
+          </div>
+        </article>
+        <article class="card" data-name="dal tadka" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/1/16/Dal_Fry_Tadka%2C_Cumin_Rice%2C_Roasted_Papad_on_the_side.jpg/960px-Dal_Fry_Tadka%2C_Cumin_Rice%2C_Roasted_Papad_on_the_side.jpg" alt="Dal Tadka" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Dal Tadka</h3></div>
+            
+            <p class="price">₹300</p>
+          </div>
+        </article>
+        <article class="card" data-name="dal fry" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/1/16/Dal_Fry_Tadka%2C_Cumin_Rice%2C_Roasted_Papad_on_the_side.jpg/960px-Dal_Fry_Tadka%2C_Cumin_Rice%2C_Roasted_Papad_on_the_side.jpg" alt="Dal Fry" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Dal Fry</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer lababdar" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0c/Aloo_Gobi_And_Paneer_Lababdar_-_The_Indismart_Hotel_-_Salt_Lake_City_-_Kolkata_2023-09-10_5205.jpg/960px-Aloo_Gobi_And_Paneer_Lababdar_-_The_Indismart_Hotel_-_Salt_Lake_City_-_Kolkata_2023-09-10_5205.jpg" alt="Paneer Lababdar" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Lababdar</h3></div>
+            
+            <p class="price">₹360</p>
+          </div>
+        </article>
+        <article class="card" data-name="palak paneer" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/b/b7/Palakpaneer_Rayagada_Odisha_0009.jpg" alt="Palak Paneer" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Palak Paneer</h3></div>
+            
+            <p class="price">₹330</p>
+          </div>
+        </article>
+        <article class="card" data-name="khus ka rice" data-cat="Main Course">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Khus Ka Rice" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Khus Ka Rice</h3></div>
+            
+            <p class="price">₹200</p>
+          </div>
+        </article>
+        <article class="card" data-name="green piece pulao" data-cat="Main Course">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Green Piece Pulao" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Green Piece Pulao</h3></div>
+            
+            <p class="price">₹220</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg pulao" data-cat="Main Course">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Veg Pulao" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Pulao</h3></div>
+            
+            <p class="price">₹270</p>
+          </div>
+        </article>
+        <article class="card" data-name="kashmiri pulao" data-cat="Main Course">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Jeera-rice.JPG?width=640" alt="Kashmiri Pulao" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Kashmiri Pulao</h3></div>
+            
+            <p class="price">₹290</p>
+          </div>
+        </article>
+        <article class="card" data-name="veg biryani" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0c/Mixed_vegetable_biryani_%28side%29.JPG/960px-Mixed_vegetable_biryani_%28side%29.JPG" alt="Veg Biryani" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Veg Biryani</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="matar mushroom" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f8/Matar_mushroom.jpg" alt="Matar Mushroom" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Matar Mushroom</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="jeera aloo" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/2/26/Jeera_aloo_served_with_sprouts_and_dal.jpg" alt="Jeera Aloo" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Jeera Aloo</h3></div>
+            
+            <p class="price">₹270</p>
+          </div>
+        </article>
+        <article class="card" data-name="aloo gobhi adaraki" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a9/Aloo_Ghobi.jpg" alt="Aloo Gobhi Adaraki" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Aloo Gobhi Adaraki</h3></div>
+            
+            <p class="price">₹290</p>
+          </div>
+        </article>
+        <article class="card" data-name="mushroom do pyaza" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f8/Matar_mushroom.jpg" alt="Mushroom Do Pyaza" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Mushroom Do Pyaza</h3></div>
+            
+            <p class="price">₹320</p>
+          </div>
+        </article>
+        <article class="card" data-name="mushroom masala" data-cat="Main Course">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f8/Matar_mushroom.jpg" alt="Mushroom Masala" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Mushroom Masala</h3></div>
+            
+            <p class="price">₹350</p>
+          </div>
+        </article>
+        <article class="card" data-name="smoky paneer" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0c/Aloo_Gobi_And_Paneer_Lababdar_-_The_Indismart_Hotel_-_Salt_Lake_City_-_Kolkata_2023-09-10_5205.jpg/960px-Aloo_Gobi_And_Paneer_Lababdar_-_The_Indismart_Hotel_-_Salt_Lake_City_-_Kolkata_2023-09-10_5205.jpg" alt="Smoky Paneer" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Smoky Paneer</h3></div>
+            
+            <p class="price">₹380</p>
+          </div>
+        </article>
+        <article class="card" data-name="paneer burji" data-cat="Main Course">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2c/Chilly_Paneer_01.jpg/960px-Chilly_Paneer_01.jpg" alt="Paneer Burji" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍛</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Paneer Burji</h3></div>
+            
+            <p class="price">₹290</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-breads" data-cat="Breads">
+      <div class="cat-head">
+        <h2>Breads</h2>
+        <span class="count">15 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="tawa roti" data-cat="Breads">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/7/74/2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg/3840px-2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg" alt="Tawa Roti" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Tawa Roti</h3></div>
+            
+            <p class="price">₹20</p>
+          </div>
+        </article>
+        <article class="card" data-name="butter tawa roti" data-cat="Breads">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/7/74/2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg/3840px-2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg" alt="Butter Tawa Roti" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Butter Tawa Roti</h3></div>
+            
+            <p class="price">₹25</p>
+          </div>
+        </article>
+        <article class="card" data-name="tandoor roti" data-cat="Breads">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/7/74/2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg/3840px-2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg" alt="Tandoor Roti" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Tandoor Roti</h3></div>
+            
+            <p class="price">₹20</p>
+          </div>
+        </article>
+        <article class="card" data-name="tandoori butter roti" data-cat="Breads">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/7/74/2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg/3840px-2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg" alt="Tandoori Butter Roti" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Tandoori Butter Roti</h3></div>
+            
+            <p class="price">₹25</p>
+          </div>
+        </article>
+        <article class="card" data-name="missi roti" data-cat="Breads">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/7/74/2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg/3840px-2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg" alt="Missi Roti" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Missi Roti</h3></div>
+            
+            <p class="price">₹50</p>
+          </div>
+        </article>
+        <article class="card" data-name="laccha pratha" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1e/Triangle_paratha_%28cropped%29.JPG" alt="Laccha Pratha" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Laccha Pratha</h3></div>
+            
+            <p class="price">₹60</p>
+          </div>
+        </article>
+        <article class="card" data-name="pudina pratha" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1e/Triangle_paratha_%28cropped%29.JPG" alt="Pudina Pratha" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Pudina Pratha</h3></div>
+            
+            <p class="price">₹65</p>
+          </div>
+        </article>
+        <article class="card" data-name="ajwaini pratha" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1e/Triangle_paratha_%28cropped%29.JPG" alt="Ajwaini Pratha" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Ajwaini Pratha</h3></div>
+            
+            <p class="price">₹65</p>
+          </div>
+        </article>
+        <article class="card" data-name="plan naan" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/4e/Annapurna_Naan.jpg" alt="Plan Naan" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Plan Naan</h3></div>
+            
+            <p class="price">₹70</p>
+          </div>
+        </article>
+        <article class="card" data-name="cheese chilly butter naan" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/4e/Annapurna_Naan.jpg" alt="Cheese Chilly Butter Naan" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Cheese Chilly Butter Naan</h3></div>
+            
+            <p class="price">₹130</p>
+          </div>
+        </article>
+        <article class="card" data-name="garlic naan" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/4e/Annapurna_Naan.jpg" alt="Garlic Naan" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Garlic Naan</h3></div>
+            
+            <p class="price">₹90</p>
+          </div>
+        </article>
+        <article class="card" data-name="butter naan" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/4e/Annapurna_Naan.jpg" alt="Butter Naan" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Butter Naan</h3></div>
+            
+            <p class="price">₹80</p>
+          </div>
+        </article>
+        <article class="card" data-name="stuff paratha" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/1/1e/Triangle_paratha_%28cropped%29.JPG" alt="Stuff Paratha" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Stuff Paratha</h3></div>
+            <p class="desc">stuffed aloo/paneer/onion/mixed</p>
+            <div class="variations"><span class="var"><span class="var-name">Alu pratha</span><span class="var-price">₹139</span></span><span class="var"><span class="var-name">Aloo pyaj Pratha</span><span class="var-price">₹159</span></span><span class="var"><span class="var-name">Gobhi Pratha</span><span class="var-price">₹149</span></span><span class="var"><span class="var-name">Onion paneer pratha</span><span class="var-price">₹179</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="garlic roti" data-cat="Breads">
+          <div class="thumb"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/7/74/2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg/3840px-2020-05-08_19_34_28_Chapati_being_made_in_a_pan_in_the_Franklin_Farm_section_of_Oak_Hill%2C_Fairfax_County%2C_Virginia.jpg" alt="Garlic Roti" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Garlic Roti</h3></div>
+            
+            <p class="price">₹50</p>
+          </div>
+        </article>
+        <article class="card" data-name="stuff naan" data-cat="Breads">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/4/4e/Annapurna_Naan.jpg" alt="Stuff Naan" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🫓</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Stuff Naan</h3></div>
+            
+            <p class="price">₹135</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-raita" data-cat="RAITA">
+      <div class="cat-head">
+        <h2>RAITA</h2>
+        <span class="count">2 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="mix veg raita" data-cat="RAITA">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/a/a9/Aloo_Ghobi.jpg" alt="Mix Veg Raita" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥣</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Mix Veg Raita</h3></div>
+            
+            <p class="price">₹120</p>
+          </div>
+        </article>
+        <article class="card" data-name="boondi raita" data-cat="RAITA">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/7/78/Cucumber-raita.jpg" alt="Boondi Raita" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🥣</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Boondi Raita</h3></div>
+            
+            <p class="price">₹100</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-water" data-cat="water">
+      <div class="cat-head">
+        <h2>water</h2>
+        <span class="count">2 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="water" data-cat="water">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/ce/Water_Bottle_%2851308317077%29.jpg" alt="Water" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">💧</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Water</h3></div>
+            
+            <p class="price">₹10</p>
+          </div>
+        </article>
+        <article class="card" data-name="water l" data-cat="water">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/ce/Water_Bottle_%2851308317077%29.jpg" alt="Water L" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">💧</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Water L</h3></div>
+            
+            <p class="price">₹20</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-dessert" data-cat="Dessert">
+      <div class="cat-head">
+        <h2>Dessert</h2>
+        <span class="count">5 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="gulab jamun" data-cat="Dessert">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/c1/Gulab-jamun-wallpaper-1.jpg" alt="Gulab Jamun" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍮</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Gulab Jamun</h3></div>
+            <p class="desc">2 pc</p>
+            <p class="price">₹99</p>
+          </div>
+        </article>
+        <article class="card" data-name="gulab jamun with valnila ice-cream" data-cat="Dessert">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/c/c1/Gulab-jamun-wallpaper-1.jpg" alt="Gulab Jamun With Valnila Ice-cream" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍮</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Gulab Jamun With Valnila Ice-cream</h3></div>
+            
+            <p class="price">₹120</p>
+          </div>
+        </article>
+        <article class="card" data-name="classic tiramisu" data-cat="Dessert">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/f/f1/Salt_lassi.jpg" alt="Classic Tiramisu" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍮</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Classic Tiramisu</h3></div>
+            
+            <p class="price">₹149</p>
+          </div>
+        </article>
+        <article class="card" data-name="cake" data-cat="Dessert">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/0/04/Pound_layer_cake.jpg" alt="Cake" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍮</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Cake</h3></div>
+            
+            <div class="variations"><span class="var"><span class="var-name">Half</span><span class="var-price">₹300</span></span><span class="var"><span class="var-name">Full</span><span class="var-price">₹500</span></span></div>
+          </div>
+        </article>
+        <article class="card" data-name="cake 7.5" data-cat="Dessert">
+          <div class="thumb"><img src="https://upload.wikimedia.org/wikipedia/commons/0/04/Pound_layer_cake.jpg" alt="Cake 7.5" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍮</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Cake 7.5</h3></div>
+            
+            <p class="price">₹750</p>
+          </div>
+        </article>
+      </div>
+    </section>
+    <section class="cat-section" id="cat-soup" data-cat="soup">
+      <div class="cat-head">
+        <h2>soup</h2>
+        <span class="count">2 items</span>
+      </div>
+      <div class="grid">
+        <article class="card" data-name="msnchow soup" data-cat="soup">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Ping_SJ_hot_%26_sour_soup.JPG?width=640" alt="Msnchow Soup" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍲</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Msnchow Soup</h3></div>
+            
+            <p class="price">₹129</p>
+          </div>
+        </article>
+        <article class="card" data-name="hot and sour soup" data-cat="soup">
+          <div class="thumb"><img src="https://commons.wikimedia.org/wiki/Special:FilePath/Ping_SJ_hot_%26_sour_soup.JPG?width=640" alt="Hot And Sour Soup" loading="lazy" onerror="this.closest('.thumb').classList.add('noimg');this.remove()"><span class="thumb-fallback">🍲</span></div>
+          <div class="card-body">
+            <div class="card-head"><span class="veg-mark" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 17 17"><rect x="1.5" y="1.5" width="14" height="14" rx="2" stroke="#1c7a3c" stroke-width="1.6" fill="none"/><circle cx="8.5" cy="8.5" r="4" fill="#1c7a3c"/></svg></span><h3>Hot And Sour Soup</h3></div>
+            
+            <p class="price">₹140</p>
+          </div>
+        </article>
+      </div>
+    </section>
+  </div>
+  <div class="empty" id="empty">No dishes match your search.</div>
+</main>
+
+<footer>
+  <b>50-60 Restro &amp; Party Hall</b><br>
+  Menu compiled from the restaurant's live dine-in menu · Prices subject to change.
+</footer>
+
+<script>
+const chips = document.querySelectorAll('.chip');
+const q = document.getElementById('q');
+const cards = [...document.querySelectorAll('.card')];
+const sections = [...document.querySelectorAll('.cat-section')];
+const empty = document.getElementById('empty');
+
+chips.forEach(chip => chip.addEventListener('click', () => {
+  const target = chip.dataset.target;
+  document.querySelector(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}));
+
+function applyFilter() {
+  const term = q.value.trim().toLowerCase();
+  let visible = 0;
+  cards.forEach(card => {
+    const hit = !term || card.dataset.name.includes(term) || card.dataset.cat.toLowerCase().includes(term);
+    card.style.display = hit ? '' : 'none';
+    if (hit) visible++;
+  });
+  sections.forEach(sec => {
+    const any = [...sec.querySelectorAll('.card')].some(c => c.style.display !== 'none');
+    sec.style.display = any ? '' : 'none';
+  });
+  empty.classList.toggle('show', visible === 0);
+}
+q.addEventListener('input', applyFilter);
+
+// highlight the chip of the section in view
+const map = new Map([...chips].map(c => [c.dataset.target.slice(1), c]));
+const io = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if (!e.isIntersecting) return;
+    chips.forEach(c => c.classList.remove('active'));
+    const chip = map.get(e.target.id);
+    chip?.classList.add('active');
+    chip?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  });
+}, { rootMargin: '-20% 0px -70% 0px' });
+sections.forEach(s => io.observe(s));
+</script>
+</body>
+</html>

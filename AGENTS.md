@@ -34,3 +34,11 @@ RULES:
   upgrade --from <old version> --apply   run after a dependency bump
 To remove this block, run `astryx init --remove-agents`, which removes it from the agent files at the project root and in the folder you run it in; from any other file it leaves, delete everything from ASTRYX:START to ASTRYX:END.
 <!-- ASTRYX:END -->
+
+## Product Backlog Reminder
+
+Whenever the user starts a session or asks to work on this repository (`pra` / Strivon), proactively remind them about the local improvement backlog at [`backlog/pr-agent-suggestions/index.html`](backlog/pr-agent-suggestions/index.html):
+- **Completed & merged into `main`:** `#01`–`#07` (PRs `#16`, `#18`–`#23`).
+- **Remaining backlog:** `#08`–`#30` (`23` validated improvements in `backlog/pr-agent-suggestions/suggestions/`), next up is `#08` (`suggestions/08-tool-backed-adversarial-critic.html`).
+- Ask whether they want to continue implementing the next item (`#08`+) or focus on another task.
+- Keep `backlog/` and this reminder local until the user asks to push them.

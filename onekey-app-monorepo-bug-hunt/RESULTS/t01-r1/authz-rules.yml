@@ -1,0 +1,86 @@
+rules:
+  - id: origin-allowlist-protocol-prefix
+    languages: [typescript, javascript]
+    message: Origin allowlist uses startsWith on a URL prefix; "http://localhost" also matches "http://localhost.evil.com". Prefer URL parsing and exact origin/host comparison.
+    severity: WARNING
+    patterns:
+      - pattern-either:
+          - pattern: $X.startsWith($P)
+          - pattern: $X.indexOf($P) === 0
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i).*(origin|host|hostname|domain|url|referer).*
+      - metavariable-regex:
+          metavariable: $P
+          regex: '^\s*["`]https?://'
+
+  - id: hostname-suffix-without-dot
+    languages: [typescript, javascript]
+    message: Hostname suffix allowlist without a leading dot; endsWith("onekey.so") also matches "evilonekey.so".
+    severity: WARNING
+    patterns:
+      - pattern: $X.endsWith($S)
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i).*(host|hostname|domain|origin|url).*
+      - metavariable-regex:
+          metavariable: $S
+          regex: '^\s*["`][A-Za-z0-9-]+\.[A-Za-z]{2,}["`]\s*$'
+
+  - id: hostname-includes-domain
+    languages: [typescript, javascript]
+    message: Hostname/origin trust check uses includes(); substring match is bypassable with "onekey.so.evil.com" or "evil-onekey.so".
+    severity: WARNING
+    patterns:
+      - pattern: $X.includes($S)
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i).*(host|hostname|domain|origin|url).*
+      - metavariable-regex:
+          metavariable: $S
+          regex: '^\s*["`][A-Za-z0-9.-]+\.[A-Za-z]{2,}["`]\s*$'
+
+  - id: postmessage-wildcard-target
+    languages: [typescript, javascript]
+    message: postMessage with "*" target origin leaks the message to any origin.
+    severity: WARNING
+    pattern: $WIN.postMessage($DATA, "*")
+
+  - id: message-handler-trusts-event-data
+    languages: [typescript, javascript]
+    message: Message event data is trusted in a privileged sink without an origin check nearby.
+    severity: WARNING
+    patterns:
+      - pattern-either:
+          - pattern: $E.data.$FIELD
+          - pattern: JSON.parse($E.data)
+      - pattern-not-inside: |
+          if (<... $E.origin ...>) { ... }
+      - pattern-not-inside: |
+          if ($E.origin !== $X) { return; ... }
+      - metavariable-regex:
+          metavariable: $E
+          regex: (?i)^(e|ev|evt|event|msgEvent|messageEvent)$
+
+  - id: electron-open-external
+    languages: [typescript, javascript]
+    message: shell.openExternal with a URL that may be attacker controlled (deep links / web content).
+    severity: WARNING
+    pattern: $SHELL.openExternal($URL)
+
+  - id: origin-compared-to-derived-value
+    languages: [typescript, javascript]
+    message: Origin is compared against a value parsed from the message/query itself; self-referential check provides no trust.
+    severity: WARNING
+    patterns:
+      - pattern-either:
+          - pattern: $E.origin === $D.origin
+          - pattern: $E.origin === $Q.origin
+          - pattern: $E.origin !== $D.origin
+          - pattern: $E.origin !== $Q.origin
+
+  - id: window-open-dynamic-url
+    languages: [typescript, javascript]
+    message: window.open with a dynamically built URL; verify the caller enforces scheme/host allowlisting.
+    severity: INFO
+    pattern: window.open($URL)

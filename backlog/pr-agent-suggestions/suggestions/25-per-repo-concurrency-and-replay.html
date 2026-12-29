@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>#25 · Per-Repo Concurrency Limits, Throttling &amp; Failed Run Replay — Strivon OSS Benchmark</title>
+  <style>
+:root {
+  --bg: #f8f6f1;
+  --surface: #fffdf9;
+  --surface-alt: #f2ede3;
+  --ink: #26231e;
+  --muted: #5c5448;
+  --border: #e1d9ca;
+  --accent: #bc4724;
+  --accent-soft: #faeae4;
+  --p0-bg: #fde8e8; --p0-ink: #9b1c1c;
+  --p1-bg: #fef3c7; --p1-ink: #92400e;
+  --p2-bg: #e0f2fe; --p2-ink: #075985;
+  --p3-bg: #ede9fe; --p3-ink: #5b21b6;
+  --ok-bg: #dcfce7; --ok-ink: #166534;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.55;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+}
+code {
+  background: var(--surface-alt);
+  padding: 0.12rem 0.36rem;
+  border-radius: 4px;
+}
+.wrap {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+header.hero {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1.75rem;
+  margin-bottom: 1.5rem;
+}
+.eyebrow {
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+  font-weight: 700;
+  margin-bottom: 0.4rem;
+}
+h1 { margin: 0 0 0.5rem; font-size: 1.75rem; line-height: 1.25; }
+h2 { margin: 1.5rem 0 0.75rem; font-size: 1.15rem; }
+.subtitle { color: var(--muted); margin: 0; max-width: 78ch; }
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+.stat {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+}
+.stat strong { display: block; font-size: 1.35rem; color: var(--ink); }
+.stat span { font-size: 0.82rem; color: var(--muted); }
+.badge {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  vertical-align: middle;
+}
+.badge-P0 { background: var(--p0-bg); color: var(--p0-ink); }
+.badge-P1 { background: var(--p1-bg); color: var(--p1-ink); }
+.badge-P2 { background: var(--p2-bg); color: var(--p2-ink); }
+.badge-P3 { background: var(--p3-bg); color: var(--p3-ink); }
+.badge-cat { background: var(--surface-alt); color: var(--ink); font-weight: 600; }
+.badge-repo { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+.controls input[type="search"] {
+  flex: 1 1 260px;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.92rem;
+}
+.filter-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 0.48rem 0.78rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.filter-btn.active {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+}
+.list {
+  display: grid;
+  gap: 0.65rem;
+}
+.row {
+  display: grid;
+  grid-template-columns: 3.1rem 1fr auto;
+  gap: 0.9rem;
+  align-items: start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 0.95rem 1.1rem;
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+.row:hover { border-color: var(--accent); transform: translateY(-1px); }
+.num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--accent);
+  padding-top: 0.1rem;
+}
+.row-title { font-weight: 700; font-size: 1rem; color: var(--ink); margin-bottom: 0.2rem; }
+.row-one { color: var(--muted); font-size: 0.92rem; margin-bottom: 0.45rem; }
+.meta { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.open-link {
+  font-size: 0.84rem;
+  font-weight: 700;
+  white-space: nowrap;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+}
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.25rem 1.4rem;
+  margin-top: 1.25rem;
+}
+.panel h2 { margin-top: 0; }
+.panel ul, .panel ol { margin: 0.4rem 0 0; padding-left: 1.25rem; }
+.panel li { margin-bottom: 0.45rem; }
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.pager { display: flex; gap: 0.6rem; }
+.pager a {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.75rem;
+}
+.repo-card, .rej-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.75rem 0.9rem;
+  font-size: 0.88rem;
+}
+.repo-card strong, .rej-card strong { display: block; margin-bottom: 0.2rem; }
+details summary { cursor: pointer; font-weight: 700; }
+@media (max-width: 680px) {
+  .row { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topbar">
+      <a href="../index.html">&larr; All 30 Suggestions</a>
+      <div class="pager">
+        <a href="24-linked-github-issues-context.html">&larr; #24</a>
+        <a href="26-durable-fork-pr-approval-gating.html">#26 &rarr;</a>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <div class="eyebrow">Suggestion #25 of 30</div>
+      <h1>Per-Repo Concurrency Limits, Throttling &amp; Failed Run Replay</h1>
+      <p class="subtitle">Replace global batchSize: 1 serialization with bounded per-repo concurrency caps, hourly rate limits, and Console single/bulk run replay.</p>
+      <div class="meta" style="margin-top: 0.9rem;">
+        <span class="badge badge-P3">P3</span>
+        <span class="badge badge-cat">Self-Hosted Ops &amp; Governance</span>
+        <span class="badge badge-repo">triggerdotdev/trigger.dev</span><span class="badge badge-repo">renovatebot/renovate</span>
+      </div>
+    </header>
+
+    <section class="panel">
+      <h2>How Leading Open-Source Repos Implement This</h2>
+      <p>Trigger.dev prevents noisy-neighbor blocking via per-tenant concurrencyKey limits and offers runs.replay / runs.bulk.replay for dead-lettered jobs; Renovate enforces hourly/concurrent PR budgets.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Verified Gap in Strivon (<code>krey-yon/pra</code>)</h2>
+      <ul>
+        <li>src/execution/worker.ts (line 51) executes runQueue with batchSize: 1 globally — a single 120s monorepo review blocks every other repository.</li>
+        <li>ConsoleQueries.reviews() omits last_error_code and attempts, and ReviewRunDrawer/ConsoleServer have no replay endpoint for failed runs or failed_at outbox rows.</li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <h2>Architect Reviewer Verdict &amp; Scope Guardrails</h2>
+      <p>Fixes head-of-line blocking across repositories and delivers operational recovery (data-and-execution.md:56). Guardrail: enforce per-repo active-run caps transactionally in ExecutionStore without decrementing/burning retry attempts when throttled.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Implementation Sketch</h2>
+      <ol>
+        <li>Increase pg-boss worker concurrency in src/execution/worker.ts and enforce per-repo active-run + hourly limits transactionally in ExecutionStore.claimRun() using repository advisory locks and deferred schedule_after.</li>
+        <li>Expose lastErrorCode and attempts in ConsoleQueries.reviews() and add failedOutbox() visibility.</li>
+        <li>Add ExecutionStore.replayRun(orgId, runId) (restricted to failed/held runs, never completed/publishing) + POST /api/reviews/:id/replay &amp; bulk-replay + UI button in ReviewRunDrawer.</li>
+      </ol>
+    </section>
+  </div>
+</body>
+</html>

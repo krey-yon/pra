@@ -1,0 +1,14 @@
+// TEMP config for t55-v1 verification. Deleted after the run.
+const base = require('./jest.config.js');
+
+module.exports = async () => {
+  const cfg = await base();
+  cfg.moduleNameMapper = {
+    ...cfg.moduleNameMapper,
+    '^@emurgo/cardano-serialization-lib-asmjs$':
+      '@emurgo/cardano-serialization-lib-nodejs',
+    '^@emurgo/cardano-message-signing-asmjs/cardano_message_signing$':
+      '@emurgo/cardano-message-signing-nodejs/cardano_message_signing',
+  };
+  return cfg;
+};

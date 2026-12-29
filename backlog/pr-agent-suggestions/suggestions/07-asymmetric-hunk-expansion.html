@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>#07 · Asymmetric Enclosing-Scope Hunk Expansion Before Turn 1 — Strivon OSS Benchmark</title>
+  <style>
+:root {
+  --bg: #f8f6f1;
+  --surface: #fffdf9;
+  --surface-alt: #f2ede3;
+  --ink: #26231e;
+  --muted: #5c5448;
+  --border: #e1d9ca;
+  --accent: #bc4724;
+  --accent-soft: #faeae4;
+  --p0-bg: #fde8e8; --p0-ink: #9b1c1c;
+  --p1-bg: #fef3c7; --p1-ink: #92400e;
+  --p2-bg: #e0f2fe; --p2-ink: #075985;
+  --p3-bg: #ede9fe; --p3-ink: #5b21b6;
+  --ok-bg: #dcfce7; --ok-ink: #166534;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.55;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+}
+code {
+  background: var(--surface-alt);
+  padding: 0.12rem 0.36rem;
+  border-radius: 4px;
+}
+.wrap {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+header.hero {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1.75rem;
+  margin-bottom: 1.5rem;
+}
+.eyebrow {
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+  font-weight: 700;
+  margin-bottom: 0.4rem;
+}
+h1 { margin: 0 0 0.5rem; font-size: 1.75rem; line-height: 1.25; }
+h2 { margin: 1.5rem 0 0.75rem; font-size: 1.15rem; }
+.subtitle { color: var(--muted); margin: 0; max-width: 78ch; }
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+.stat {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+}
+.stat strong { display: block; font-size: 1.35rem; color: var(--ink); }
+.stat span { font-size: 0.82rem; color: var(--muted); }
+.badge {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  vertical-align: middle;
+}
+.badge-P0 { background: var(--p0-bg); color: var(--p0-ink); }
+.badge-P1 { background: var(--p1-bg); color: var(--p1-ink); }
+.badge-P2 { background: var(--p2-bg); color: var(--p2-ink); }
+.badge-P3 { background: var(--p3-bg); color: var(--p3-ink); }
+.badge-cat { background: var(--surface-alt); color: var(--ink); font-weight: 600; }
+.badge-repo { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+.controls input[type="search"] {
+  flex: 1 1 260px;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.92rem;
+}
+.filter-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 0.48rem 0.78rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.filter-btn.active {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+}
+.list {
+  display: grid;
+  gap: 0.65rem;
+}
+.row {
+  display: grid;
+  grid-template-columns: 3.1rem 1fr auto;
+  gap: 0.9rem;
+  align-items: start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 0.95rem 1.1rem;
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+.row:hover { border-color: var(--accent); transform: translateY(-1px); }
+.num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--accent);
+  padding-top: 0.1rem;
+}
+.row-title { font-weight: 700; font-size: 1rem; color: var(--ink); margin-bottom: 0.2rem; }
+.row-one { color: var(--muted); font-size: 0.92rem; margin-bottom: 0.45rem; }
+.meta { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.open-link {
+  font-size: 0.84rem;
+  font-weight: 700;
+  white-space: nowrap;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+}
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.25rem 1.4rem;
+  margin-top: 1.25rem;
+}
+.panel h2 { margin-top: 0; }
+.panel ul, .panel ol { margin: 0.4rem 0 0; padding-left: 1.25rem; }
+.panel li { margin-bottom: 0.45rem; }
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.pager { display: flex; gap: 0.6rem; }
+.pager a {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.75rem;
+}
+.repo-card, .rej-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.75rem 0.9rem;
+  font-size: 0.88rem;
+}
+.repo-card strong, .rej-card strong { display: block; margin-bottom: 0.2rem; }
+details summary { cursor: pointer; font-weight: 700; }
+@media (max-width: 680px) {
+  .row { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <nav class="topbar">
+      <a href="../index.html">&larr; All 30 Suggestions</a>
+      <div class="pager">
+        <a href="06-deterministic-pr-hygiene-gates.html">&larr; #06</a>
+        <a href="08-tool-backed-adversarial-critic.html">#08 &rarr;</a>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <div class="eyebrow">Suggestion #07 of 30</div>
+      <h1>Asymmetric Enclosing-Scope Hunk Expansion Before Turn 1</h1>
+      <p class="subtitle">Expand 3-line diff hunks upward to their enclosing function or block signature before Turn 1 so the reviewer sees existing guards immediately.</p>
+      <div class="meta" style="margin-top: 0.9rem;">
+        <span class="badge badge-P1">P1</span>
+        <span class="badge badge-cat">Review Intelligence &amp; Context</span>
+        <span class="badge badge-repo">qodo-ai/pr-agent</span><span class="badge badge-repo">mattzcarey/code-review-gpt</span>
+      </div>
+    </header>
+
+    <section class="panel">
+      <h2>How Leading Open-Source Repos Implement This</h2>
+      <p>PR-Agent (allow_dynamic_context, patch_extra_lines_before) walks upward from each diff hunk to the enclosing function/class/auth header, giving asymmetric context (more lines above than below) without extra LLM round-trips.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Verified Gap in Strivon (<code>krey-yon/pra</code>)</h2>
+      <ul>
+        <li>src/runtime/github.ts (lines 396-463) uses GitHub's raw f.patch with only 3 lines of context around changed lines.</li>
+        <li>Because maxTurns is capped at 4-6 in src/runtime/agent-loop.ts, the LLM either wastes turns calling read_file just to check a function signature/lock/auth guard above the hunk, or falsely flags a missing check.</li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <h2>Architect Reviewer Verdict &amp; Scope Guardrails</h2>
+      <p>Directly eliminates the #1 false positive in diff-based AI reviewers while saving ReAct turns. Guardrail: cap upward expansion (e.g., max +25 lines up / +8 down) within model-budget.ts limits and mark context-only lines clearly so line-anchor.ts never anchors comments onto unchanged context lines.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Implementation Sketch</h2>
+      <ol>
+        <li>During snapshot()/diff preparation for top-priority code files, read headSha lines above each hunk up to the nearest enclosing declaration/block boundary (capped at +25 lines).</li>
+        <li>Render expanded read-only context lines in formatNumberedPatch() with distinct non-commentable prefixes.</li>
+        <li>Keep resolveHunkLine() in src/runtime/line-anchor.ts anchored strictly to hunkRightLines so comment posting never 422s.</li>
+      </ol>
+    </section>
+  </div>
+</body>
+</html>
