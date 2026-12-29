@@ -1,9 +1,10 @@
 import type { Finding } from "../src/execution/contracts.ts";
 import { severityAtLeast } from "../src/runtime/repo-policy.ts";
 import type { ExpectedFinding, EvalCase } from "./fixtures.ts";
-import { matchesExpected, type CaseScore } from "./scorer.ts";
+import { citesChangedLine, hasIssueEvidence, matchesExpected, type CaseScore } from "./scorer.ts";
 import { cohenKappa } from "./stats.ts";
 import { canonicalJson, sha256Hex } from "./tasks.ts";
+import { parsePatchHunks } from "../src/runtime/diff-context.ts";
 
 /**
  * Typed rubric-judge interface. The POC ships a deterministic heuristic judge
@@ -222,15 +223,18 @@ export function createHeuristicJudge(rubric: JudgeRubric = DEFAULT_JUDGE_RUBRIC)
     const [minLine, maxLine] = expected.lineRange;
     const inRange = finding.line >= minLine && finding.line <= maxLine;
     const nearRange = finding.line >= minLine - 12 && finding.line <= maxLine + 12;
-    const location = finding.path !== expected.path ? 0 : inRange ? 4 : nearRange ? 3 : 1;
+    const patchLines = parsePatchHunks(patch);
+    const changedLine = patchLines.changedLines.includes(finding.line) || patchLines.hunkRightLines.includes(finding.line);
+    const location = finding.path !== expected.path ? 0 : !changedLine ? 1 : inRange ? 4 : nearRange ? 3 : 1;
 
     const body = `${finding.title ?? ""} ${finding.body}`.toLowerCase();
-    const keywordHit = expected.keywords.some((keyword) => body.includes(keyword.toLowerCase()));
+    const denied = !hasIssueEvidence(finding, expected);
+    const keywordHit = !denied && expected.keywords.some((keyword) => body.includes(keyword.toLowerCase()));
     const overlap = overlapRatio(
       significantWords(expected.keywords.join(" ")),
       significantWords(body),
     );
-    const issue = keywordHit ? 4 : overlap >= 0.34 ? 3 : overlap > 0 ? 1 : 0;
+    const issue = denied ? 0 : keywordHit ? 4 : overlap >= 0.34 ? 3 : overlap > 0 ? 1 : 0;
     const severity = severityAtLeast(finding.severity, expected.minSeverity) ? 4 : 1;
     const actionability = finding.body.trim().length >= 30 ? 3 : 1;
     const citedPath = body.includes(expected.path.toLowerCase());
@@ -251,7 +255,7 @@ export function createHeuristicJudge(rubric: JudgeRubric = DEFAULT_JUDGE_RUBRIC)
       (criterion) => scores[criterion.id] >= criterion.minScore,
     );
     const decision: JudgeVerdict["decision"] =
-      meetsMinimum && total >= rubric.matchThreshold && issue >= 2 && location >= 2
+      meetsMinimum && total >= rubric.matchThreshold && issue >= 2 && location >= 2 && changedLine
         ? "match"
         : total >= 0.45
           ? "uncertain"
@@ -388,7 +392,7 @@ export async function judgeCase(
   const unmatched: number[] = [];
   findings.forEach((finding, index) => {
     const idx = evalCase.expectedFindings.findIndex(
-      (expected, expectedIndex) => !matched.has(expectedIndex) && matchesExpected(finding, expected),
+      (expected, expectedIndex) => !matched.has(expectedIndex) && citesChangedLine(evalCase, finding) && matchesExpected(finding, expected),
     );
     if (idx !== -1) matched.add(idx);
     else unmatched.push(index);
@@ -412,7 +416,14 @@ export async function judgeCase(
         patch,
       });
       verdicts.push(verdict);
-      if (!best || verdict.total > best.total) best = verdict;
+      const expected = evalCase.expectedFindings[expectedIndex]!;
+      if (verdict.findingIndex !== findingIndex ||
+          (verdict.expectedIndex !== null && verdict.expectedIndex !== expectedIndex)) {
+        throw new JudgeFormatError("judge returned indices for a different finding pair");
+      }
+      if (verdict.decision === "match" && citesChangedLine(evalCase, finding) &&
+          finding.path === expected.path && severityAtLeast(finding.severity, expected.minSeverity) &&
+          hasIssueEvidence(finding, expected) && (!best || verdict.total > best.total)) best = verdict;
     }
     if (best && best.decision === "match" && best.expectedIndex !== null && !matched.has(best.expectedIndex)) {
       matched.add(best.expectedIndex);

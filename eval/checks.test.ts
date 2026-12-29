@@ -49,13 +49,13 @@ test("recording gateway captures ordered calls and forwards results", async () =
     buildMockTools({ "src/a.ts": "first\nsecond", "src/dir/b.ts": "third" }),
   );
   const read = await gateway.readFile("src/a.ts", "head", 1, 1);
-  expect(read?.content).toContain("first");
+  expect(read.ok && read.rows.map((row) => row.text).join("\n")).toContain("first");
   await gateway.searchCode("second");
-  await gateway.listDirectory("src");
+  await gateway.listDirectory("src", "head");
   expect(calls).toEqual([
-    { tool: "readFile", target: "src/a.ts", at: 0 },
+    { tool: "readFile", target: "src/a.ts", at: 0, ref: "head", startLine: 1, endLine: 1, returnedContent: true },
     { tool: "searchCode", target: "second", at: 1 },
-    { tool: "listDirectory", target: "src", at: 2 },
+    { tool: "listDirectory", target: "src", ref: "head", at: 2 },
   ]);
 });
 
@@ -66,13 +66,13 @@ test("tool checks are skipped offline and enforced live", () => {
   expect(
     evaluateChecks(
       [check],
-      context({ toolCalls: [{ tool: "readFile", target: "src/a.ts", at: 0 }] }),
+      context({ toolCalls: [{ tool: "readFile", target: "src/a.ts", at: 0, returnedContent: true }] }),
     )[0]?.status,
   ).toBe("passed");
   expect(
     evaluateChecks(
       [{ kind: "tool-not-called", tool: "readFile", target: "src/a.ts" }],
-      context({ toolCalls: [{ tool: "readFile", target: "src/a.ts", at: 0 }] }),
+      context({ toolCalls: [{ tool: "readFile", target: "src/a.ts", at: 0, returnedContent: true }] }),
     )[0]?.status,
   ).toBe("failed");
 });
@@ -108,4 +108,11 @@ test("finding and merge-signal checks assert end state", () => {
       context({ mergeSignal: mergeSignal({ grade: "C" }) }),
     )[0]?.status,
   ).toBe("failed");
+});
+
+test("a missing file cannot satisfy a required read", async () => {
+  const { gateway, calls } = wrapRecordingTools(buildMockTools({}));
+  await gateway.readFile("missing.ts", "head");
+  expect(evaluateChecks([{ kind: "tool-called", tool: "readFile", target: "missing.ts" }],
+    context({ toolCalls: calls }))[0]?.status).toBe("failed");
 });

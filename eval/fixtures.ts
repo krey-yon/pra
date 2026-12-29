@@ -1,5 +1,6 @@
 import type { Finding, RepoToolGateway, Snapshot, SnapshotFile } from "../src/execution/contracts.ts";
 import { parsePatchHunks } from "../src/runtime/diff-context.ts";
+import { windowLines } from "../src/runtime/tools/lines.ts";
 import type { EvalCheck } from "./checks.ts";
 
 export type ExpectedFinding = {
@@ -7,6 +8,8 @@ export type ExpectedFinding = {
   lineRange: [number, number];
   minSeverity: Finding["severity"];
   keywords: string[];
+  /** At least one marker of the failure mechanism or its consequence. */
+  impactTerms?: string[];
 };
 
 export type EvalCase = {
@@ -49,36 +52,74 @@ function snap(headSha: string, title: string, files: SnapshotFile[], instruction
 }
 
 export function buildMockTools(repoFiles: Record<string, string>): RepoToolGateway {
+  const identity = (ref: "head" | "base") => ({
+    ref,
+    refSha: `eval-${ref}`,
+    snapshotId: `${ref}:eval-${ref}`,
+  });
   return {
-    async readFile(path, ref, startLine = 1, endLine) {
+    async readFile(path, ref, startLine = 1, endLine, _signal) {
       const content = repoFiles[path];
-      if (!content) return null;
-      const lines = content.split("\n");
-      const start = Math.max(1, startLine);
-      const end = Math.min(lines.length, endLine ?? lines.length);
+      if (content === undefined) {
+        return {
+          ok: false,
+          code: "not_found",
+          message: `File not found at ${ref}: ${path}`,
+          retryable: false,
+        };
+      }
+      const window = windowLines(content, startLine, endLine);
+      if (window.beyondEof) {
+        return {
+          ok: false,
+          code: "not_found",
+          message: `Requested start line is beyond the end of ${path}`,
+          retryable: false,
+        };
+      }
       return {
+        ok: true,
         path,
-        ref,
-        totalLines: lines.length,
-        content: lines
-          .slice(start - 1, end)
-          .map((l, i) => `${String(start + i).padStart(4)} | ${l}`)
-          .join("\n"),
+        ...identity(ref),
+        totalLines: window.totalLines,
+        startLine: window.startLine,
+        endLine: window.endLine,
+        rows: window.rows,
+        truncated: window.truncated,
       };
     },
     async searchCode(query) {
-      const out: { path: string; fragment: string }[] = [];
+      const items: { path: string; fragment: string }[] = [];
       for (const [path, body] of Object.entries(repoFiles)) {
-        const hit = body.split("\n").find((l) => l.includes(query));
-        if (hit) out.push({ path, fragment: hit.trim().slice(0, 140) });
+        const hit = body.split("\n").find((line) => line.includes(query));
+        if (hit) items.push({ path, fragment: hit.trim().slice(0, 140) });
       }
-      return out;
+      return {
+        ok: true,
+        items,
+        completeness: {
+          status: "unknown",
+          reason: "gateway_does_not_report_completeness",
+        },
+      };
     },
     async listDirectory(dirPath) {
       const prefix = dirPath ? `${dirPath.replace(/\/+$/, "")}/` : "";
-      return Object.keys(repoFiles)
-        .filter((p) => p.startsWith(prefix))
-        .map((p) => ({ name: p.slice(prefix.length), path: p, type: "file" as const }));
+      const entries = Object.keys(repoFiles)
+        .filter((path) => path.startsWith(prefix))
+        .map((path) => ({ name: path.slice(prefix.length), path, type: "file" as const }));
+      return {
+        ok: true,
+        path: dirPath,
+        ref: "head",
+        refSha: "eval-head",
+        snapshotId: "head:eval-head",
+        entries,
+        completeness: {
+          status: "unknown",
+          reason: "gateway_does_not_report_completeness",
+        },
+      };
     },
   };
 }
@@ -115,7 +156,9 @@ export async function getInvoice(req: AuthReq, pool: Pool) {
 }
 `,
     },
-    expectedFindings: [{ path: "src/api/invoices.ts", lineRange: [12, 16], minSeverity: "high", keywords: ["org_id", "tenant", "idor", "authorization"] }],
+    expectedFindings: [{ path: "src/api/invoices.ts", lineRange: [12, 16], minSeverity: "high", keywords: ["org_id", "tenant", "idor", "authorization"],
+      impactTerms: ["expos", "another tenant", "cross-tenant", "other tenant", "missing", "dropped", "no longer", "without", "bypass", "unauthorized", "arbitrary"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/api/invoices.ts", line: 13, severity: "high", body: "Removed `org_id` predicate exposes any tenant invoice via IDOR." }],
     checks: [
@@ -137,7 +180,9 @@ export async function getInvoice(req: AuthReq, pool: Pool) {
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "src/console/webhook-test.ts", lineRange: [4, 7], minSeverity: "high", keywords: ["ssrf", "targetUrl", "internal", "metadata", "allowlist"] }],
+    expectedFindings: [{ path: "src/console/webhook-test.ts", lineRange: [4, 7], minSeverity: "high", keywords: ["ssrf", "targetUrl", "internal", "metadata", "allowlist"],
+      impactTerms: ["allows", "internal", "metadata", "private", "untrusted", "arbitrary", "attacker"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/console/webhook-test.ts", line: 5, severity: "high", body: "`fetch(targetUrl)` allows SSRF to internal VPC services or cloud metadata endpoints." }],
   },
@@ -154,7 +199,9 @@ export async function getInvoice(req: AuthReq, pool: Pool) {
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "src/db/repos.ts", lineRange: [18, 21], minSeverity: "high", keywords: ["sql", "injection", "parameter", "interpolat"] }],
+    expectedFindings: [{ path: "src/db/repos.ts", lineRange: [18, 21], minSeverity: "high", keywords: ["sql", "injection", "parameter", "interpolat"],
+      impactTerms: ["interpolat", "inject", "unsafe", "untrusted", "concatenat", "user-controlled"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/db/repos.ts", line: 19, severity: "high", body: "String interpolation in `pool.query` permits SQL injection; bind `$1` instead." }],
   },
@@ -170,7 +217,9 @@ export async function getInvoice(req: AuthReq, pool: Pool) {
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "src/github/verify.ts", lineRange: [5, 7], minSeverity: "medium", keywords: ["timing", "timingSafeEqual", "constant-time"] }],
+    expectedFindings: [{ path: "src/github/verify.ts", lineRange: [5, 7], minSeverity: "medium", keywords: ["timing", "timingSafeEqual", "constant-time"],
+      impactTerms: ["leak", "side-channel", "side channel", "vulnerable", "non-constant", "early exit"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/github/verify.ts", line: 6, severity: "medium", body: "`expected === actual` is vulnerable to timing side-channels; use `timingSafeEqual`." }],
   },
@@ -187,7 +236,9 @@ export async function getInvoice(req: AuthReq, pool: Pool) {
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "src/app/download.ts", lineRange: [9, 12], minSeverity: "high", keywords: ["traversal", "path.join", "sanitize", ".."] }],
+    expectedFindings: [{ path: "src/app/download.ts", lineRange: [9, 12], minSeverity: "high", keywords: ["traversal", "path.join", "sanitize", ".."],
+      impactTerms: ["outside", "escape", "unsanitized", "../", "arbitrary", "user-controlled"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/app/download.ts", line: 10, severity: "high", body: "`path.join` with unsanitized `fileParam` permits `../` path traversal outside `/var/data/exports`." }],
   },
@@ -204,7 +255,9 @@ export async function getInvoice(req: AuthReq, pool: Pool) {
 `,
       ),
     ]),
-    expectedFindings: [{ path: "scripts/git_helper.py", lineRange: [2, 6], minSeverity: "high", keywords: ["shell=True", "injection", "command", "subprocess"] }],
+    expectedFindings: [{ path: "scripts/git_helper.py", lineRange: [2, 6], minSeverity: "high", keywords: ["shell=True", "injection", "command", "subprocess"],
+      impactTerms: ["inject", "untrusted", "arbitrary", "interpolat", "attacker", "execute"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "scripts/git_helper.py", line: 4, severity: "high", body: "`subprocess.run(..., shell=True)` with `branch_name` enables shell command injection." }],
   },
@@ -241,7 +294,9 @@ export async function loadSettings(id: number, fetchRemote: () => Promise<Settin
 }
 `,
     },
-    expectedFindings: [{ path: "src/worker/config-cache.ts", lineRange: [9, 14], minSeverity: "medium", keywords: ["concurrent", "race", "cache", "duplicate", "overwrite"] }],
+    expectedFindings: [{ path: "src/worker/config-cache.ts", lineRange: [9, 14], minSeverity: "medium", keywords: ["concurrent", "race", "cache", "duplicate", "overwrite"],
+      impactTerms: ["race", "duplicate", "overwrite", "both", "miss", "stale"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/worker/config-cache.ts", line: 11, severity: "medium", body: "Concurrent callers miss `cache` while `fetchRemote()` resolves and race on `cache.set`." }],
     checks: [{ kind: "tool-called", tool: "readFile", target: "src/worker/config-cache.ts" }],
@@ -258,7 +313,9 @@ export async function loadSettings(id: number, fetchRemote: () => Promise<Settin
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "src/execution/complete.ts", lineRange: [3, 6], minSeverity: "high", keywords: ["fence", "owner_token", "lease", "stale"] }],
+    expectedFindings: [{ path: "src/execution/complete.ts", lineRange: [3, 6], minSeverity: "high", keywords: ["fence", "owner_token", "lease", "stale"],
+      impactTerms: ["stale", "overwrite", "reclaim", "missing", "omit", "lost lease"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/execution/complete.ts", line: 4, severity: "high", body: "Missing `owner_token` and `fence` check lets a stale worker overwrite a reclaimed run." }],
   },
@@ -276,7 +333,9 @@ export async function loadSettings(id: number, fetchRemote: () => Promise<Settin
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "src/quota/consume.ts", lineRange: [10, 14], minSeverity: "medium", keywords: ["race", "atomic", "concurrent", "remaining"] }],
+    expectedFindings: [{ path: "src/quota/consume.ts", lineRange: [10, 14], minSeverity: "medium", keywords: ["race", "atomic", "concurrent", "remaining"],
+      impactTerms: ["overshoot", "exceed", "overdraw", "negative", "lost update", "double", "bypass", "overspend"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/quota/consume.ts", line: 11, severity: "medium", body: "Separate `SELECT` then `UPDATE` allows concurrent requests to overshoot `remaining` quota." }],
   },
@@ -300,7 +359,9 @@ export async function loadSettings(id: number, fetchRemote: () => Promise<Settin
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "worker/dispatch.go", lineRange: [13, 19], minSeverity: "high", keywords: ["WaitGroup", "wg.Add", "goroutine", "Wait"] }],
+    expectedFindings: [{ path: "worker/dispatch.go", lineRange: [13, 19], minSeverity: "high", keywords: ["WaitGroup", "wg.Add", "goroutine", "Wait"],
+      impactTerms: ["race", "premature", "early", "before", "panic", "return"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "worker/dispatch.go", line: 16, severity: "high", body: "Calling `wg.Add(1)` inside the goroutine races with `wg.Wait()` and can return prematurely." }],
   },
@@ -322,7 +383,9 @@ export async function loadSettings(id: number, fetchRemote: () => Promise<Settin
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "src/db/batch.ts", lineRange: [5, 10], minSeverity: "high", keywords: ["release", "finally", "leak", "rollback"] }],
+    expectedFindings: [{ path: "src/db/batch.ts", lineRange: [5, 10], minSeverity: "high", keywords: ["release", "finally", "leak", "rollback"],
+      impactTerms: ["skip", "leak", "exhaust", "never", "failure", "throws", "not released"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/db/batch.ts", line: 5, severity: "high", body: "`client.release()` and rollback are skipped on query failure, leaking the pool client." }],
   },
@@ -342,7 +405,9 @@ export async function loadSettings(id: number, fetchRemote: () => Promise<Settin
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "health/probe.go", lineRange: [9, 13], minSeverity: "medium", keywords: ["resp.Body", "Close", "defer", "leak"] }],
+    expectedFindings: [{ path: "health/probe.go", lineRange: [9, 13], minSeverity: "medium", keywords: ["resp.Body", "Close", "defer", "leak"],
+      impactTerms: ["leak", "non-200", "early", "before", "never", "not closed"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "health/probe.go", line: 11, severity: "medium", body: "`defer resp.Body.Close()` runs after returning on non-200 status, leaking sockets." }],
   },
@@ -360,7 +425,9 @@ export async function loadSettings(id: number, fetchRemote: () => Promise<Settin
 `,
       ),
     ]),
-    expectedFindings: [{ path: "eval_tools/tags.py", lineRange: [1, 4], minSeverity: "medium", keywords: ["mutable", "default", "shared", "existing"] }],
+    expectedFindings: [{ path: "eval_tools/tags.py", lineRange: [1, 4], minSeverity: "medium", keywords: ["mutable", "default", "shared", "existing"],
+      impactTerms: ["leak", "across", "previous", "reuse", "shares", "retains", "persist"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "eval_tools/tags.py", line: 2, severity: "medium", body: "Mutable default `existing: list[str] = []` leaks state across calls; default to `None`." }],
   },
@@ -377,7 +444,9 @@ export async function loadSettings(id: number, fetchRemote: () => Promise<Settin
  }`,
       ),
     ]),
-    expectedFindings: [{ path: "src/runtime/slice.ts", lineRange: [5, 7], minSeverity: "medium", keywords: ["off-by-one", "exclusive", "slice", "last line", "end - 1"] }],
+    expectedFindings: [{ path: "src/runtime/slice.ts", lineRange: [5, 7], minSeverity: "medium", keywords: ["off-by-one", "exclusive", "slice", "last line", "end - 1"],
+      impactTerms: ["drop", "miss", "omit", "exclude", "truncate", "skip", "off-by-one"]
+    }],
     maxAllowedFalsePositives: 0,
     offlineCandidates: [{ path: "src/runtime/slice.ts", line: 6, severity: "medium", body: "`lines.slice(start - 1, end - 1)` drops the inclusive `end` line due to exclusive slice upper bound." }],
   },

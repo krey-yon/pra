@@ -6,6 +6,7 @@ import { buildRepoMetadata, writeEvalReport, type EvalReportV2 } from "./report.
 
 const report: EvalReportV2 = {
   schemaVersion: 2,
+  identity: "a".repeat(64),
   datasetId: "strivon-curated-pr-v1",
   datasetHash: "hash",
   adversarialDatasetHash: "adv-hash",
@@ -14,6 +15,9 @@ const report: EvalReportV2 = {
   runtime: { nodeVersion: "v24.0.0", epochs: 3, seed: 7 },
   specs: [
     {
+      valid: true,
+      coverage: { requested: 0, scored: 0, errors: 0, excludedCases: 0 },
+      attempts: [],
       model: {
         provider: "offline",
         modelId: "offline-candidates",

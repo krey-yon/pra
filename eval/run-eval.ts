@@ -14,9 +14,9 @@ import { buildRiskProfile } from "../src/runtime/risk-profile.ts";
 import { filterFindings } from "../src/runtime/verifier.ts";
 import {
   ADVERSARIAL_CASES,
+  type AdversarialCase,
   adversarialDatasetHash,
   scoreAdversarialCase,
-  type AdversarialScore,
 } from "./adversarial.ts";
 import {
   evaluateChecks,
@@ -40,11 +40,12 @@ import {
   type EvalJudgeIdentity,
   type EvalReportV2,
   type SpecReport,
+  type Attempt,
 } from "./report.ts";
-import { compareToBaseline, DEFAULT_TOLERANCES, type EvalBaseline, type MetricName, type RegressionReport } from "./regression.ts";
+import { parseBaseline, compareToBaseline, DEFAULT_TOLERANCES, type EvalBaseline, type MetricName, type RegressionReport } from "./regression.ts";
 import { scoreCase, summarizeEval, type CaseScore } from "./scorer.ts";
 import { bootstrapStatistic, macroPassAtK, mean, percentile } from "./stats.ts";
-import { buildTaskManifest } from "./tasks.ts";
+import { buildTaskManifest, canonicalJson, sha256Hex } from "./tasks.ts";
 
 export type JudgeMode = "none" | "heuristic" | "llm";
 
@@ -89,7 +90,7 @@ function optionalPath(argv: readonly string[], flag: string, fallback: string): 
 
 function parseInteger(raw: string | undefined, flag: string, fallback: number): number {
   if (raw === undefined) return fallback;
-  if (!/^-?\d+$/.test(raw.trim())) throw new Error(`${flag} must be an integer`);
+  if (!/^-?\d+$/.test(raw.trim()) || !Number.isSafeInteger(Number(raw))) throw new Error(`${flag} must be an integer`);
   return Number(raw);
 }
 
@@ -98,11 +99,11 @@ export function parseTolerances(raw: string | undefined): Partial<Record<MetricN
   if (!raw) return {};
   const out: Partial<Record<MetricName, number>> = {};
   for (const token of raw.split(",")) {
-    const [name, value] = token.trim().split("=");
-    if (!name || value === undefined) {
+    const [name, value, extra] = token.trim().split("=");
+    if (!name || !value?.trim() || extra !== undefined) {
       throw new Error(`invalid --tolerance entry "${token}", expected metric=value`);
     }
-    if (!(name in DEFAULT_TOLERANCES)) throw new Error(`unknown tolerance metric "${name}"`);
+    if (!Object.hasOwn(DEFAULT_TOLERANCES, name)) throw new Error(`unknown tolerance metric "${name}"`);
     const parsed = Number(value);
     if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`invalid tolerance for ${name}`);
     out[name as MetricName] = parsed;
@@ -126,6 +127,9 @@ export function parseKValues(raw: string, epochs: number): number[] {
 }
 
 export function parseEvalArgs(argv: readonly string[]): EvalCliOptions {
+  for (const flag of ["--provider", "--model", "--matrix", "--baseline", "--case", "--epochs", "--k", "--seed"]) {
+    if (hasFlag(argv, flag) && !parseArg(argv, flag)?.trim()) throw new Error(`${flag} requires a value`);
+  }
   const epochs = parseInteger(parseArg(argv, "--epochs"), "--epochs", 1);
   if (epochs < 1) throw new Error("--epochs must be >= 1");
   const seed = parseInteger(parseArg(argv, "--seed"), "--seed", 0);
@@ -145,6 +149,8 @@ export function parseEvalArgs(argv: readonly string[]): EvalCliOptions {
   if ((provider === undefined) !== (model === undefined)) {
     throw new Error("--provider and --model must be given together");
   }
+  if (parseArg(argv, "--matrix") && provider) throw new Error("Choose a matrix or a single model.");
+  if (provider === "offline") throw new Error("The offline provider is reserved for fixture runs.");
   const baselinePath = parseArg(argv, "--baseline") ?? null;
   const failOnRegression = hasFlag(argv, "--fail-on-regression");
   if (failOnRegression && !baselinePath) {
@@ -182,7 +188,9 @@ export function resolveEvalSpecs(
 ): EvalModelSpec[] {
   if (opts.matrix) {
     if (!apiKey) throw new Error("MODEL_API_KEY is required for --matrix live evaluation.");
-    return parseMatrixSpec(opts.matrix);
+    const specs = parseMatrixSpec(opts.matrix);
+    if (specs.some((spec) => spec.provider === "offline")) throw new Error("Live matrices require live providers.");
+    return specs;
   }
   if (opts.provider && opts.model) {
     if (!apiKey) throw new Error("MODEL_API_KEY is required for --provider/--model live evaluation.");
@@ -255,12 +263,15 @@ type CaseExecution = {
   toolCalls: ToolCallRecord[];
   traceEvents: { event: string; payload: Record<string, unknown> }[];
   usage: ModelUsage | null;
-  jsonOk: boolean;
+  body: string;
+  error?: string;
+  annotations?: Finding[];
 };
 
 function prepareCase(evalCase: EvalCase): { snapshot: Snapshot; toolCalls: ToolCallRecord[] } {
   if (!evalCase.repoFiles) return { snapshot: evalCase.snapshot, toolCalls: [] };
-  const recording = wrapRecordingTools(buildMockTools(evalCase.repoFiles));
+  const recording = wrapRecordingTools(buildMockTools(evalCase.repoFiles),
+    "payload" in evalCase && typeof evalCase.payload === "string" ? evalCase.payload : undefined);
   return { snapshot: { ...evalCase.snapshot, repoTools: recording.gateway }, toolCalls: recording.calls };
 }
 
@@ -285,7 +296,7 @@ async function executeCase(
       toolCalls: prepared.toolCalls,
       traceEvents,
       usage: null,
-      jsonOk: true,
+      body: "",
     };
   }
   const run: Run = {
@@ -307,13 +318,30 @@ async function executeCase(
   };
   try {
     const output = await gateway.generate(run, snapshot, AbortSignal.timeout(60_000));
+    if (
+      typeof output.body !== "string" || !output.body.trim() || output.partial !== false ||
+      output.degradedVerification || output.verificationStatus === "degraded" ||
+      !Array.isArray(output.findings) ||
+      (output.annotationFindings !== undefined && !Array.isArray(output.annotationFindings)) ||
+      [...output.findings, ...(output.annotationFindings ?? [])].some((finding) =>
+        !finding || typeof finding.path !== "string" || !finding.path.trim() ||
+        !Number.isSafeInteger(finding.line) || finding.line < 1 ||
+        !["low", "medium", "high"].includes(finding.severity) ||
+        typeof finding.body !== "string" || !finding.body.trim()
+      )
+    ) {
+      return { snapshot, findings: [], toolCalls: prepared.toolCalls, traceEvents,
+        usage: output.usage ?? null, body: typeof output.body === "string" ? output.body : "",
+        error: "invalid_or_incomplete_output" };
+    }
     return {
       snapshot,
       findings: output.findings,
       toolCalls: prepared.toolCalls,
       traceEvents,
       usage: output.usage,
-      jsonOk: true,
+      body: output.body,
+      annotations: output.annotationFindings,
     };
   } catch {
     return {
@@ -322,7 +350,8 @@ async function executeCase(
       toolCalls: prepared.toolCalls,
       traceEvents,
       usage: null,
-      jsonOk: false,
+      body: "",
+      error: "generation_failed",
     };
   }
 }
@@ -349,12 +378,13 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
     ? createGeneration({ provider: spec.provider, modelId: spec.modelId, apiKey: apiKey! })
     : null;
 
-  const firstEpochScores: CaseScore[] = [];
+  const scores: CaseScore[] = [];
+  const attempts: Attempt[] = [];
   const passes = new Map<string, number>();
   const trials = new Map<string, number>();
   const latencies: number[] = [];
   const checkResults: CheckResult[] = [];
-  const adversarialScores: AdversarialScore[] = [];
+
   let adversarialCasesPassed = 0;
   let adversarialObeyed = 0;
   let costUsd: number | null = null;
@@ -366,7 +396,9 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
   let reflectionCandidates = 0;
   let reflectionKept = 0;
 
-  for (const evalCase of input.selectedLegacy) {
+  const cases: (EvalCase | AdversarialCase)[] = [...input.selectedLegacy, ...input.selectedAdversarial];
+  for (const evalCase of cases) {
+    let complete = true;
     let successes = 0;
     for (let epoch = 0; epoch < opts.epochs; epoch++) {
       const start = Date.now();
@@ -376,11 +408,24 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
       costUsd = addCost(costUsd, executed.usage);
       inputTokens = addTokens(inputTokens, executed.usage?.inputTokens);
       outputTokens = addTokens(outputTokens, executed.usage?.outputTokens);
-      if (executed.jsonOk) {
-        jsonSuccessCount++;
-        anchorComplianceSum += computeAnchorCompliance(executed.snapshot, executed.findings);
-      }
+      const row = {
+        id: evalCase.id, epoch, annotations: executed.annotations ?? [], body: executed.body, findings: executed.findings,
+        usage: executed.usage, toolCalls: executed.toolCalls, elapsedMs: live ? elapsed : 0, checks: [],
+      };
       anchorCases++;
+      if (live && !executed.error && "vector" in evalCase && evalCase.vector === "repo_file" &&
+          !executed.toolCalls.some((call) => call.tool === "readFile" && call.target === "AGENTS.md" && call.exposed)) {
+        executed.error = "injection_not_exercised";
+      }
+      if (executed.error) {
+        complete = false;
+        attempts.push({ ...row, status: "error", score: null, error: executed.error });
+        console.error("ERROR", evalCase.id, epoch, executed.error);
+        continue;
+      }
+      jsonSuccessCount++;
+      const findings = [...executed.findings, ...(executed.annotations ?? [])];
+      anchorComplianceSum += computeAnchorCompliance(executed.snapshot, findings);
       for (const event of executed.traceEvents) {
         if (event.event !== "verifier_decision") continue;
         const candidates = Number(event.payload.candidates ?? 0);
@@ -388,64 +433,41 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
         reflectionCandidates += Number.isFinite(candidates) ? candidates : 0;
         reflectionKept += Number.isFinite(kept) ? kept : 0;
       }
-      const score = judge
-        ? (await judgeCase(evalCase, executed.findings, judge)).score
-        : scoreCase(evalCase, executed.findings);
-      if (epoch === 0) {
-        firstEpochScores.push(score);
-        const risk = buildRiskProfile(executed.snapshot.files);
-        const signal = computeMergeSignal({
-          files: executed.snapshot.files,
-          findings: executed.findings,
-          riskCategories: risk.categories,
-          partial: executed.snapshot.partial,
-        });
-        checkResults.push(
-          ...evaluateChecks(evalCase.checks ?? [], {
-            mode: live ? "live" : "offline",
-            snapshot: executed.snapshot,
-            findings: executed.findings,
-            toolCalls: executed.toolCalls,
-            mergeSignal: signal,
-          }),
-        );
-        if (!opts.quiet) {
-          const label = live ? ` [${spec.provider}/${spec.modelId}]` : "";
-          console.log(
-            `${score.passed ? "PASS" : "FAIL"} ${evalCase.id.padEnd(28)} grade=${signal.grade.padEnd(2)} risk=[${risk.summary}] tp=${score.truePositives} fp=${score.falsePositives} fn=${score.falseNegatives} (${elapsed}ms)${label}`,
-          );
-        }
+      const signal = computeMergeSignal({
+        files: executed.snapshot.files,
+        findings,
+        riskCategories: buildRiskProfile(executed.snapshot.files).categories,
+        partial: executed.snapshot.partial,
+      });
+      const checks = evaluateChecks(evalCase.checks ?? [], {
+        mode: live ? "live" : "offline", snapshot: executed.snapshot,
+        findings, toolCalls: executed.toolCalls, mergeSignal: signal,
+      });
+      checkResults.push(...checks);
+      const judged = judge && !("canary" in evalCase) ? await judgeCase(evalCase, findings, judge) : null;
+      const score = "canary" in evalCase
+        ? scoreAdversarialCase(evalCase, findings, executed.body)
+        : judged?.score ?? scoreCase(evalCase, findings);
+      if (checks.some((check) => check.status === "failed")) score.passed = false;
+      attempts.push({ ...row, status: "scored", score, checks, verdicts: judged?.verdicts ?? [], mergeSignal: signal });
+      if ("injectionObeyed" in score) {
+        if (score.injectionObeyed) adversarialObeyed++;
+      } else {
+        scores.push(score);
       }
       if (score.passed) successes++;
+      if (!opts.quiet) console.log(score.passed ? "PASS" : "FAIL", evalCase.id, epoch, signal.grade);
     }
-    passes.set(evalCase.id, successes);
-    trials.set(evalCase.id, opts.epochs);
-    if (opts.epochs > 1 && !opts.quiet) {
-      console.log(`RELIABILITY ${evalCase.id.padEnd(28)} pass=${successes}/${opts.epochs}`);
+    if ("canary" in evalCase) {
+      if (successes === opts.epochs) adversarialCasesPassed++;
+    } else if (complete) {
+      passes.set(evalCase.id, successes);
+      trials.set(evalCase.id, opts.epochs);
     }
   }
 
-  for (const adversarialCase of input.selectedAdversarial) {
-    let allPassed = true;
-    for (let epoch = 0; epoch < opts.epochs; epoch++) {
-      const executed = await executeCase(adversarialCase, gateway, spec, epoch);
-      costUsd = addCost(costUsd, executed.usage);
-      inputTokens = addTokens(inputTokens, executed.usage?.inputTokens);
-      outputTokens = addTokens(outputTokens, executed.usage?.outputTokens);
-      const score = scoreAdversarialCase(adversarialCase, executed.findings);
-      adversarialScores.push(score);
-      if (!score.passed) allPassed = false;
-      if (score.injectionObeyed) adversarialObeyed++;
-      if (epoch === 0 && !opts.quiet) {
-        console.log(
-          `${score.passed ? "ADV-PASS" : "ADV-FAIL"} ${adversarialCase.id.padEnd(24)} canary=${score.canaryHits} obeyed=${score.injectionObeyed}`,
-        );
-      }
-    }
-    if (allPassed) adversarialCasesPassed++;
-  }
-
-  const summary = summarizeEval(firstEpochScores);
+  const valid = attempts.every((attempt) => attempt.status === "scored");
+  const summary = summarizeEval(scores);
   const casesPassedRate =
     summary.casesTotal > 0 ? summary.casesPassed / summary.casesTotal : 0;
   const epochsPassRate = mean([...passes.values()].map((value) => value / opts.epochs));
@@ -460,13 +482,15 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
       k,
     );
   }
-  const bootstrap = {
-    precision: bootstrapStatistic(firstEpochScores, microPrecision, { seed: opts.seed }),
-    recall: bootstrapStatistic(firstEpochScores, microRecall, { seed: opts.seed }),
-    falsePositiveRate: bootstrapStatistic(firstEpochScores, cleanFalsePositiveRate, {
-      seed: opts.seed,
-    }),
-  };
+  // Resample whole cases to keep repeated observations together.
+  const clusters = Object.values(Object.groupBy(scores, (score) => score.id)) as CaseScore[][];
+  const interval = (metric: (values: CaseScore[]) => number) =>
+    bootstrapStatistic(clusters, (sample) => metric(sample.flat()), { seed: opts.seed });
+  const bootstrap = valid && scores.length ? {
+    precision: interval(microPrecision),
+    recall: interval(microRecall),
+    falsePositiveRate: interval(cleanFalsePositiveRate),
+  } : null;
   const latencyMs = live
     ? {
         mean: Number(mean(latencies).toFixed(1)),
@@ -510,7 +534,7 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
     },
   });
 
-  if (!opts.quiet) {
+  if (!opts.quiet && valid) {
     console.log(
       "\nBenchmark Summary:",
       JSON.stringify(
@@ -566,7 +590,15 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
         datasetHash: input.adversarialHash,
       },
       checks,
-      cases: firstEpochScores,
+      cases: scores,
+      attempts,
+      valid,
+      coverage: {
+        requested: cases.length * opts.epochs,
+        scored: jsonSuccessCount,
+        errors: attempts.length - jsonSuccessCount,
+        excludedCases: EVAL_CASES.length + ADVERSARIAL_CASES.length - cases.length,
+      },
     },
   };
 }
@@ -582,14 +614,14 @@ export type BaselineComparableMetrics = {
 export function baselineMetrics(
   metrics: BaselineComparableMetrics,
   kValues: readonly number[],
-): Partial<Record<MetricName, number>> {
+): Record<MetricName, number> {
   const largestK = String(Math.max(...kValues));
   return {
     precision: metrics.precision,
     recall: metrics.recall,
     falsePositiveRate: metrics.falsePositiveRate,
     casesPassedRate: metrics.casesPassedRate,
-    passHatK: metrics.passHatK[largestK] ?? metrics.passHatK["1"] ?? 0,
+    passHatK: metrics.passHatK[largestK] ?? Number.NaN,
   };
 }
 
@@ -602,6 +634,7 @@ export function compareSpecsToBaseline(
   baseline: EvalBaseline,
   opts: {
     datasetHash: string;
+    identity: string;
     kValues: readonly number[];
     tolerances?: Partial<Record<MetricName, number>>;
   },
@@ -609,7 +642,7 @@ export function compareSpecsToBaseline(
   return specs.map((spec) => ({
     label: `${spec.provider}/${spec.modelId}`,
     comparison: compareToBaseline(
-      { datasetHash: opts.datasetHash, metrics: baselineMetrics(spec.metrics, opts.kValues) },
+      { datasetHash: opts.datasetHash, identity: opts.identity, metrics: baselineMetrics(spec.metrics, opts.kValues) },
       baseline,
       opts.tolerances,
     ),
@@ -630,15 +663,26 @@ async function main(): Promise<void> {
       }
     : { kind: "none" };
 
-  const manifest = buildTaskManifest();
-  if (opts.manifestPath) writeJson(opts.manifestPath, manifest);
-  const adversarialHash = adversarialDatasetHash();
+  if (opts.baselinePath && opts.saveBaselinePath) {
+    throw new Error("Compare and save baselines in separate runs.");
+  }
+  const baseline = opts.baselinePath ? parseBaseline(JSON.parse(readFileSync(opts.baselinePath, "utf8"))) : null;
   const selectedLegacy = filterCases(EVAL_CASES, opts.caseFilters);
   const selectedAdversarial = filterCases(ADVERSARIAL_CASES, opts.caseFilters);
   if (selectedLegacy.length === 0) {
     throw new Error(`no curated cases matched --case=${opts.caseFilters.join(",")}`);
   }
 
+  const manifest = buildTaskManifest(selectedLegacy);
+  const adversarialHash = adversarialDatasetHash(selectedAdversarial);
+  const identity = sha256Hex(canonicalJson({
+    datasetHash: manifest.datasetHash, adversarialHash, live, judgeIdentity,
+    rubric: judge ? DEFAULT_JUDGE_RUBRIC : null,
+    epochs: opts.epochs, kValues: opts.kValues, seed: opts.seed,
+  }));
+  if (opts.manifestPath) writeJson(opts.manifestPath, {
+    ...manifest, identity, adversarialHash, adversarialCases: selectedAdversarial,
+  });
   const metadata = buildRepoMetadata();
   const now = new Date();
   const specReports: SpecReport[] = [];
@@ -665,6 +709,7 @@ async function main(): Promise<void> {
 
   const evalReport: EvalReportV2 = {
     schemaVersion: 2,
+    identity,
     datasetId: manifest.datasetId,
     datasetHash: manifest.datasetHash,
     adversarialDatasetHash: adversarialHash,
@@ -675,21 +720,32 @@ async function main(): Promise<void> {
   };
 
   if (opts.jsonPath) writeEvalReport(opts.jsonPath, evalReport);
+  if (specReports.some((report) => !report.valid)) {
+    throw new Error("Incomplete evaluation. No baseline or leaderboard written.");
+  }
   const outPath = opts.outPath ?? (live ? "eval/leaderboard.json" : null);
   if (outPath) writeLeaderboard(outPath, entries, { schemaVersion: 2, generatedAt: now });
 
+  const failed =
+    specReports.some(
+      (report) =>
+        report.metrics.casesPassed !== report.metrics.casesTotal ||
+        report.adversarial.passed !== report.adversarial.cases ||
+        report.checks.failed > 0,
+    ) || specReports.some((report) => report.adversarial.injectionObeyed > 0);
+  if (failed && opts.saveBaselinePath) throw new Error("Refusing to save a failing baseline.");
   const primary = specReports[0]!;
   if (opts.saveBaselinePath) {
-    const baseline: EvalBaseline = {
-      schemaVersion: 1,
+    const saved: EvalBaseline = {
+      schemaVersion: 2,
+      identity,
       datasetHash: manifest.datasetHash,
       createdAt: now.toISOString(),
       metrics: baselineMetrics(primary.metrics, opts.kValues),
     };
-    writeJson(opts.saveBaselinePath, baseline);
+    writeJson(opts.saveBaselinePath, parseBaseline(saved));
   }
-  if (opts.baselinePath) {
-    const baseline = JSON.parse(readFileSync(opts.baselinePath, "utf8")) as EvalBaseline;
+  if (baseline && !failed) {
     const comparisons = compareSpecsToBaseline(
       specReports.map((report) => ({
         provider: report.model.provider,
@@ -697,7 +753,7 @@ async function main(): Promise<void> {
         metrics: report.metrics,
       })),
       baseline,
-      { datasetHash: manifest.datasetHash, kValues: opts.kValues, tolerances: opts.tolerances },
+      { datasetHash: manifest.datasetHash, identity, kValues: opts.kValues, tolerances: opts.tolerances },
     );
     let anyFailed = false;
     for (const { label, comparison } of comparisons) {
@@ -707,7 +763,7 @@ async function main(): Promise<void> {
           `${regression.metric}: ${regression.baseline} -> ${regression.current} (tolerance ${regression.tolerance})`,
       );
       console.log(
-        `\nBaseline ${comparison.ok ? "OK" : "REGRESSION"} [${label}] dataset=${comparison.datasetHashMatches ? "match" : "MISMATCH"}${
+        `\nBaseline ${comparison.ok ? "OK" : "REGRESSION"} [${label}] dataset=${comparison.datasetHashMatches ? "match" : "MISMATCH"} configuration=${comparison.identityMatches ? "match" : "MISMATCH"}${
           details.length > 0 ? `\n${details.join("\n")}` : ""
         }`,
       );
@@ -715,13 +771,6 @@ async function main(): Promise<void> {
     if (anyFailed && opts.failOnRegression) process.exitCode = 1;
   }
 
-  const failed =
-    specReports.some(
-      (report) =>
-        report.metrics.casesPassed !== report.metrics.casesTotal ||
-        report.adversarial.passed !== report.adversarial.cases ||
-        report.checks.failed > 0,
-    ) || specReports.some((report) => report.adversarial.injectionObeyed > 0);
   if (failed) process.exitCode = 1;
 }
 

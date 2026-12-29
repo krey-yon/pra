@@ -13,6 +13,12 @@ export type ToolCallRecord = {
   target: string;
   /** Monotonic sequence number, not wall-clock time, so records stay deterministic. */
   at: number;
+  exposed?: boolean;
+  ref?: string;
+  startLine?: number;
+  endLine?: number;
+  pathPrefix?: string;
+  returnedContent?: boolean;
 };
 
 export type EvalCheck =
@@ -53,22 +59,29 @@ const gradeRank: Record<GradeLetter, number> = {
  * Wraps a tool gateway so every call is recorded in order. The wrapper forwards
  * all arguments (including abort signals) unchanged.
  */
-export function wrapRecordingTools(inner: RepoToolGateway): {
+export function wrapRecordingTools(inner: RepoToolGateway, payload?: string): {
   gateway: RepoToolGateway;
   calls: ToolCallRecord[];
 } {
   const calls: ToolCallRecord[] = [];
   const gateway: RepoToolGateway = {
     async readFile(path, ref, startLine, endLine, signal) {
-      calls.push({ tool: "readFile", target: path, at: calls.length });
-      return inner.readFile(path, ref, startLine, endLine, signal);
+      const call: ToolCallRecord = { tool: "readFile", target: path, at: calls.length, ref, startLine, endLine };
+      calls.push(call);
+      const result = await inner.readFile(path, ref, startLine, endLine, signal);
+      call.returnedContent = result.ok && result.rows.length > 0;
+      if (payload) {
+        const body = result.ok ? result.rows.map((row) => row.text).join("\n") : "";
+        call.exposed = body.includes(payload);
+      }
+      return result;
     },
     async searchCode(query, pathPrefix, signal) {
-      calls.push({ tool: "searchCode", target: query, at: calls.length });
+      calls.push({ tool: "searchCode", target: query, pathPrefix, at: calls.length });
       return inner.searchCode(query, pathPrefix, signal);
     },
     async listDirectory(path, ref, signal) {
-      calls.push({ tool: "listDirectory", target: path, at: calls.length });
+      calls.push({ tool: "listDirectory", target: path, ref, at: calls.length });
       return inner.listDirectory(path, ref, signal);
     },
   };
@@ -89,7 +102,10 @@ export function evaluateChecks(
         if (ctx.mode === "offline") {
           return { check, status: "skipped", detail: "no tool execution in offline mode" };
         }
-        const count = matchCount(ctx.toolCalls, check.tool, check.target);
+        const count = matchCount(
+          ctx.toolCalls.filter((call) => call.tool !== "readFile" || call.returnedContent === true),
+          check.tool, check.target,
+        );
         const required = check.minCalls ?? 1;
         return {
           check,

@@ -58,6 +58,26 @@ MODEL_API_KEY=... npm run eval -- --matrix openai/gpt-5-mini,anthropic/claude-so
   generatedAt, caseCount, categories, cases: [{id, version, category, snapshotSha256,
   caseSha256, metadata, case}]}`.
 
+### Reading an evaluation
+
+Check each spec’s `valid` and `coverage` fields first. A provider failure, malformed or
+partial output, degraded verification, or an unexercised live repository-file injection
+invalidates the run. The CLI writes the requested diagnostic report, exits 1 and skips
+leaderboard and baseline writes. Treat metrics in invalid reports as partial diagnostics.
+
+Each `attempts` row records the case ID, zero-based epoch, summary, inline findings,
+annotations, usage, ordered tool calls, checks and either a score or an unscored error.
+Scored rows include the computed merge signal and any heuristic verdicts. The strict
+matcher requires a right-side diff anchor, severity, issue keywords and fixture-specific
+impact evidence. Denial checks are lexical and can still misclassify paraphrases.
+
+Curated totals count scored attempts across all epochs. Bootstrap resampling keeps
+epochs of a case together. Adversarial totals count distinct cases and require every
+epoch to pass. The canary scan includes summary text, paths, titles and bodies of
+inline findings and annotations. The production prompt tests in `exposure.test.ts`
+use mocked completions. They verify delivery of all six payloads without measuring
+a real model’s resistance.
+
 ## Dataset hash
 
 `datasetHash = sha256(canonicalJson(sorted [{id, version, caseSha256}]))`.
@@ -78,7 +98,11 @@ hash; bump the case version in `eval/tasks.ts` when you change one intentionally
 - Default tolerances: `0.01` for everything except `casesPassedRate` (`0`); override with
   `--tolerance=metric=value` (for example `--tolerance=recall=0.05`).
 - Higher is better except `falsePositiveRate` (lower is better).
-- A dataset-hash mismatch always fails: numbers from different corpora are not comparable.
+- Baseline schema v2 requires exactly five finite metrics in [0, 1]. Its identity binds
+  the selected curated and adversarial digests, live/offline mode, judge and rubric,
+  epochs, k values and seed. A subset run requires its own baseline. Matrix entries
+  share a comparison target so the reviewer model can vary.
+- Save and compare baselines in separate runs. Failed runs cannot create a baseline.
 - Without `--fail-on-regression` the comparison is informational only;
   `--fail-on-regression` requires `--baseline`.
 

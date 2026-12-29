@@ -57,7 +57,7 @@ test("scoreCaseWithRubric allows structured semantic matches beyond strict deter
       state: "open",
       isFork: false,
       draft: false,
-      files: [],
+      files: [{ path: "src/a.ts", patch: "", changedLines: [14], hunkRightLines: [10, 11, 12, 13, 14], status: "modified" }],
       partial: false,
       trustedInstructions: "",
     },

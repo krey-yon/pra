@@ -27,13 +27,32 @@ export type EvalModelIdentity = {
   judge: EvalJudgeIdentity;
 };
 
+export type Attempt = {
+  id: string;
+  epoch: number;
+  body: string;
+  annotations: import("../src/execution/contracts.ts").Finding[];
+  findings: import("../src/execution/contracts.ts").Finding[];
+  toolCalls: import("./checks.ts").ToolCallRecord[];
+  checks: import("./checks.ts").CheckResult[];
+  usage: import("../src/execution/contracts.ts").ModelUsage | null;
+  elapsedMs: number;
+} & (
+  | { status: "error"; error: string; score: null }
+  | { status: "scored"; verdicts: import("./judge.ts").JudgeVerdict[];
+      mergeSignal: import("../src/runtime/merge-signal.ts").MergeSignal; score: CaseScore | import("./adversarial.ts").AdversarialScore }
+);
+
 export type SpecReport = {
+  attempts: Attempt[];
+  valid: boolean;
+  coverage: { requested: number; scored: number; errors: number; excludedCases: number };
   model: EvalModelIdentity;
   metrics: EvalSummary & {
     casesPassedRate: number;
     epochsPassRate: number;
     passHatK: Record<string, number>;
-    bootstrap: { precision: Interval; recall: Interval; falsePositiveRate: Interval };
+    bootstrap: null | { precision: Interval; recall: Interval; falsePositiveRate: Interval };
   };
   latencyMs: { mean: number; p50: number; p95: number };
   costUsd: number | null;
@@ -44,6 +63,7 @@ export type SpecReport = {
 
 export type EvalReportV2 = {
   schemaVersion: 2;
+  identity: string;
   datasetId: string;
   datasetHash: string;
   adversarialDatasetHash: string;

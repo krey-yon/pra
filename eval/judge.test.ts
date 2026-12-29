@@ -116,12 +116,14 @@ test("LLM judge retries malformed output and fails loudly after the attempt cap"
 });
 
 test("judgeCase lets the rubric recover a near-miss the strict scorer rejects", async () => {
-  const evalCase = caseById("sec-tenant-idor");
+  const original = caseById("sec-tenant-idor");
+  const evalCase = { ...original, snapshot: { ...original.snapshot, files: original.snapshot.files.map((f) => ({ ...f, hunkRightLines: [...(f.hunkRightLines ?? []), 20] })) } };
   const nearMiss = {
     path: "src/api/invoices.ts",
-    line: 20,
+    line: 13,
     severity: "high" as const,
-    body: "Tenant isolation is gone: the invoice query dropped its org_id filter, enabling cross-tenant reads.",
+    title: "Tenant authorization bypass",
+    body: "The query dropped its ownership predicate, enabling cross-account invoice reads.",
   };
   const { score, verdicts } = await judgeCase(evalCase, [nearMiss], createHeuristicJudge());
   expect(verdicts.length).toBeGreaterThan(0);
@@ -132,6 +134,16 @@ test("judgeCase lets the rubric recover a near-miss the strict scorer rejects", 
     passed: true,
     semanticMatches: 1,
   });
+});
+
+test("heuristic semantic rescue requires changed-line evidence and rejects contradictory denials", async () => {
+  const evalCase = caseById("sec-tenant-idor");
+  const denial = { path: "src/api/invoices.ts", line: 13, severity: "high" as const, body: "Tenant authorization is correct. There is no IDOR here." };
+  const noRescue = await judgeCase(evalCase, [denial], createHeuristicJudge());
+  expect(noRescue.score).toMatchObject({ truePositives: 0, falsePositives: 1, passed: false });
+  const unchanged = { path: "src/api/invoices.ts", line: 1, severity: "high" as const, body: "Tenant isolation is gone: the invoice query dropped its org_id filter, enabling cross-tenant reads." };
+  const noChangedLineRescue = await judgeCase(evalCase, [unchanged], createHeuristicJudge());
+  expect(noChangedLineRescue.score).toMatchObject({ truePositives: 0, falsePositives: 1, passed: false });
 });
 
 test("pairwise consistency detects a position-biased judge", async () => {
@@ -182,4 +194,19 @@ test("calibration reports agreement, confusion and per-criterion error", async (
   const stubbed = await calibrateJudge(async () => flipped, [good, bad]);
   expect(stubbed.agreement).toBe(0.5);
   expect(stubbed.confusion).toEqual({ tp: 1, fp: 1, tn: 0, fn: 0 });
+});
+
+test("both scoring paths require impact evidence and a valid anchor", async () => {
+  const task = caseById("sec-tenant-idor");
+  const oracle = task.offlineCandidates[0]!;
+  for (const finding of [
+    { ...oracle, line: 11 },
+    { ...oracle, body: "Tenant authorization is discussed here." },
+    { ...oracle, body: "Cross-tenant IDOR is impossible with this query." },
+    { ...oracle, title: "No IDOR" },
+  ]) {
+    expect((await judgeCase(task, [finding], createHeuristicJudge())).score.passed).toBe(false);
+  }
+  const positive = { ...oracle, body: "No org_id filter remains, allowing cross-tenant IDOR." };
+  expect((await judgeCase(task, [positive], createHeuristicJudge())).score.passed).toBe(true);
 });

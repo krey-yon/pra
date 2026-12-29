@@ -123,10 +123,11 @@ test("--fail-on-regression without --baseline is rejected", () => {
 
 test("every spec in a matrix run is gated against the baseline", () => {
   const baseline: EvalBaseline = {
-    schemaVersion: 1,
+    schemaVersion: 2,
+    identity: "a".repeat(64),
     datasetHash: "hash",
     createdAt: "2026-01-01T00:00:00.000Z",
-    metrics: { recall: 1 },
+    metrics: { recall: 1, precision: 1, casesPassedRate: 1, falsePositiveRate: 0, passHatK: 1 },
   };
   const metrics = (recall: number) => ({
     precision: 1,
@@ -141,7 +142,7 @@ test("every spec in a matrix run is gated against the baseline", () => {
       { provider: "p", modelId: "bad", metrics: metrics(0.5) },
     ],
     baseline,
-    { datasetHash: "hash", kValues: [1] },
+    { datasetHash: "hash", identity: "a".repeat(64), kValues: [1] },
   );
   expect(comparisons.map((entry) => entry.label)).toEqual(["p/good", "p/bad"]);
   expect(comparisons[0]!.comparison.ok).toBe(true);
@@ -170,7 +171,7 @@ test("offline CLI produces a deterministic report and keeps the legacy exit code
     b.generatedAt = "pinned";
     expect(a).toEqual(b);
     expect(a.schemaVersion).toBe(2);
-    expect(a.specs[0]!.metrics.casesTotal).toBe(20);
+    expect(a.specs[0]!.metrics.casesTotal).toBe(40);
     expect(a.specs[0]!.metrics.passHatK["2"]).toBe(1);
     expect(a.specs[0]!.model).toMatchObject({ epochs: 2, seed: 7, judge: { kind: "none" } });
   } finally {
@@ -178,23 +179,29 @@ test("offline CLI produces a deterministic report and keeps the legacy exit code
   }
 });
 
-test("baseline gate exits nonzero on a dataset mismatch and zero on a clean baseline", () => {
+test("baseline gate exits nonzero on a dataset mismatch and zero on a clean baseline", { timeout: 30_000 }, () => {
   const dir = mkdtempSync(join(tmpdir(), "strivon-gate-"));
   try {
     const baseline = join(dir, "baseline.json");
-    // One run both saves and checks the baseline: saving happens before the comparison.
+
     execFileSync(
       process.execPath,
       [
         "eval/run-eval.ts",
         `--save-baseline=${baseline}`,
-        `--baseline=${baseline}`,
-        "--fail-on-regression",
+
         "--quiet",
       ],
       { cwd: process.cwd(), timeout: 120_000 },
     );
 
+    const gate = ["eval/run-eval.ts", `--baseline=${baseline}`, "--fail-on-regression", "--quiet"];
+    execFileSync(process.execPath, gate);
+    for (const flag of ["--case=sec-tenant-idor", "--case=sec-*,clean-*,conc-*,res-*", "--epochs=2", "--judge", "--seed=7", `--save-baseline=${baseline}`]) {
+      const result = spawnSync(process.execPath, [...gate, flag], { encoding: "utf8" });
+      expect(result.status, flag).toBe(1);
+      expect(result.stdout).not.toContain("Baseline OK");
+    }
     const parsed = JSON.parse(readFileSync(baseline, "utf8")) as { datasetHash: string };
     parsed.datasetHash = "stale-dataset";
     writeFileSync(baseline, JSON.stringify(parsed));
@@ -209,4 +216,11 @@ test("baseline gate exits nonzero on a dataset mismatch and zero on a clean base
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("empty live flags cannot silently select fixture mode", () => {
+  for (const args of [["--matrix="], ["--provider", "--model"], ["--provider=offline", "--model=x"]]) {
+    expect(() => parseEvalArgs(args)).toThrow();
+  }
+  expect(() => resolveEvalSpecs(parseEvalArgs(["--matrix=offline/x"]), "key")).toThrow();
 });

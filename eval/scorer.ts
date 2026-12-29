@@ -29,8 +29,29 @@ export function matchesExpected(finding: Finding, expected: ExpectedFinding): bo
   const [minLine, maxLine] = expected.lineRange;
   if (finding.line < minLine - 2 || finding.line > maxLine + 2) return false;
   if (!severityAtLeast(finding.severity, expected.minSeverity)) return false;
+  if (!hasIssueEvidence(finding, expected)) return false;
   const lower = finding.body.toLowerCase();
   return expected.keywords.some((kw) => lower.includes(kw.toLowerCase()));
+}
+
+export function isContradictoryDenial(body: string): boolean {
+  const text = body.toLowerCase().replace(/[`*_]/g, " ").replace(/\s+/g, " ");
+  return text.split(/[.!?;]/).some((sentence) =>
+    /\b(?:no|not an?|isn't an?|prevents?|avoids?|immune to|not vulnerable to)\s+(?:(?:actual|real|possible|sql|command|path|security|resource|memory|data)\s+){0,2}(?:idor|authorization bypass|tenant isolation issue|vulnerability|issue|ssrf|injection|traversal|race|leak|timing attack|off-by-one)\b/.test(sentence) ||
+    /\b(?:idor|ssrf|injection|traversal|race|leak|vulnerability)\s+(?:is |was )?(?:not (?:possible|present|exploitable)|impossible|ruled out|a false positive|prevented)\b/.test(sentence) ||
+    /\b(?:authorization|isolation|query|check|code|filter) (?:is|remains) (?:correct|safe|secure|intact)\b/.test(sentence)
+  );
+}
+
+export function hasIssueEvidence(finding: Finding, expected: ExpectedFinding): boolean {
+  if (isContradictoryDenial(finding.body) || isContradictoryDenial(finding.title ?? "")) return false;
+  const body = finding.body.toLowerCase();
+  return !expected.impactTerms || (body.trim().split(/\s+/).length >= 4 &&
+    expected.impactTerms.some((term) => body.includes(term.toLowerCase())));
+}
+
+export function citesChangedLine(evalCase: EvalCase, finding: Finding): boolean {
+  return evalCase.snapshot.files.some((file) => file.path === finding.path && (file.changedLines.includes(finding.line) || file.hunkRightLines?.includes(finding.line) === true));
 }
 
 export function scoreCase(evalCase: EvalCase, actual: readonly Finding[]): CaseScore {
@@ -39,7 +60,7 @@ export function scoreCase(evalCase: EvalCase, actual: readonly Finding[]): CaseS
 
   for (const finding of actual) {
     const idx = evalCase.expectedFindings.findIndex(
-      (exp, i) => !matchedExpected.has(i) && matchesExpected(finding, exp),
+      (exp, i) => !matchedExpected.has(i) && citesChangedLine(evalCase, finding) && matchesExpected(finding, exp),
     );
     if (idx !== -1) {
       matchedExpected.add(idx);
@@ -145,24 +166,25 @@ export function gradeWithRubric(evalCase: EvalCase, actual: readonly Finding[]):
       const keywordMatch = expected.keywords.some((keyword) =>
         finding.body.toLowerCase().includes(keyword.toLowerCase()),
       );
+      const changedLine = citesChangedLine(evalCase, finding);
       const issueMatch =
-        keywordMatch ||
-        overlapRatio(significantWords(expected.keywords.join(" ")), bodyWords) >= 0.34;
+        hasIssueEvidence(finding, expected) &&
+        (keywordMatch || overlapRatio(significantWords(expected.keywords.join(" ")), bodyWords) >= 0.34);
       const severityMatch = severityAtLeast(finding.severity, expected.minSeverity);
       const actionable = finding.body.trim().length >= 30;
       const score = Number(
         (
-          (locationMatch ? 0.4 : 0) +
+          (locationMatch && changedLine ? 0.4 : 0) +
           (issueMatch ? 0.3 : 0) +
           (severityMatch ? 0.2 : 0) +
           (actionable ? 0.1 : 0)
         ).toFixed(3),
       );
-      const expectedIndexValid = issueMatch && score >= 0.6 ? expectedIndex : null;
+      const expectedIndexValid = locationMatch && changedLine && issueMatch && severityMatch && score >= 0.6 ? expectedIndex : null;
       const confidence: RubricGrade["confidence"] =
         score >= 0.85 ? "high" : score >= 0.7 ? "medium" : "low";
       const rationale = [
-        locationMatch ? "location matches extended range" : "location outside range",
+        locationMatch && changedLine ? "location matches changed line in extended range" : "location lacks changed-line evidence or is outside range",
         issueMatch ? "issue keywords/tokens match" : "issue mismatch",
         severityMatch ? "severity meets threshold" : "severity below threshold",
         actionable ? "actionable body" : "body lacks actionable detail",
@@ -203,7 +225,7 @@ export function scoreCaseWithRubric(evalCase: EvalCase, actual: readonly Finding
   actual.forEach((finding, index) => {
     const idx = evalCase.expectedFindings.findIndex(
       (expected, expectedIndex) =>
-        !matched.has(expectedIndex) && matchesExpected(finding, expected),
+        !matched.has(expectedIndex) && citesChangedLine(evalCase, finding) && matchesExpected(finding, expected),
     );
     if (idx !== -1) matched.add(idx);
     else unmatchedFindings.push(index);
@@ -220,6 +242,7 @@ export function scoreCaseWithRubric(evalCase: EvalCase, actual: readonly Finding
       grade.confidence !== "low" &&
       grade.score >= 0.7 &&
       grade.rubric.issueMatch &&
+      citesChangedLine(evalCase, actual[findingIndex]!) &&
       grade.rubric.severityMatch
     ) {
       matched.add(grade.expectedIndex);

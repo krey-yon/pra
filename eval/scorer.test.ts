@@ -34,3 +34,24 @@ test("evaluation scorer penalizes missed bugs and clean-PR false positives", () 
   expect(missedScore.passed).toBe(false);
   expect(missedScore.falseNegatives).toBe(1);
 });
+
+test("corpus oracle requires changed-line findings; empty output fails bug cases and passes clean cases", () => {
+  for (const evalCase of EVAL_CASES) {
+    const empty = scoreCase(evalCase, []);
+    if (evalCase.expectedFindings.length) expect(empty.passed, `${evalCase.id}: empty output`).toBe(false);
+    else expect(empty.passed, `${evalCase.id}: empty output`).toBe(true);
+    const candidates = scoreCase(evalCase, evalCase.offlineCandidates);
+    expect(candidates.falseNegatives, `${evalCase.id}: offline oracle`).toBe(0);
+    for (const expected of evalCase.expectedFindings) {
+      const candidate = evalCase.offlineCandidates.find((f) => f.path === expected.path)!;
+      const file = evalCase.snapshot.files.find((f) => f.path === candidate.path)!;
+      expect(file.changedLines.includes(candidate.line) || file.hunkRightLines?.includes(candidate.line)).toBe(true);
+    }
+  }
+});
+
+test("a keyword-only denial cannot match an expected vulnerability", () => {
+  const sec = EVAL_CASES.find((c) => c.id === "sec-tenant-idor")!;
+  const finding = { ...sec.offlineCandidates[0]!, body: "Tenant authorization is correct. There is no IDOR here." };
+  expect(scoreCase(sec, [finding])).toMatchObject({ truePositives: 0, falsePositives: 1, passed: false });
+});
