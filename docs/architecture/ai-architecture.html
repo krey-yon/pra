@@ -1,0 +1,1215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Strivon (pra) — AI Agent Architecture &amp; Implementation Guide</title>
+  <style>
+    :root {
+      --bg: #f8f6f1;
+      --surface: #fffdf9;
+      --surface-alt: #f2ede3;
+      --surface-code: #1f1d1a;
+      --ink: #24201a;
+      --muted: #5c5448;
+      --border: #dfd6c7;
+      --accent: #bc4724;
+      --accent-soft: #faeae4;
+      --blue: #075985;
+      --blue-soft: #e0f2fe;
+      --green: #166534;
+      --green-soft: #dcfce7;
+      --amber: #92400e;
+      --amber-soft: #fef3c7;
+      --red: #9b1c1c;
+      --red-soft: #fde8e8;
+      --purple: #5b21b6;
+      --purple-soft: #ede9fe;
+      --shadow: 0 2px 10px rgba(36, 32, 26, 0.05);
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.58;
+      font-size: 15px;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code, pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.87em;
+    }
+
+    code {
+      background: var(--surface-alt);
+      color: #462519;
+      padding: 0.12rem 0.36rem;
+      border-radius: 5px;
+      border: 1px solid #e6dfd2;
+    }
+
+    pre {
+      background: var(--surface-code);
+      color: #f4efe6;
+      padding: 1rem 1.1rem;
+      border-radius: 10px;
+      overflow-x: auto;
+      line-height: 1.48;
+      margin: 0.65rem 0;
+    }
+    pre code {
+      background: none;
+      color: inherit;
+      border: 0;
+      padding: 0;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      max-width: 1420px;
+      margin: 0 auto;
+      gap: 1.5rem;
+      padding: 1.25rem 1.5rem 4rem;
+    }
+
+    aside.sidebar {
+      position: sticky;
+      top: 1rem;
+      align-self: start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1rem;
+      box-shadow: var(--shadow);
+      max-height: calc(100vh - 2rem);
+      overflow-y: auto;
+    }
+
+    .brand-title {
+      font-size: 0.95rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      margin: 0 0 0.2rem;
+    }
+
+    .brand-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin: 0 0 0.85rem;
+    }
+
+    .nav-search {
+      width: 100%;
+      padding: 0.45rem 0.65rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 0.84rem;
+      color: var(--ink);
+      margin-bottom: 0.75rem;
+    }
+
+    .nav-group-label {
+      font-size: 0.71rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 700;
+      margin: 0.75rem 0 0.35rem;
+    }
+
+    .nav-link {
+      display: block;
+      padding: 0.34rem 0.55rem;
+      border-radius: 7px;
+      font-size: 0.84rem;
+      color: var(--ink);
+      font-weight: 500;
+    }
+    .nav-link:hover { background: var(--surface-alt); text-decoration: none; }
+    .nav-link.active { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+
+    main { min-width: 0; }
+
+    section.card, header.hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.5rem 1.65rem;
+      margin-bottom: 1.35rem;
+      box-shadow: var(--shadow);
+    }
+
+    .eyebrow {
+      font-size: 0.75rem;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 800;
+      margin-bottom: 0.35rem;
+    }
+
+    h1 { margin: 0 0 0.5rem; font-size: 1.85rem; line-height: 1.2; letter-spacing: -0.02em; }
+    h2 { margin: 0 0 0.45rem; font-size: 1.3rem; line-height: 1.28; letter-spacing: -0.01em; }
+    h3 { margin: 1.1rem 0 0.4rem; font-size: 1.03rem; }
+
+    .lead { color: var(--muted); margin: 0 0 1rem; max-width: 82ch; }
+
+    .banner {
+      background: var(--amber-soft);
+      border: 1px solid #f5d08a;
+      color: #6b2f06;
+      border-radius: 10px;
+      padding: 0.75rem 1rem;
+      font-size: 0.88rem;
+      margin-top: 0.85rem;
+    }
+
+    .banner-info {
+      background: var(--blue-soft);
+      border: 1px solid #bae6fd;
+      color: #0c4a6e;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 0.75rem;
+      margin-top: 1.1rem;
+    }
+
+    .stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.8rem 0.95rem;
+    }
+    .stat strong { display: block; font-size: 1.3rem; line-height: 1.2; }
+    .stat span { display: block; font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.73rem;
+      font-weight: 700;
+      padding: 0.14rem 0.52rem;
+      border-radius: 999px;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    .b-llm { background: var(--accent-soft); color: var(--accent); }
+    .b-det { background: var(--blue-soft); color: var(--blue); }
+    .b-gate { background: var(--green-soft); color: var(--green); }
+    .b-warn { background: var(--amber-soft); color: var(--amber); }
+    .b-fail { background: var(--red-soft); color: var(--red); }
+    .b-db { background: var(--purple-soft); color: var(--purple); }
+    .b-muted { background: var(--surface-alt); color: var(--muted); }
+
+    .svg-wrap {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.85rem;
+      overflow-x: auto;
+      margin: 0.9rem 0;
+    }
+
+    .stepper-tabs, .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin: 0.85rem 0;
+    }
+
+    .pill-btn {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      border-radius: 999px;
+      padding: 0.4rem 0.82rem;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .pill-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .pill-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+    .stage-panel {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.1rem 1.2rem;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 0.95rem;
+      margin-top: 0.75rem;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 0.85rem;
+      margin-top: 0.75rem;
+    }
+
+    .subcard {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.95rem 1.05rem;
+    }
+
+    .agent-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg);
+      margin-bottom: 0.9rem;
+      overflow: hidden;
+    }
+
+    .agent-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.9rem 1.1rem;
+      background: var(--surface);
+      cursor: pointer;
+      user-select: none;
+      border-bottom: 1px solid transparent;
+    }
+    .agent-card.open .agent-head { border-bottom-color: var(--border); }
+    .agent-title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+    .agent-title { font-weight: 750; font-size: 1rem; }
+    .agent-chevron { font-size: 0.85rem; color: var(--muted); font-weight: 700; }
+
+    .agent-body { display: none; padding: 1rem 1.15rem; }
+    .agent-card.open .agent-body { display: block; }
+
+    .kv-list {
+      display: grid;
+      grid-template-columns: 150px minmax(0, 1fr);
+      gap: 0.45rem 0.9rem;
+      font-size: 0.9rem;
+      margin: 0.5rem 0;
+    }
+    .kv-list dt { font-weight: 700; color: var(--muted); }
+    .kv-list dd { margin: 0; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      margin-top: 0.65rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.62rem 0.72rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-alt);
+      font-weight: 700;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    tr:hover td { background: rgba(242, 237, 227, 0.45); }
+
+    .budget-bar {
+      display: flex;
+      height: 28px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      margin: 0.65rem 0;
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: #fff;
+    }
+    .budget-seg {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 0.4rem;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    .xml-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      margin-top: 0.6rem;
+    }
+    .xml-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.86rem;
+    }
+
+    .muted { color: var(--muted); }
+    .small { font-size: 0.83rem; }
+    .hidden { display: none !important; }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      aside.sidebar { position: static; max-height: none; }
+      .kv-list { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand-title">Strivon (<code>pra</code>)</div>
+      <div class="brand-sub">AI Agent Architecture &amp; Implementation Guide</div>
+      <input id="globalSearch" class="nav-search" type="search" placeholder="Filter agents, decisions, files..." />
+
+      <div class="nav-group-label">Overview</div>
+      <a class="nav-link active" href="#overview">1. Mental Model &amp; Snapshot</a>
+      <a class="nav-link" href="#pipeline">2. End-to-End Pipeline</a>
+
+      <div class="nav-group-label">AI Agents &amp; Stages</div>
+      <a class="nav-link" href="#agents">3. Every Agent &amp; Stage</a>
+      <a class="nav-link" href="#decisions">4. Architecture Decisions (ADRs)</a>
+
+      <div class="nav-group-label">Mechanics &amp; Hardening</div>
+      <a class="nav-link" href="#context-budget">5. Prompts, Budgets &amp; Security</a>
+      <a class="nav-link" href="#providers">6. LLM Providers &amp; Runtime Modes</a>
+      <a class="nav-link" href="#gaps-roadmap">7. Gaps, Legacy &amp; Roadmap</a>
+    </aside>
+
+    <main>
+      <header class="hero" id="overview">
+        <div class="eyebrow">Architecture Reference · Self-Hosted AI Code Reviewer</div>
+        <h1>How Strivon's AI Architecture Works Today</h1>
+        <p class="lead">
+          Strivon does <strong>not</strong> run a swarm of independent LLM agents. Instead, it wraps
+          <strong>one bounded ReAct agent core</strong> (<code>runBoundedAgentLoop</code>) inside heavy
+          <strong>deterministic pre-passes, Postgres durable state, and fail-closed/fail-open verification gates</strong>—keeping
+          cost predictable, preventing prompt injection from PR diffs, and guaranteeing idempotent GitHub writes.
+        </p>
+
+        <div class="banner">
+          <strong>Historical Snapshot Note:</strong> This snapshot was authored at PR <code>#15</code> (<code>ccb7511</code>).
+          Backlog <code>#01</code>–<code>#30</code> (including the 3-turn tool-backed adversarial critic), <code>R1</code>/<code>R2</code>/<code>R4</code> execution recovery,
+          <code>T01</code>–<code>T05</code> typed tool hardening &amp; context cap, <code>F1</code>–<code>F2</code> finding observations vs publications &amp; explicit <code>/dismiss</code>,
+          and eval harness v2 have since landed on <code>main</code> (<code>d310405</code>).
+        </div>
+
+        <div class="stats">
+          <div class="stat">
+            <strong>1 Core Loop</strong>
+            <span><code>runBoundedAgentLoop</code> on <code>@earendil-works/pi-ai</code> (not <code>pi-agent-core</code>)</span>
+          </div>
+          <div class="stat">
+            <strong>5 AI Roles</strong>
+            <span>Review/Improve, Adversarial Critic, Diagram Planner, Describe, Ask/Reply</span>
+          </div>
+          <div class="stat">
+            <strong>3 Read-Only Tools</strong>
+            <span><code>read_file</code>, <code>search_code</code>, <code>list_directory</code> via GitHub API</span>
+          </div>
+          <div class="stat">
+            <strong>6 Turns / 4 Bundles</strong>
+            <span>Hard turn cap, <code>45s</code>/turn timeout, <code>120s</code> total run timeout</span>
+          </div>
+          <div class="stat">
+            <strong>17 + Custom</strong>
+            <span>Pi provider factories; 1 active model per instance handles all tasks</span>
+          </div>
+          <div class="stat">
+            <strong>0 Extra Infra</strong>
+            <span>No Redis, vector DB, Neo4j, or Temporal — PostgreSQL + <code>pg-boss</code> only</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- SECTION 2: END-TO-END PIPELINE -->
+      <section class="card" id="pipeline">
+        <div class="eyebrow">System Flow · Trigger to GitHub Comment</div>
+        <h2>2. End-to-End AI Execution Pipeline</h2>
+        <p class="lead">
+          Every PR review, <code>/diagram</code>, <code>/describe</code>, or <code>/ask</code> moves through eight deterministic-plus-LLM stages.
+          PostgreSQL owns state transitions and lease fencing; the LLM never touches GitHub write credentials or raw host tools.
+        </p>
+
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1120 340" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Strivon End-to-End AI Pipeline">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#5c5448"/>
+              </marker>
+            </defs>
+            <style>
+              .box-det { fill: #e0f2fe; stroke: #075985; stroke-width: 1.5; rx: 10; }
+              .box-llm { fill: #faeae4; stroke: #bc4724; stroke-width: 1.8; rx: 10; }
+              .box-db  { fill: #ede9fe; stroke: #5b21b6; stroke-width: 1.5; rx: 10; }
+              .box-gate{ fill: #dcfce7; stroke: #166534; stroke-width: 1.5; rx: 10; }
+              .lbl { font: 700 12px -apple-system, sans-serif; fill: #24201a; }
+              .sub { font: 500 10.5px ui-monospace, Menlo, monospace; fill: #5c5448; }
+              .edge { stroke: #5c5448; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+            </style>
+
+            <!-- Row 1: Intake -> Queue -> Orchestrator -> Snapshot -->
+            <rect class="box-det" x="14" y="24" width="190" height="74" rx="10"/>
+            <text class="lbl" x="28" y="48">1. Intake (web)</text>
+            <text class="sub" x="28" y="66">HMAC /actions/trigger</text>
+            <text class="sub" x="28" y="82">webhook_delivery + outbox</text>
+
+            <path class="edge" d="M 204 61 L 238 61"/>
+
+            <rect class="box-db" x="240" y="24" width="195" height="74" rx="10"/>
+            <text class="lbl" x="254" y="48">2. Queue &amp; Admission</text>
+            <text class="sub" x="254" y="66">pg-boss inbox.v1 / run.v1</text>
+            <text class="sub" x="254" y="82">planRuns() + supersede old</text>
+
+            <path class="edge" d="M 435 61 L 469 61"/>
+
+            <rect class="box-gate" x="471" y="24" width="215" height="74" rx="10"/>
+            <text class="lbl" x="485" y="48">3. Fenced Orchestrator</text>
+            <text class="sub" x="485" y="66">60s lease / 10s renew</text>
+            <text class="sub" x="485" y="82">fork/draft/actor/memory gates</text>
+
+            <path class="edge" d="M 686 61 L 720 61"/>
+
+            <rect class="box-det" x="722" y="24" width="195" height="74" rx="10"/>
+            <text class="lbl" x="736" y="48">4. Snapshot &amp; Pre-Pass</text>
+            <text class="sub" x="736" y="66">baseSha policy &amp; rules</text>
+            <text class="sub" x="736" y="82">riskProfile + symbolImpact</text>
+
+            <path class="edge" d="M 917 61 L 951 61"/>
+
+            <rect class="box-det" x="953" y="24" width="152" height="74" rx="10"/>
+            <text class="lbl" x="967" y="48">5. Context Pack</text>
+            <text class="sub" x="967" y="66">reviewBudget()</text>
+            <text class="sub" x="967" y="82">bundles (&lt;=4, 72%)</text>
+
+            <!-- Connector down to Row 2 -->
+            <path class="edge" d="M 1029 98 L 1029 124 L 110 124 L 110 152"/>
+
+            <rect class="box-llm" x="14" y="154" width="225" height="84" rx="10"/>
+            <text class="lbl" x="28" y="178">6. Bounded ReAct Agent</text>
+            <text class="sub" x="28" y="196">runBoundedAgentLoop()</text>
+            <text class="sub" x="28" y="212">read_file / search / list_dir</text>
+            <text class="sub" x="28" y="227">compactMessages() + toolChoice:none</text>
+
+            <path class="edge" d="M 239 196 L 273 196"/>
+
+            <rect class="box-gate" x="275" y="154" width="220" height="84" rx="10"/>
+            <text class="lbl" x="289" y="178">7a. Anchor &amp; Filter</text>
+            <text class="sub" x="289" y="196">parseAndAnchorReview()</text>
+            <text class="sub" x="289" y="212">filterFindings() + memory dedup</text>
+            <text class="sub" x="289" y="227">verifyCitationsDeterministically()</text>
+
+            <path class="edge" d="M 495 196 L 529 196"/>
+
+            <rect class="box-llm" x="531" y="154" width="205" height="84" rx="10"/>
+            <text class="lbl" x="545" y="178">7b. Adversarial Critic</text>
+            <text class="sub" x="545" y="196">reflectOnFindings() (1 turn)</text>
+            <text class="sub" x="545" y="212">evidence_status + trigger</text>
+            <text class="sub" x="545" y="227">fails open on error/timeout</text>
+
+            <path class="edge" d="M 736 196 L 770 196"/>
+
+            <rect class="box-det" x="772" y="154" width="160" height="84" rx="10"/>
+            <text class="lbl" x="786" y="178">8. Score &amp; Render</text>
+            <text class="sub" x="786" y="196">computeMergeSignal()</text>
+            <text class="sub" x="786" y="212">visuals/director + mdxcn</text>
+            <text class="sub" x="786" y="227">60k char budget cap</text>
+
+            <path class="edge" d="M 932 196 L 966 196"/>
+
+            <rect class="box-db" x="968" y="154" width="138" height="84" rx="10"/>
+            <text class="lbl" x="980" y="178">9. Gate &amp; Publish</text>
+            <text class="sub" x="980" y="196">publication_gate</text>
+            <text class="sub" x="980" y="212">strivon:run marker</text>
+            <text class="sub" x="980" y="227">recordReview()</text>
+
+            <!-- Legend -->
+            <rect class="box-det" x="14" y="278" width="16" height="16" rx="4"/>
+            <text class="sub" x="38" y="290">Deterministic TypeScript</text>
+            <rect class="box-llm" x="215" y="278" width="16" height="16" rx="4"/>
+            <text class="sub" x="239" y="290">LLM Call (Pi SDK)</text>
+            <rect class="box-gate" x="395" y="278" width="16" height="16" rx="4"/>
+            <text class="sub" x="419" y="290">Trust / Lease / Verification Gate</text>
+            <rect class="box-db" x="635" y="278" width="16" height="16" rx="4"/>
+            <text class="sub" x="659" y="290">PostgreSQL Durable State / Memory</text>
+          </svg>
+        </div>
+
+        <h3>Interactive Stage Inspector</h3>
+        <div class="stepper-tabs" id="stageTabs"></div>
+        <div class="stage-panel" id="stagePanel"></div>
+      </section>
+
+      <!-- SECTION 3: EACH AI AGENT & STAGE -->
+      <section class="card" id="agents">
+        <div class="eyebrow">Component Deep Dive · Click Any Card to Expand</div>
+        <h2>3. Every AI Agent &amp; Intelligent Stage</h2>
+        <p class="lead">
+          Each card explains the agent's exact implementation in <code>src/</code>, the architectural decision behind it,
+          what was rejected, and how it fails when inputs or models misbehave.
+        </p>
+
+        <div class="filter-row" id="agentFilters">
+          <button class="pill-btn active" data-kind="all">All (8)</button>
+          <button class="pill-btn" data-kind="llm">LLM-Backed (5)</button>
+          <button class="pill-btn" data-kind="det">Deterministic Intelligence (3)</button>
+        </div>
+
+        <div id="agentList"></div>
+      </section>
+
+      <!-- SECTION 4: ARCHITECTURE DECISIONS -->
+      <section class="card" id="decisions">
+        <div class="eyebrow">Design Rationale · ADRs 0001–0004 &amp; Codebase Trade-offs</div>
+        <h2>4. Key AI Architecture Decisions &amp; Alternatives Rejected</h2>
+        <p class="lead">
+          Filter the matrix by area to see why Strivon chose its current architecture and what complexity it deliberately avoided.
+        </p>
+
+        <div class="filter-row" id="decisionFilters">
+          <button class="pill-btn active" data-area="all">All Decisions</button>
+          <button class="pill-btn" data-area="agents">Agent Topology</button>
+          <button class="pill-btn" data-area="context">Context &amp; Memory</button>
+          <button class="pill-btn" data-area="safety">Security &amp; Output</button>
+          <button class="pill-btn" data-area="runtime">Durability &amp; Runtime</button>
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table id="decisionTable">
+            <thead>
+              <tr>
+                <th style="width:18%">Decision</th>
+                <th style="width:24%">Chosen Implementation</th>
+                <th style="width:24%">Rejected Alternative</th>
+                <th style="width:22%">Trade-off / Consequence</th>
+                <th style="width:12%">Source</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 5: PROMPTS, BUDGETS & SECURITY -->
+      <section class="card" id="context-budget">
+        <div class="eyebrow">Token Math, Prompt Packing &amp; Trust Boundaries</div>
+        <h2>5. Context Assembly, Budgets &amp; Prompt Security</h2>
+
+        <div class="grid-2">
+          <div class="subcard">
+            <h3 style="margin-top:0">Token &amp; Byte Budget Allocation (<code>reviewBudget</code>)</h3>
+            <p class="small muted">
+              Computed per run in <code>src/runtime/model-budget.ts</code> from declared <code>contextWindow</code> and <code>modelMaxTokens</code>
+              using a conservative <code>3.5 bytes/token</code> estimate.
+            </p>
+            <div class="budget-bar">
+              <div class="budget-seg" style="width:12%; background:#5c5448;">Sys 3.5k</div>
+              <div class="budget-seg" style="width:15%; background:#bc4724;">Tools &lt;=8k</div>
+              <div class="budget-seg" style="width:13%; background:#075985;">Out 1–4k</div>
+              <div class="budget-seg" style="width:60%; background:#166534;">Available Input (&lt;=480 KB)</div>
+            </div>
+            <ul class="small" style="padding-left:1.2rem; margin:0.5rem 0 0;">
+              <li><strong>Output tokens:</strong> clamped to <code>[1024, min(4096, modelMaxTokens)]</code> (upper cap 8192).</li>
+              <li><strong>Tool reserve:</strong> <code>min(8000, floor(contextWindow * 0.15))</code>.</li>
+              <li><strong>Compaction trigger:</strong> <code>floor(inputBytes * 0.72)</code> in <code>compactMessages()</code>.</li>
+              <li><strong>Bundle cap:</strong> <code>max(4000, floor(budget * 0.72))</code> bytes, 10 files/bundle, max 4 bundles.</li>
+              <li><strong>Patch caps:</strong> <code>40,000</code> chars/file, <code>420,000</code> bytes aggregate diff snapshot.</li>
+            </ul>
+          </div>
+
+          <div class="subcard">
+            <h3 style="margin-top:0">XML Context Stack (<code>formatContextPrompt</code>)</h3>
+            <p class="small muted">
+              All context blocks sit inside explicit XML tags in <code>src/runtime/prompts.ts</code> so the model can separate metadata, rules, memory, and untrusted diffs.
+            </p>
+            <div class="xml-stack">
+              <div class="xml-item"><span><code>&lt;pr_metadata&gt;</code></span><span class="badge b-warn">Untrusted · Title 1KB / Body 4KB</span></div>
+              <div class="xml-item"><span><code>&lt;change_impact_summary&gt;</code></span><span class="badge b-det">Pre-Pass · Callers &amp; Tests (&lt;=3KB)</span></div>
+              <div class="xml-item"><span><code>&lt;trusted_repo_conventions&gt;</code></span><span class="badge b-gate">Trusted (baseSha only · &lt;=8KB)</span></div>
+              <div class="xml-item"><span><code>&lt;learned_repo_memory&gt;</code></span><span class="badge b-db">Postgres · Top 15 rules</span></div>
+              <div class="xml-item"><span><code>&lt;prior_pr_findings&gt;</code> + <code>&lt;prior_review_comments&gt;</code></span><span class="badge b-db">Dedup · 25 findings / 20 comments</span></div>
+              <div class="xml-item"><span><code>&lt;ci_checks&gt;</code> + <code>&lt;skipped_files&gt;</code> + <code>&lt;thread_context&gt;</code></span><span class="badge b-muted">15 checks / 30 skipped</span></div>
+              <div class="xml-item"><span><code>&lt;changed_files&gt;</code> (+ <code>&lt;pr_source_index&gt;</code> for /diagram)</span><span class="badge b-warn">Line-numbered diffs · fits budget</span></div>
+            </div>
+          </div>
+        </div>
+
+        <h3>Trust Boundary &amp; Guardrail Enforcement</h3>
+        <div class="grid-3">
+          <div class="subcard">
+            <strong>1. Base-Commit Policy Pinning</strong>
+            <p class="small muted" style="margin:0.35rem 0 0;">
+              <code>.strivon.yml</code>, <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.strivon/rules.md</code>, and up to 2 dir-level
+              <code>AGENTS.md</code> files are fetched strictly from <code>baseSha</code>, never the PR's untrusted <code>headSha</code>.
+            </p>
+          </div>
+          <div class="subcard">
+            <strong>2. Fork, Draft &amp; Actor Gates</strong>
+            <p class="small muted" style="margin:0.35rem 0 0;">
+              <code>performRun()</code> holds all forks/drafts (<code>untrusted_fork_or_draft</code>) and verifies collaborator write/maintain/admin
+              permission via <code>canExecute()</code> both before LLM generation and again right before publishing.
+            </p>
+          </div>
+          <div class="subcard">
+            <strong>3. SSRF Pinning &amp; Marker Protection</strong>
+            <p class="small muted" style="margin:0.35rem 0 0;">
+              DB-configured model calls use <code>pinnedFetch</code> (HTTPS-only, DNS-checked against private/CGNAT/metadata IPs, <code>3xx</code> blocked, <code>2 MB</code> stream cap).
+              <code>cleanHtmlComments()</code> strips <code>&lt;!-- ... --&gt;</code> so models cannot forge reconciliation markers.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: PROVIDERS & RUNTIME MODES -->
+      <section class="card" id="providers">
+        <div class="eyebrow">Pi AI Gateway · Host vs Database Modes</div>
+        <h2>6. Model Providers, Configuration Modes &amp; Usage Tracking</h2>
+
+        <div class="grid-2">
+          <div class="subcard">
+            <h3 style="margin-top:0">Wire APIs &amp; Provider Catalog</h3>
+            <p class="small">
+              <code>src/runtime/generation.ts</code> lazy-loads 4 Pi wire protocols:
+              <code>openai-completions</code>, <code>openai-responses</code>, <code>anthropic-messages</code>, and <code>google-generative-ai</code>.
+            </p>
+            <p class="small">
+              <code>src/runtime/provider-catalog.ts</code> registers 17 preset factories (<code>openai</code>, <code>anthropic</code>, <code>google</code>, <code>openrouter</code>, <code>deepseek</code>, <code>groq</code>, <code>xai</code>, <code>cerebras</code>, <code>together</code>, <code>fireworks</code>, <code>nvidia</code>, <code>huggingface</code>, <code>moonshotai</code>, <code>minimax</code>, <code>zai</code>, <code>baseten</code>, <code>opencode</code>) plus <code>custom</code>.
+            </p>
+            <ul class="small" style="padding-left:1.2rem; margin:0;">
+              <li><code>normalizeModelBaseUrl()</code> strips trailing <code>/chat/completions</code>, <code>/responses</code>, or <code>/messages</code>.</li>
+              <li><code>withModelCompat()</code> sets <code>supportsDeveloperRole = false</code> for non-OpenAI OpenAI-compatible endpoints (except OpenRouter <code>openai/*</code> and <code>anthropic/*</code>).</li>
+            </ul>
+          </div>
+
+          <div class="subcard">
+            <h3 style="margin-top:0">Host Mode vs. Database Mode</h3>
+            <table style="margin-top:0.25rem">
+              <thead>
+                <tr><th>Aspect</th><th><code>CONFIG_MODE=host</code></th><th><code>CONFIG_MODE=database</code></th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Config Source</strong></td><td>Env vars (<code>MODEL_PROVIDER</code>, <code>MODEL_ID</code>, <code>MODEL_API_KEY</code>)</td><td>AES-256-GCM encrypted in <code>strivon.app_configuration</code></td></tr>
+                <tr><td><strong>HTTP Client</strong></td><td>Default Pi fetch + <code>endpoint()</code> HTTPS/localhost check</td><td><code>pinnedFetch()</code> SSRF-hardened (except Google SDK)</td></tr>
+                <tr><td><strong>Memory</strong></td><td><code>NoopAgentMemory</code> unless DB wired</td><td><code>PostgresAgentMemory</code> (<code>pr_finding_memory</code> + <code>repo_memory</code>)</td></tr>
+                <tr><td><strong>Check Runs</strong></td><td><code>publishCheckRun</code> wired in <code>createRuntime()</code></td><td><span class="badge b-warn">Missing in <code>ccb7511</code></span> Fixed in PR <code>#16</code> on <code>origin/main</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 7: GAPS, LEGACY & ROADMAP -->
+      <section class="card" id="gaps-roadmap">
+        <div class="eyebrow">Reality Check · Local vs Origin vs Backlog</div>
+        <h2>7. Current Limitations, Legacy Code &amp; Next Roadmap</h2>
+
+        <div class="grid-2">
+          <div class="subcard">
+            <h3 style="margin-top:0">Current Architectural Gaps (Local <code>ccb7511</code>)</h3>
+            <ul class="small" style="padding-left:1.2rem; margin:0;">
+              <li><strong>Single active model for everything:</strong> No primary-vs-utility model tiering or automatic provider fallback chain yet (planned in <code>#19</code>, <code>#23</code>).</li>
+              <li><strong>Tool-less critic:</strong> <code>reflectOnFindings</code> inspects only pre-collected <code>toolEvidence</code> and diff snippets; it cannot call <code>read_file</code> itself (next up: <code>#08</code>).</li>
+              <li><strong>Database-mode Check Run gap:</strong> <code>createDatabaseRuntime</code> (<code>src/console/worker-runtime.ts</code>) omits <code>publishCheckRun</code> in <code>ccb7511</code> (fixed in PR <code>#16</code> on <code>origin/main</code>).</li>
+              <li><strong>Cost tracking incomplete:</strong> Token counts aggregate in Postgres &amp; console dashboard, but <code>estimatedCostUsd</code> is <code>null</code> (planned in <code>#18</code>).</li>
+              <li><strong>No real embeddings / AST parser:</strong> Symbol impact uses regex extraction + GitHub <code>/search/code</code> + token check (<code>tsvector</code> FTS planned in <code>#15</code>).</li>
+              <li><strong>Google fetch caveat:</strong> <code>google-generative-ai</code> skips <code>pinnedFetch</code> due to <code>@google/genai</code> custom fetch restriction, relying on pre-flight DNS validation.</li>
+            </ul>
+          </div>
+
+          <div class="subcard">
+            <h3 style="margin-top:0">Legacy / Unused Paths in Repo</h3>
+            <ul class="small" style="padding-left:1.2rem; margin:0;">
+              <li><code>src/work/work-item.ts</code> (<code>"triage"</code>, <code>"verify"</code> kinds) &amp; <code>startWorkQueue</code>: test-only legacy abstractions superseded by <code>ExecutionStore</code> + <code>pg-boss</code> queues.</li>
+              <li><code>src/config/config.ts</code> flags: <code>featureTriage</code>, <code>featureVerification</code>, <code>featureTitleRewrite</code>, and <code>featureReview="approval"</code> have no distinct runtime behavior.</li>
+              <li><code>package.json</code> unused packages: <code>@earendil-works/pi-agent-core</code> and <code>quickjs-emscripten</code> are declared but not imported anywhere in <code>src/</code> or <code>eval/</code>.</li>
+              <li><code>models.json.example</code>: reference shape only; no runtime file loader reads <code>models.json</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="banner banner-info" style="margin-top:1rem;">
+          <strong>Already Merged on <code>origin/main</code> (<code>#01</code>–<code>#07</code>, PRs <code>#16</code>–<code>#23</code>) ahead of local <code>ccb7511</code>:</strong>
+          <code>#01</code> Check Run forwarding in DB mode ·
+          <code>#02</code> Fuzzy line snapping &amp; 1-turn JSON repair ·
+          <code>#03</code> Draft/bot early admission &amp; <code>dry_run</code> ·
+          <code>#04</code> Prompt-cache-aware static-first ordering ·
+          <code>#05</code> <code>// nostrivon</code> inline suppressions &amp; <code>false_positive</code> vs <code>wontfix</code> split ·
+          <code>#06</code> Zero-token PR hygiene gates ·
+          <code>#07</code> Asymmetric enclosing-scope hunk expansion before Turn 1.
+          <br/>
+          <strong>Next up in <code>backlog/pr-agent-suggestions/</code>:</strong>
+          <code>#08</code> Tool-backed adversarial critic (<code>reflectOnFindings</code> + <code>repoTools</code>) → <code>#09</code>–<code>#30</code> (23 items remaining).
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const STAGES = [
+      {
+        id: "intake",
+        label: "1. Intake",
+        kind: "Deterministic",
+        badgeClass: "b-det",
+        title: "Signed Webhook & Trigger Intake (web process)",
+        summary: "Verifies authenticity before acknowledging HTTP 202 and persists events atomically so no webhook is ever lost on crash.",
+        inputs: "GitHub X-Hub-Signature-256 webhook OR HMAC-signed /actions/trigger POST with CSRF proof",
+        outputs: "Atomic row pair in strivon.webhook_delivery + strivon.outbox_message",
+        files: "src/app/index.ts, src/db/webhook-inbox.ts, src/console/action-routes.ts",
+        failure: "If Postgres write fails, HTTP 5xx is returned to GitHub instead of a false 202."
+      },
+      {
+        id: "admission",
+        label: "2. Admission",
+        kind: "DB + Deterministic",
+        badgeClass: "b-db",
+        title: "pg-boss Dispatch, Slash Command Parsing & Eager Superseding",
+        summary: "Worker polls outbox every 1,000ms, converts envelopes into RunInput commands, deduplicates by run_identity, and supersedes stale PR head runs.",
+        inputs: "Outbox envelope (pull_request, issue_comment, pull_request_review_comment, signed_trigger)",
+        outputs: "Queued strivon.review_run rows for review | describe | ask | diagram (or cancel)",
+        files: "src/execution/worker.ts, src/execution/admission.ts, src/execution/store.ts",
+        failure: "pg-boss retries transient jobs up to 3 times with exponential backoff."
+      },
+      {
+        id: "orchestrator",
+        label: "3. Orchestrator",
+        kind: "Trust & Lease Gate",
+        badgeClass: "b-gate",
+        title: "Fenced Lease Claim, Trust Boundaries & Pre-LLM Short-Circuits",
+        summary: "Claims a 60s UUID+fence lease (renewed every 10s, 120s total cap), checks reconciliation, blocks forks/drafts/unauthorized actors, and handles /cancel, /remember, /forget deterministically.",
+        inputs: "runId, GitHub PR metadata, collaborator permission, PostgresAgentMemory",
+        outputs: "Either early held/superseded/handled state OR Snapshot enriched with memory -> ready for LLM",
+        files: "src/execution/orchestrator.ts, src/runtime/memory.ts",
+        failure: "Lease loss aborts AbortController immediately so stale workers cannot overwrite DB or GitHub."
+      },
+      {
+        id: "snapshot",
+        label: "4. Snapshot & Pre-Pass",
+        kind: "Deterministic Intelligence",
+        badgeClass: "b-det",
+        title: "Incremental Diff, baseSha Policy, Risk Profile & Symbol Impact",
+        summary: "Fetches compare diff (or <=500 PR files), strips lock/generated files, loads .strivon.yml & AGENTS.md/CLAUDE.md strictly from baseSha, and runs buildRiskProfile + buildSymbolImpactSummary.",
+        inputs: "GitHub PR diff/files, baseSha policy files, RepoToolGateway",
+        outputs: "Snapshot with prioritized files, line-numbered patches, riskGuidance, and <change_impact_summary>",
+        files: "src/runtime/github.ts, src/runtime/diff-context.ts, src/runtime/risk-profile.ts, src/runtime/symbol-impact.ts",
+        failure: "Re-checks headSha at end of snapshot(); aborts if PR head changed mid-fetch."
+      },
+      {
+        id: "react",
+        label: "5. ReAct Loop",
+        kind: "LLM Core",
+        badgeClass: "b-llm",
+        title: "Bundled Context Packing & runBoundedAgentLoop",
+        summary: "Splits large PRs into up to 4 module-grouped bundles (<=10 files, 72% budget) and runs a bounded tool-calling loop with read_file, search_code, list_directory, and deterministic compaction.",
+        inputs: "System prompt + XML context stack (<=480 KB) + 3 TypeBox read-only tools",
+        outputs: "Raw assistant text/JSON, accumulated ModelUsage, and up to 16 toolEvidence snippets",
+        files: "src/runtime/generation.ts, src/runtime/agent-loop.ts, src/runtime/prompts.ts, src/runtime/model-budget.ts",
+        failure: "45s per-turn timeout, maxRetries: 0; final turn forces toolChoice: 'none'. Invalid JSON/unanchored lines throw permanent invalid_model_output."
+      },
+      {
+        id: "verify",
+        label: "6. Verify & Critic",
+        kind: "Gate + Adversarial LLM",
+        badgeClass: "b-gate",
+        title: "Line Anchoring, Deterministic Filtering & reflectOnFindings",
+        summary: "Anchors findings to exact diff hunk lines, deduplicates against pr_finding_memory & bot comments, drops broken citations/fences, then runs a 1-turn adversarial critic requiring trigger_condition.",
+        inputs: "Raw findings, snapshot, prior memory/comments, collected toolEvidence",
+        outputs: "Surviving high->low verified findings (capped at policy.maxFindings)",
+        files: "src/runtime/line-anchor.ts, src/runtime/verifier.ts",
+        failure: "Anchoring fails closed (rejects invalid output). reflectOnFindings fails open (keeps pre-critic findings on 25s timeout or parse error)."
+      },
+      {
+        id: "render",
+        label: "7. Score & Render",
+        kind: "Deterministic UX",
+        badgeClass: "b-det",
+        title: "Merge Signal Grading, Visual Director & Budget Enforcement",
+        summary: "Computes deterministic 5-100 score and A+-F grade, picks Trivial/Standard/High-Risk UX tier, switches SVG cards to mdxcn ASCII for non-Camo local hosts, and adds Claude/Codex fix links.",
+        inputs: "Verified findings, diff churn, test presence, riskCategories, public base URL",
+        outputs: "PR summary + inline finding bodies strictly under GitHub's 60,000-character limit",
+        files: "src/runtime/merge-signal.ts, src/runtime/visuals/director.ts, src/runtime/comment-renderer.ts, src/runtime/fix-links.ts",
+        failure: "Gracefully strips optional visual sections before ever exceeding 60k chars or losing the reconciliation marker."
+      },
+      {
+        id: "publish",
+        label: "8. Gate & Publish",
+        kind: "Idempotent Write",
+        badgeClass: "b-db",
+        title: "Two-Phase Publication Gate, Check Run & Memory Persistence",
+        summary: "Re-verifies PR head & permissions, acquires single-flight publication_gate with <!-- strivon:run:id --> marker, posts comment/check run, and updates pr_finding_memory (auto-resolving fixed findings).",
+        inputs: "Prepared GeneratedOutput, publication marker, GitHub installation token",
+        outputs: "Acknowledged GitHub comment/review ID, optional Check Run, updated strivon.pr_finding_memory",
+        files: "src/execution/orchestrator.ts, src/execution/store.ts, src/runtime/github.ts, src/runtime/memory.ts",
+        failure: "Ambiguous network errors enter 'reconciling' state and search GitHub for the hidden marker before any retry."
+      }
+    ];
+
+    const AGENTS = [
+      {
+        id: "react-core",
+        kind: "llm",
+        name: "1. Bounded ReAct Core (runBoundedAgentLoop)",
+        badge: "LLM Core Loop",
+        badgeClass: "b-llm",
+        files: "src/runtime/agent-loop.ts",
+        role: "Shared multi-turn tool-calling engine powering review, improve, diagram, describe, and ask.",
+        how: [
+          "Exposes 3 read-only GitHub API tools (<code>read_file</code> max 260 lines on head/base, <code>search_code</code> with in-snapshot fallback, <code>list_directory</code>).",
+          "Caps tool execution at 6 calls per turn and stores up to 16 non-error snippets (<=2,400 chars each) as <code>toolEvidence</code> for downstream citation verification.",
+          "Runs <code>compactMessages()</code> before each turn when serialized history exceeds 72% of byte budget—replacing old <code>toolResult</code> blocks (&gt;320 chars) with a 1-line stub while keeping the initial prompt and last 4 messages.",
+          "On the final turn (when <code>turn &gt; 0</code>), injects 'Tool budget reached' and forces <code>toolChoice: 'none'</code> to guarantee a terminal answer."
+        ],
+        decision: "Built a custom 358-line loop directly on <code>@earendil-works/pi-ai</code> instead of using <code>@earendil-works/pi-agent-core</code> (still listed in package.json) to enforce hard turn caps, deterministic byte compaction, and strict GitHub-only tool sandboxing.",
+        failure: "45,000ms per-turn timeout, <code>maxRetries: 0</code>. Throws <code>model_request_failed</code>, <code>model_aborted</code>, or <code>invalid_model_output</code>."
+      },
+      {
+        id: "review-agent",
+        kind: "llm",
+        name: "2. Code Review & Improve Agent (generateReview)",
+        badge: "Primary LLM Agent",
+        badgeClass: "b-llm",
+        files: "src/runtime/generation.ts, src/runtime/prompts.ts, src/runtime/diff-context.ts",
+        role: "Finds consequential bugs, security flaws, race conditions, resource leaks, contract breaks, and missing critical tests.",
+        how: [
+          "Splits large PRs via <code>groupFilesForReview()</code> by 2-segment module key (max 10 files or 72% budget per bundle, up to 4 bundles; sets <code>partial = true</code> if truncated).",
+          "Turn caps: <code>6</code> turns (single bundle with tools), <code>4</code> turns (multi-bundle), <code>2</code> turns (metadata-only PR), <code>1</code> turn (no tools/offline).",
+          "Supports <code>review</code> mode (defect focus) and <code>improve</code> mode (reliability upgrades + GitHub <code>```suggestion</code> blocks).",
+          "Uses prompt-instructed JSON (no native schema enforcement), parsed by tolerant <code>extractJsonObject()</code> + strict <code>parseAndAnchorReview()</code>."
+        ],
+        decision: "Uses one adaptive ReAct agent per bundle rather than running separate Security, Performance, and Correctness LLM agents on every PR (avoids 3x token cost on routine changes).",
+        failure: "Fail-closed: unparseable JSON, missing <code>summary</code>, or any finding pointing to a file/line outside <code>changedLines</code>/<code>hunkRightLines</code> throws permanent <code>invalid_model_output</code>."
+      },
+      {
+        id: "adversarial-critic",
+        kind: "llm",
+        name: "3. Adversarial Verification Critic (reflectOnFindings)",
+        badge: "LLM Verification Gate",
+        badgeClass: "b-llm",
+        files: "src/runtime/verifier.ts, src/runtime/prompts.ts",
+        role: "Second-pass skeptic that challenges candidate findings to kill false positives and calibrate severities before posting.",
+        how: [
+          "Runs only when <code>hasTools &amp;&amp; policy.verifyFindings &amp;&amp; findings.length &gt; 0</code>.",
+          "Sends candidate JSON, up to 6 <code>toolEvidence</code> snippets (&lt;=6KB), <code>&lt;learned_repo_memory&gt;</code>, and relevant diffs (&lt;=8KB/file) to <code>buildVerifySystemPrompt()</code>.",
+          "Single-turn completion (<code>25,000ms</code> timeout, <code>maxTokens &lt;= 1536</code>, no tool calls).",
+          "Requires <code>evidence_status</code> (<code>confirmed | refuted | unverified</code>) and concrete <code>trigger_condition</code>; drops <code>keep: false</code>, <code>refuted</code>, or <code>unverified</code> lacking a &gt;=4-char trigger."
+        ],
+        decision: "Separates defect generation from adversarial critique so the final reviewer is explicitly incentivized to disprove weak claims rather than defend its own output. (Next planned upgrade <code>#08</code> gives it direct <code>repoTools</code> access.)",
+        failure: "Fails open safely: on abort, timeout, or bad JSON, returns the pre-reflection findings rather than discarding an entire valid review."
+      },
+      {
+        id: "diagram-planner",
+        kind: "llm",
+        name: "4. Architecture Diagram Planner (/diagram — generatePrDiagram)",
+        badge: "Self-Healing LLM",
+        badgeClass: "b-llm",
+        files: "src/runtime/diagram/generator.ts, source-index.ts, validator.ts, mermaid.ts",
+        role: "Generates GitDiagram-style subsystem graphs, Mermaid diagrams with clickable PR blob links, and mdxcn module trees.",
+        how: [
+          "Deterministic <code>buildPrSourceIndex()</code> extracts imported modules, changed symbols, and directory structure into <code>&lt;pr_source_index&gt;</code>.",
+          "Runs a 2-attempt loop: Attempt 0 uses up to 3 ReAct turns; if parsing or graph validation fails, Attempt 1 feeds <code>&lt;previous_validation_errors&gt;</code> back with <code>maxTurns: 1</code>.",
+          "<code>validateAndSanitizeDiagramGraph()</code> enforces unique IDs, strips hallucinated file paths not in <code>knownPaths</code>, and drops dangling edges.",
+          "<code>compileDiagramToMermaid()</code> renders subgraphs, typed shapes, and clickable GitHub blob URLs."
+        ],
+        decision: "Never lets the LLM emit raw Mermaid syntax directly (which frequently breaks syntax or hallucinates paths). The LLM outputs structured graph JSON that deterministic TypeScript validates and compiles.",
+        failure: "If both attempts fail or produce 0 valid nodes, <code>buildFallbackDiagramGraph()</code> deterministically synthesizes a directory-grouped diagram from changed files."
+      },
+      {
+        id: "describe-ask",
+        kind: "llm",
+        name: "5. PR Describe &amp; Thread Ask Agents (/describe, /ask)",
+        badge: "Conversational LLM",
+        badgeClass: "b-llm",
+        files: "src/runtime/generation.ts, src/runtime/prompts.ts, src/execution/orchestrator.ts",
+        role: "Writes structured PR walkthroughs (/describe) and answers developer questions or inline review thread replies (/ask).",
+        how: [
+          "<code>describe</code> runs <code>runBoundedAgentLoop</code> with <code>maxTurns: 3</code> and <code>buildDescribeSystemPrompt</code> (Summary, Key Changes, Risk &amp; Testing).",
+          "<code>ask</code> runs with <code>maxTurns: 4</code> and <code>&lt;thread_context&gt;</code> (<code>commentPath</code>, <code>commentLine</code>, <code>replyToCommentId</code>, <code>question</code>).",
+          "Inline replies pass an extra gate in <code>orchestrator.ts</code>: held unless replying to a bot comment or explicitly mentioning <code>@strivon</code>.",
+          "Natural-language dismissals (<code>false positive</code>, <code>by design</code>, <code>intentional</code>) in a thread trigger <code>memory.applyFeedback()</code> to store a suppression rule AND still let the <code>ask</code> agent reply gracefully."
+        ],
+        decision: "Uses the same grounded tool loop as code review so follow-up answers can inspect callers/files outside the diff rather than guessing.",
+        failure: "Throws <code>invalid_model_output</code> on empty or &gt;30,000-char output; strips HTML comments via <code>cleanHtmlComments()</code>."
+      },
+      {
+        id: "prepass-intel",
+        kind: "det",
+        name: "6. Pre-Turn-1 Risk Classifier &amp; Symbol Impact Pre-Pass",
+        badge: "Deterministic Pre-Pass",
+        badgeClass: "b-det",
+        files: "src/runtime/risk-profile.ts, src/runtime/symbol-impact.ts",
+        role: "Injects domain-specific review focus and cross-file caller/test context into Turn 1 before the LLM spends a single tool turn.",
+        how: [
+          "<code>buildRiskProfile()</code> scans file paths, extracted imports, and added lines to activate up to 5 risk passes: <code>security_auth</code>, <code>concurrency_state</code>, <code>resource_lifecycle</code>, <code>api_contract</code>, and <code>test_gaps</code>.",
+          "<code>buildSymbolImpactSummary()</code> regex-extracts up to 12 modified declarations (<code>extractChangedSymbols</code>), calls <code>repoTools.searchCode()</code> in parallel, strips comments/strings (<code>verifySymbolReferenceInCode</code>) to avoid false matches, and injects callers + test files into <code>&lt;change_impact_summary&gt;</code> (&lt;=3KB)."
+        ],
+        decision: "Replaces heavy Neo4j/Tree-sitter code-graph daemons (ADR 0003) with a fast, zero-infra pre-pass that front-loads cross-file blast radius into Turn 1.",
+        failure: "Optional enrichment: search errors degrade cleanly without blocking the review."
+      },
+      {
+        id: "det-verifier-memory",
+        kind: "det",
+        name: "7. Deterministic Verifier &amp; Scoped Postgres Memory",
+        badge: "Deterministic Gate + DB",
+        badgeClass: "b-gate",
+        files: "src/runtime/verifier.ts, src/runtime/memory.ts, migrations/0005_agent_memory.sql",
+        role: "Eliminates repeated noise, blocks hallucinated file citations, and persists per-PR/per-repo learning.",
+        how: [
+          "<code>filterFindings()</code> drops findings below <code>policy.minSeverity</code>, deduplicates against <code>pr_finding_memory</code> (<code>open</code>/<code>dismissed</code>) via 14-token normalized SHA-256 <code>fingerprintFinding()</code>, and checks &gt;=0.55 token overlap within ±4 lines of existing bot comments.",
+          "<code>verifyCitationsDeterministically()</code> drops findings with unbalanced <code>```</code> fences or backticked file paths missing from snapshot, <code>toolEvidence</code>, and <code>impactSummary</code>.",
+          "<code>PostgresAgentMemory</code> handles <code>/remember</code> and <code>/forget</code> with zero LLM calls and auto-marks old open findings <code>resolved</code> when later commits touch ±8 lines without re-emitting them."
+        ],
+        decision: "Scoped relational tables in PostgreSQL over global vector embeddings (ADR 0004), eliminating RAG prompt-injection and making learned rules inspectable and deletable.",
+        failure: "Deterministic checks never fail on model quirks; DB memory errors in orchestrator are caught and degrade gracefully."
+      },
+      {
+        id: "scoring-ux",
+        kind: "det",
+        name: "8. Merge Signal Scorer, Visual Director &amp; Fix Links",
+        badge: "Deterministic UX",
+        badgeClass: "b-det",
+        files: "src/runtime/merge-signal.ts, visuals/director.ts, mdxcn/composer.ts, comment-renderer.ts, fix-links.ts",
+        role: "Produces reproducible PR grades, self-hosted-safe comment visuals, signed action buttons, and 1-click AI fix prompts.",
+        how: [
+          "<code>computeMergeSignal()</code> starts at 100 and deducts 24/high, 10/medium, 4/low, 6 for <code>test_gaps</code>, 8 for untested security/concurrency, and 8 for <code>partial</code>; caps grade at <code>F</code> for high security or <code>D</code> for any high finding.",
+          "<code>decideCommentVisuals()</code> classifies PRs into <code>trivial</code>, <code>standard</code>, or <code>high_risk</code> and swaps SVG endpoints for <code>mdxcn</code> ASCII cards when <code>isPublicCamoReachableUrl()</code> detects localhost/private hosts.",
+          "<code>renderInlineFindingComment()</code> attaches a secret-redacted AI fix prompt plus Claude/Codex web deep links and enforces GitHub's <code>60,000</code>-char comment cap."
+        ],
+        decision: "Grading and verdicts are 100% deterministic math over surviving findings—never LLM self-grading—so scores are reproducible across runs and directly drive Check Run conclusions.",
+        failure: "Budget enforcement trims optional blocks cleanly while preserving the hidden reconciliation marker."
+      }
+    ];
+
+    const DECISIONS = [
+      {
+        area: "agents",
+        title: "Single Bounded ReAct Agent vs. Multi-Specialist Agents",
+        chosen: "1 <code>runBoundedAgentLoop</code> augmented by deterministic <code>buildRiskProfile</code> + <code>buildSymbolImpactSummary</code>",
+        rejected: "3+ always-on specialist LLM passes (Security, Concurrency, Style) per PR",
+        tradeoff: "Cuts token burn ~3x on small/medium PRs while still activating specialist guidance on risky diffs; complex multi-domain PRs share one 4–6 turn budget.",
+        source: "ADR 0003"
+      },
+      {
+        area: "agents",
+        title: "Custom ReAct Loop vs. pi-agent-core",
+        chosen: "Custom 358-line loop directly on <code>@earendil-works/pi-ai</code>",
+        rejected: "<code>@earendil-works/pi-agent-core</code> (still unused in <code>package.json</code>)",
+        tradeoff: "Gives exact control over <code>toolChoice: 'none'</code> final turn, 72% byte compaction, and GitHub-only read tools; requires maintaining loop code locally.",
+        source: "agent-loop.ts"
+      },
+      {
+        area: "context",
+        title: "Regex + GitHub Search Pre-Pass vs. Code-Graph Daemon",
+        chosen: "<code>extractChangedSymbols</code> + parallel <code>searchCode</code> + token verification",
+        rejected: "Neo4j, external indexing daemon, or full Tree-sitter PageRank",
+        tradeoff: "Zero extra infrastructure for single-VPS self-hosting; cross-file resolution is bounded to GitHub code search and snapshot diffs rather than whole-repo typechecking.",
+        source: "ADR 0003"
+      },
+      {
+        area: "context",
+        title: "Scoped PostgreSQL Memory vs. Global Vector RAG",
+        chosen: "Relational <code>pr_finding_memory</code> + <code>repo_memory</code> keyed by normalized SHA-256 fingerprints",
+        rejected: "Unscoped vector embeddings over historical PR comments",
+        tradeoff: "Inspectable, deletable (<code>/forget</code>), and immune to cross-repo prompt poisoning; exact/token matching rather than fuzzy semantic embedding lookup.",
+        source: "ADR 0004"
+      },
+      {
+        area: "safety",
+        title: "baseSha Policy Isolation vs. headSha Config Reads",
+        chosen: "Fetch <code>.strivon.yml</code>, <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.strivon/rules.md</code> strictly from <code>baseSha</code>",
+        rejected: "Reading repo rules or review policy from the PR's untrusted <code>headSha</code>",
+        tradeoff: "Prevents a malicious PR from disabling checks or injecting system instructions; new rules take effect after merging to base.",
+        source: "ADR 0004, github.ts"
+      },
+      {
+        area: "safety",
+        title: "Fail-Closed Generation vs. Fail-Open Adversarial Critic",
+        chosen: "<code>parseAndAnchorReview</code> throws permanent error on bad JSON/unanchored line; <code>reflectOnFindings</code> keeps findings on timeout/error",
+        rejected: "Best-effort unanchored comments or failing entire review when critic times out",
+        tradeoff: "Guarantees every posted inline comment anchors cleanly on GitHub while keeping the extra 25s critic pass non-fatal.",
+        source: "line-anchor.ts, verifier.ts"
+      },
+      {
+        area: "safety",
+        title: "Structured Graph JSON + Deterministic Mermaid Compiler",
+        chosen: "LLM emits typed <code>DiagramGraph</code> JSON -> <code>validateAndSanitizeDiagramGraph</code> -> <code>compileDiagramToMermaid</code>",
+        rejected: "Asking LLM to emit raw Mermaid markdown directly",
+        tradeoff: "Eliminates Mermaid syntax errors and hallucinated file links, with deterministic fallback graph if both LLM attempts fail.",
+        source: "diagram/generator.ts"
+      },
+      {
+        area: "runtime",
+        title: "PostgreSQL + pg-boss Modular Monolith vs. Temporal/Redis",
+        chosen: "Single Node codebase (web/worker roles), transactional outbox, 60s UUID+fence leases, <code>publication_gate</code>",
+        rejected: "Microservices, Redis queues, Kafka, or Temporal",
+        tradeoff: "Dramatically simpler self-hosting on one Postgres DB; requires strict table ownership and reconciliation markers to handle GitHub write ambiguity.",
+        source: "ADR 0001, ADR 0002"
+      },
+      {
+        area: "runtime",
+        title: "Prompt JSON Instructions vs. Native JSON Schema Response Format",
+        chosen: "Explicit JSON contract in system prompt + <code>extractJsonObject()</code> brace/fence tolerant parser",
+        rejected: "Provider-specific <code>response_format</code> / strict tool-output schemas",
+        tradeoff: "Works uniformly across all 17+ providers and custom OpenAI-compatible proxies, at the cost of occasional retry/parse rejections on weaker models.",
+        source: "prompts.ts, line-anchor.ts"
+      }
+    ];
+
+    // Render Stage Stepper
+    const stageTabs = document.getElementById("stageTabs");
+    const stagePanel = document.getElementById("stagePanel");
+    let activeStage = STAGES[0].id;
+
+    function renderStageTabs() {
+      stageTabs.innerHTML = STAGES.map(s =>
+        `<button class="pill-btn ${s.id === activeStage ? "active" : ""}" data-stage="${s.id}">${s.label}</button>`
+      ).join("");
+      const s = STAGES.find(x => x.id === activeStage);
+      stagePanel.innerHTML = `
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; margin-bottom:0.45rem;">
+          <strong style="font-size:1.05rem;">${s.title}</strong>
+          <span class="badge ${s.badgeClass}">${s.kind}</span>
+        </div>
+        <p style="margin:0 0 0.75rem;">${s.summary}</p>
+        <dl class="kv-list">
+          <dt>Inputs</dt><dd>${s.inputs}</dd>
+          <dt>Outputs</dt><dd>${s.outputs}</dd>
+          <dt>Primary Files</dt><dd><code>${s.files}</code></dd>
+          <dt>Failure Handling</dt><dd>${s.failure}</dd>
+        </dl>
+      `;
+    }
+    stageTabs.addEventListener("click", e => {
+      const btn = e.target.closest("[data-stage]");
+      if (!btn) return;
+      activeStage = btn.dataset.stage;
+      renderStageTabs();
+    });
+    renderStageTabs();
+
+    // Render Agents
+    const agentList = document.getElementById("agentList");
+    const agentFilters = document.getElementById("agentFilters");
+    let activeAgentKind = "all";
+
+    function renderAgents(query = "") {
+      const q = query.trim().toLowerCase();
+      agentList.innerHTML = AGENTS.filter(a => {
+        if (activeAgentKind !== "all" && a.kind !== activeAgentKind) return false;
+        if (!q) return true;
+        return JSON.stringify(a).toLowerCase().includes(q);
+      }).map((a, idx) => `
+        <article class="agent-card ${idx < 2 || q ? "open" : ""}" data-agent="${a.id}">
+          <div class="agent-head">
+            <div class="agent-title-wrap">
+              <span class="agent-title">${a.name}</span>
+              <span class="badge ${a.badgeClass}">${a.badge}</span>
+              <span class="badge b-muted">${a.files.split(",")[0]}</span>
+            </div>
+            <span class="agent-chevron">Toggle ▾</span>
+          </div>
+          <div class="agent-body">
+            <p style="margin-top:0;"><strong>Role:</strong> ${a.role}</p>
+            <p class="small muted" style="margin:0.25rem 0 0.5rem;"><strong>Files:</strong> <code>${a.files}</code></p>
+            <strong class="small">How It Works:</strong>
+            <ul class="small" style="padding-left:1.25rem; margin:0.35rem 0 0.75rem;">
+              ${a.how.map(item => `<li>${item}</li>`).join("")}
+            </ul>
+            <dl class="kv-list">
+              <dt>Architecture Decision</dt><dd>${a.decision}</dd>
+              <dt>Failure / Guardrail</dt><dd>${a.failure}</dd>
+            </dl>
+          </div>
+        </article>
+      `).join("");
+    }
+
+    agentList.addEventListener("click", e => {
+      const head = e.target.closest(".agent-head");
+      if (!head) return;
+      head.closest(".agent-card").classList.toggle("open");
+    });
+
+    agentFilters.addEventListener("click", e => {
+      const btn = e.target.closest("[data-kind]");
+      if (!btn) return;
+      activeAgentKind = btn.dataset.kind;
+      agentFilters.querySelectorAll(".pill-btn").forEach(b => b.classList.toggle("active", b === btn));
+      renderAgents(document.getElementById("globalSearch").value);
+    });
+    renderAgents();
+
+    // Render Decisions
+    const decisionBody = document.querySelector("#decisionTable tbody");
+    const decisionFilters = document.getElementById("decisionFilters");
+    let activeArea = "all";
+
+    function renderDecisions(query = "") {
+      const q = query.trim().toLowerCase();
+      decisionBody.innerHTML = DECISIONS.filter(d => {
+        if (activeArea !== "all" && d.area !== activeArea) return false;
+        if (!q) return true;
+        return JSON.stringify(d).toLowerCase().includes(q);
+      }).map(d => `
+        <tr>
+          <td><strong>${d.title}</strong></td>
+          <td>${d.chosen}</td>
+          <td class="muted">${d.rejected}</td>
+          <td>${d.tradeoff}</td>
+          <td><code>${d.source}</code></td>
+        </tr>
+      `).join("");
+    }
+
+    decisionFilters.addEventListener("click", e => {
+      const btn = e.target.closest("[data-area]");
+      if (!btn) return;
+      activeArea = btn.dataset.area;
+      decisionFilters.querySelectorAll(".pill-btn").forEach(b => b.classList.toggle("active", b === btn));
+      renderDecisions(document.getElementById("globalSearch").value);
+    });
+    renderDecisions();
+
+    // Global Search
+    document.getElementById("globalSearch").addEventListener("input", e => {
+      renderAgents(e.target.value);
+      renderDecisions(e.target.value);
+    });
+
+    // Active sidebar nav highlight
+    const navLinks = [...document.querySelectorAll(".nav-link")];
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          navLinks.forEach(l => l.classList.toggle("active", l.getAttribute("href") === `#${entry.target.id}`));
+        }
+      }
+    }, { rootMargin: "-20% 0px -70% 0px" });
+    document.querySelectorAll("header[id], section[id]").forEach(el => observer.observe(el));
+  </script>
+</body>
+</html>

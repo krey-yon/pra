@@ -1,0 +1,1036 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>prathamdby/pr-agent vs Strivon (pra) — AI Agent Architecture Comparison</title>
+  <style>
+    :root {
+      --bg: #f8f6f1;
+      --surface: #fffdf9;
+      --surface-alt: #f2ede3;
+      --surface-code: #1f1d1a;
+      --ink: #24201a;
+      --muted: #5c5448;
+      --border: #dfd6c7;
+      --accent: #bc4724;
+      --accent-soft: #faeae4;
+      --blue: #075985;
+      --blue-soft: #e0f2fe;
+      --green: #166534;
+      --green-soft: #dcfce7;
+      --amber: #92400e;
+      --amber-soft: #fef3c7;
+      --red: #9b1c1c;
+      --red-soft: #fde8e8;
+      --purple: #5b21b6;
+      --purple-soft: #ede9fe;
+      --shadow: 0 2px 10px rgba(36, 32, 26, 0.05);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.58;
+      font-size: 15px;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    code, pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.87em;
+    }
+
+    code {
+      background: var(--surface-alt);
+      color: #462519;
+      padding: 0.12rem 0.36rem;
+      border-radius: 5px;
+      border: 1px solid #e6dfd2;
+    }
+
+    pre {
+      background: var(--surface-code);
+      color: #f4efe6;
+      padding: 0.95rem 1.05rem;
+      border-radius: 10px;
+      overflow-x: auto;
+      line-height: 1.48;
+      margin: 0.6rem 0;
+    }
+    pre code {
+      background: none;
+      color: inherit;
+      border: 0;
+      padding: 0;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      max-width: 1440px;
+      margin: 0 auto;
+      gap: 1.5rem;
+      padding: 1.25rem 1.5rem 4rem;
+    }
+
+    aside.sidebar {
+      position: sticky;
+      top: 1rem;
+      align-self: start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1rem;
+      box-shadow: var(--shadow);
+      max-height: calc(100vh - 2rem);
+      overflow-y: auto;
+    }
+
+    .brand-title {
+      font-size: 0.96rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      margin: 0 0 0.2rem;
+    }
+
+    .brand-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin: 0 0 0.85rem;
+    }
+
+    .nav-search {
+      width: 100%;
+      padding: 0.48rem 0.68rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 0.84rem;
+      color: var(--ink);
+      margin-bottom: 0.75rem;
+    }
+
+    .nav-group-label {
+      font-size: 0.71rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 700;
+      margin: 0.75rem 0 0.35rem;
+    }
+
+    .nav-link {
+      display: block;
+      padding: 0.34rem 0.55rem;
+      border-radius: 7px;
+      font-size: 0.84rem;
+      color: var(--ink);
+      font-weight: 500;
+    }
+    .nav-link:hover { background: var(--surface-alt); text-decoration: none; }
+    .nav-link.active { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+
+    main { min-width: 0; }
+
+    section.card, header.hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.5rem 1.65rem;
+      margin-bottom: 1.35rem;
+      box-shadow: var(--shadow);
+    }
+
+    .eyebrow {
+      font-size: 0.75rem;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 800;
+      margin-bottom: 0.35rem;
+    }
+
+    h1 { margin: 0 0 0.5rem; font-size: 1.82rem; line-height: 1.2; letter-spacing: -0.02em; }
+    h2 { margin: 0 0 0.45rem; font-size: 1.28rem; line-height: 1.28; letter-spacing: -0.01em; }
+    h3 { margin: 1.05rem 0 0.4rem; font-size: 1.02rem; }
+
+    .lead { color: var(--muted); margin: 0 0 1rem; max-width: 86ch; }
+
+    .verdict-box {
+      background: linear-gradient(135deg, #faeae4 0%, #fff7ed 100%);
+      border: 1px solid #ecc6b8;
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 0.95rem 1.15rem;
+      margin: 0.9rem 0;
+    }
+
+    .banner {
+      background: var(--amber-soft);
+      border: 1px solid #f5d08a;
+      color: #6b2f06;
+      border-radius: 10px;
+      padding: 0.75rem 1rem;
+      font-size: 0.87rem;
+      margin-top: 0.85rem;
+    }
+
+    .banner-info {
+      background: var(--blue-soft);
+      border: 1px solid #bae6fd;
+      color: #0c4a6e;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 0.75rem;
+      margin-top: 1.1rem;
+    }
+
+    .stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.8rem 0.95rem;
+    }
+    .stat strong { display: block; font-size: 1.25rem; line-height: 1.2; }
+    .stat span { display: block; font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 0.14rem 0.52rem;
+      border-radius: 999px;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    .b-ref { background: var(--accent-soft); color: var(--accent); }
+    .b-pra { background: var(--blue-soft); color: var(--blue); }
+    .b-tie { background: var(--purple-soft); color: var(--purple); }
+    .b-gate { background: var(--green-soft); color: var(--green); }
+    .b-warn { background: var(--amber-soft); color: var(--amber); }
+    .b-fail { background: var(--red-soft); color: var(--red); }
+    .b-muted { background: var(--surface-alt); color: var(--muted); }
+
+    .svg-wrap {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.85rem;
+      overflow-x: auto;
+      margin: 0.9rem 0;
+    }
+
+    .filter-row, .stepper-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin: 0.85rem 0;
+    }
+
+    .pill-btn {
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      border-radius: 999px;
+      padding: 0.4rem 0.82rem;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .pill-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .pill-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 0.95rem;
+      margin-top: 0.75rem;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 0.85rem;
+      margin-top: 0.75rem;
+    }
+
+    .subcard {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.95rem 1.05rem;
+    }
+
+    .deep-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg);
+      margin-bottom: 0.85rem;
+      overflow: hidden;
+    }
+
+    .deep-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.88rem 1.1rem;
+      background: var(--surface);
+      cursor: pointer;
+      user-select: none;
+      border-bottom: 1px solid transparent;
+    }
+    .deep-card.open .deep-head { border-bottom-color: var(--border); }
+    .deep-title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+    .deep-title { font-weight: 750; font-size: 0.98rem; }
+    .deep-chevron { font-size: 0.84rem; color: var(--muted); font-weight: 700; white-space: nowrap; }
+
+    .deep-body { display: none; padding: 1rem 1.15rem; }
+    .deep-card.open .deep-body { display: block; }
+
+    .kv-list {
+      display: grid;
+      grid-template-columns: 165px minmax(0, 1fr);
+      gap: 0.45rem 0.9rem;
+      font-size: 0.9rem;
+      margin: 0.4rem 0 0;
+    }
+    .kv-list dt { font-weight: 700; color: var(--muted); }
+    .kv-list dd { margin: 0; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.87rem;
+      margin-top: 0.6rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.65rem 0.72rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-alt);
+      font-weight: 700;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    tr:hover td { background: rgba(242, 237, 227, 0.45); }
+
+    .stage-panel {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.05rem 1.2rem;
+    }
+
+    .phase-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+      margin-bottom: 0.7rem;
+    }
+
+    .muted { color: var(--muted); }
+    .small { font-size: 0.84rem; }
+
+    @media (max-width: 980px) {
+      .layout { grid-template-columns: 1fr; }
+      aside.sidebar { position: static; max-height: none; }
+      .kv-list { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand-title">Architecture Benchmark</div>
+      <div class="brand-sub"><code>prathamdby/pr-agent</code> vs Strivon (<code>pra</code>)</div>
+      <input id="globalSearch" class="nav-search" type="search" placeholder="Filter dimensions, files, mechanisms..." />
+
+      <div class="nav-group-label">Summary</div>
+      <a class="nav-link active" href="#verdict">1. Executive Verdict &amp; Scale</a>
+      <a class="nav-link" href="#pipelines">2. Side-by-Side Pipelines</a>
+
+      <div class="nav-group-label">Deep Comparison</div>
+      <a class="nav-link" href="#matrix">3. 12-Dimension Matrix</a>
+      <a class="nav-link" href="#why-better">4. Why pr-agent Finds Deeper Bugs</a>
+      <a class="nav-link" href="#pra-strengths">5. Where Strivon (pra) Wins</a>
+
+      <div class="nav-group-label">Action Plan</div>
+      <a class="nav-link" href="#blueprint">6. Adoption Blueprint for pra</a>
+    </aside>
+
+    <main>
+      <!-- SECTION 1: EXECUTIVE VERDICT -->
+      <header class="hero" id="verdict">
+        <div class="eyebrow">Comparative Architecture Audit · Verified Against Source Code</div>
+        <h1>Does <code>prathamdby/pr-agent</code> Have Better Bug-Finding &amp; AI Architecture?</h1>
+
+        <div class="verdict-box">
+          <strong>Direct Answer: Yes — significantly stronger bug-finding depth and verification rigor, with deliberate cost &amp; ops trade-offs.</strong>
+          <p style="margin:0.4rem 0 0;">
+            <code>prathamdby/pr-agent</code> runs a full <strong>local PR git checkout</strong> paired with <strong>QuickJS WASM Code Mode</strong>,
+            a <strong>Recon → 4 Parallel Specialists → Tool-Backed Incremental Judge → Synthesis</strong> state machine, and a
+            <strong>cryptographic <code>EvidenceLedger</code></strong> that physically blocks findings citing unread lines.
+            Strivon (<code>pra</code>) wins on <strong>token economy (~3–5× cheaper)</strong>, <strong>zero-disk stateless deployment</strong>,
+            <strong>interactive Postgres memory</strong> (<code>/remember</code>, <code>/forget</code>), <strong><code>/diagram</code></strong>,
+            deterministic <strong>Merge Signal</strong> grading, Web Console UX, and its offline/live <code>eval/</code> precision/recall harness.
+          </p>
+        </div>
+
+        <div class="banner" style="margin-top:0.85rem;padding:0.75rem 1rem;border-radius:8px;border:1px solid rgba(255,255,255,0.14);font-size:0.9rem;">
+          <strong>Historical Snapshot Note:</strong> This comparative audit predates backlog <code>#08</code>–<code>#30</code>
+          (including the 3-turn tool-backed critic), <code>R1</code>/<code>R2</code>/<code>R4</code> execution recovery,
+          <code>T01</code>–<code>T05</code> typed tool hardening &amp; context cap, <code>F1</code>–<code>F2</code> finding observations vs publications &amp; explicit <code>/dismiss</code>,
+          and eval harness v2 now landed on <code>main</code> (<code>d310405</code>).
+        </div>
+
+        <div class="stats">
+          <div class="stat">
+            <strong>361 vs 170</strong>
+            <span>TypeScript files in <code>src/</code> (<code>pr-agent</code> vs <code>pra</code>)</span>
+          </div>
+          <div class="stat">
+            <strong>205 vs 73</strong>
+            <span>Test files (<code>pr-agent/test</code> vs <code>pra/src/**/*.test.ts</code>)</span>
+          </div>
+          <div class="stat">
+            <strong>50 vs 10</strong>
+            <span>PostgreSQL migrations (<code>pr-agent</code> vs <code>pra</code>)</span>
+          </div>
+          <div class="stat">
+            <strong>Local Clone vs REST</strong>
+            <span>Full checkout + <code>fff-node</code> + blame vs GitHub API snapshots</span>
+          </div>
+          <div class="stat">
+            <strong>Code Mode vs Serial</strong>
+            <span>QuickJS <code>execute({code})</code> fan-out vs 6 serial tool calls/turn</span>
+          </div>
+          <div class="stat">
+            <strong>4 Specialists + Judge</strong>
+            <span>6–10+ LLM sessions/PR vs 1 ReAct loop + 1-turn tool-less critic</span>
+          </div>
+        </div>
+
+        <div class="banner">
+          <strong>Checkout &amp; Ancestry Note:</strong> Both repos share historical Pi-stack roots (<code>pra</code> still declares unused
+          <code>@earendil-works/pi-agent-core</code> and <code>quickjs-emscripten</code> in <code>package.json</code>).
+          This comparison inspects <code>pra</code> at local <code>main</code> (<code>ccb7511</code>, PR <code>#15</code>) and explicitly notes
+          PRs <code>#16</code>–<code>#23</code> already merged on <code>origin/main</code> (<code>e616f39</code>: DB Check Run forwarding,
+          fuzzy line snapping + 1-turn repair, static-first prompt caching, <code>// nostrivon</code> suppressions, hygiene gates, and enclosing-scope hunk expansion).
+        </div>
+      </header>
+
+      <!-- SECTION 2: SIDE-BY-SIDE PIPELINE SVG -->
+      <section class="card" id="pipelines">
+        <div class="eyebrow">Control Flow &amp; Agent Topology</div>
+        <h2>2. Side-by-Side AI Pipeline Architecture</h2>
+        <p class="lead">
+          Notice the structural divergence: <code>prathamdby/pr-agent</code> invests in multi-agent specialization, a local repo workspace,
+          and an independent tool-backed judge; Strivon invests in deterministic pre-passes to keep one ReAct loop lean.
+        </p>
+
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1120 500" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Side-by-side pipeline comparison">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#5c5448"/>
+              </marker>
+            </defs>
+            <style>
+              .panel-ref { fill: #fffdf9; stroke: #bc4724; stroke-width: 1.6; rx: 12; }
+              .panel-pra { fill: #fffdf9; stroke: #075985; stroke-width: 1.6; rx: 12; }
+              .b-ref-box { fill: #faeae4; stroke: #bc4724; stroke-width: 1.4; rx: 8; }
+              .b-pra-box { fill: #e0f2fe; stroke: #075985; stroke-width: 1.4; rx: 8; }
+              .b-gate-box{ fill: #dcfce7; stroke: #166534; stroke-width: 1.4; rx: 8; }
+              .b-db-box  { fill: #ede9fe; stroke: #5b21b6; stroke-width: 1.4; rx: 8; }
+              .hdr { font: 800 14px -apple-system, sans-serif; }
+              .lbl { font: 700 11.5px -apple-system, sans-serif; fill: #24201a; }
+              .sub { font: 500 10px ui-monospace, Menlo, monospace; fill: #5c5448; }
+              .edge { stroke: #5c5448; stroke-width: 1.5; fill: none; marker-end: url(#arr); }
+            </style>
+
+            <!-- LEFT PANEL: prathamdby/pr-agent -->
+            <rect class="panel-ref" x="12" y="12" width="536" height="476"/>
+            <text class="hdr" x="28" y="38" fill="#bc4724">prathamdby/pr-agent (Multi-Specialist + Local Checkout)</text>
+
+            <rect class="b-db-box" x="28" y="54" width="504" height="48"/>
+            <text class="lbl" x="42" y="75">1. Webhook / Queue + Local PR Git Checkout (prWorkspace)</text>
+            <text class="sub" x="42" y="92">pg-boss + PR actor lease + prRepositoryView cache + fff-node + symbolIndex</text>
+            <path class="edge" d="M 280 102 L 280 122"/>
+
+            <rect class="b-ref-box" x="28" y="124" width="504" height="56"/>
+            <text class="lbl" x="42" y="145">2. Orchestrator Phase 1: Reconnaissance (submit_specialist_brief)</text>
+            <text class="sub" x="42" y="162">QuickJS Code Mode execute({code}) -> 7 local tools (read, search, diff, blame, symbol)</text>
+            <text class="sub" x="42" y="175">Produces brief: intent, architecture, bounded riskMap, per-specialist focus</text>
+            <path class="edge" d="M 280 180 L 280 200"/>
+
+            <!-- 4 parallel specialists -->
+            <rect class="b-ref-box" x="28" y="202" width="118" height="72"/>
+            <text class="lbl" x="38" y="222">Correctness</text>
+            <text class="sub" x="38" y="238">Code Mode +</text>
+            <text class="sub" x="38" y="252">EvidenceLedger</text>
+            <text class="sub" x="38" y="266">submit_report</text>
+
+            <rect class="b-ref-box" x="156" y="202" width="118" height="72"/>
+            <text class="lbl" x="166" y="222">Security</text>
+            <text class="sub" x="166" y="238">26 vuln slugs</text>
+            <text class="sub" x="166" y="252">mitigation check</text>
+            <text class="sub" x="166" y="266">submit_report</text>
+
+            <rect class="b-ref-box" x="284" y="202" width="118" height="72"/>
+            <text class="lbl" x="294" y="222">Quality</text>
+            <text class="sub" x="294" y="238">present-harm</text>
+            <text class="sub" x="294" y="252">dup / ownership</text>
+            <text class="sub" x="294" y="266">submit_report</text>
+
+            <rect class="b-ref-box" x="412" y="202" width="120" height="72"/>
+            <text class="lbl" x="422" y="222">Tests</text>
+            <text class="sub" x="422" y="238">testsEvidence</text>
+            <text class="sub" x="422" y="252">gap ceiling &lt;=P2</text>
+            <text class="sub" x="422" y="266">submit_report</text>
+
+            <path class="edge" d="M 280 274 L 280 296"/>
+
+            <rect class="b-gate-box" x="28" y="298" width="504" height="62"/>
+            <text class="lbl" x="42" y="318">3. Orchestrator Phase 2: Tool-Backed Incremental Judge (1 turn/report)</text>
+            <text class="sub" x="42" y="335">Re-reads checkout via execute({code}) · Mandatory disposition (accepted | 7 rejection codes)</text>
+            <text class="sub" x="42" y="350">Finding relations (new | continues | distinct_from | uncertain) + declare_duplicate</text>
+            <path class="edge" d="M 280 360 L 280 382"/>
+
+            <rect class="b-db-box" x="28" y="384" width="504" height="86"/>
+            <text class="lbl" x="42" y="404">4. Synthesis, Finding Lifecycle &amp; Follow-up Agents</text>
+            <text class="sub" x="42" y="421">publish_summary (size, mergeability, blastRadius, fix prompt) + artifact checkpoints</text>
+            <text class="sub" x="42" y="436">Minted findingId markers + /verify (read-only re-check) + /triage (writable checkout fixes)</text>
+            <text class="sub" x="42" y="451">Model routing (orchestrator vs general + fallback) + sharedRateLimitCircuit</text>
+
+            <!-- RIGHT PANEL: Strivon (pra) -->
+            <rect class="panel-pra" x="572" y="12" width="536" height="476"/>
+            <text class="hdr" x="588" y="38" fill="#075985">Strivon / pra (Stateless API + Pre-Pass + Bounded ReAct)</text>
+
+            <rect class="b-db-box" x="588" y="54" width="504" height="48"/>
+            <text class="lbl" x="602" y="75">1. Webhook / Outbox + Fenced Orchestrator (No Local Disk Clone)</text>
+            <text class="sub" x="602" y="92">pg-boss + 60s lease + eager superseding + /cancel,/remember,/forget short-circuit</text>
+            <path class="edge" d="M 840 102 L 840 122"/>
+
+            <rect class="b-pra-box" x="588" y="124" width="504" height="58"/>
+            <text class="lbl" x="602" y="145">2. GitHub REST Snapshot + Deterministic Pre-Pass (0 LLM tokens)</text>
+            <text class="sub" x="602" y="162">baseSha policy/AGENTS.md + buildRiskProfile() (5 domains) +</text>
+            <text class="sub" x="602" y="176">buildSymbolImpactSummary() (&lt;=12 regex symbols via GitHub /search/code)</text>
+            <path class="edge" d="M 840 182 L 840 202"/>
+
+            <rect class="b-pra-box" x="588" y="204" width="504" height="72"/>
+            <text class="lbl" x="602" y="224">3. Single Bounded ReAct Agent (runBoundedAgentLoop)</text>
+            <text class="sub" x="602" y="241">Module-grouped bundles (&lt;=4, 72% budget) · 4–6 turns · 3 GitHub REST tools</text>
+            <text class="sub" x="602" y="256">Serial tool calls (&lt;=6/turn) + 72% compactMessages() + prompt JSON output</text>
+            <text class="sub" x="602" y="269">(Same core loop shared by /describe, /ask, and 2-attempt /diagram planner)</text>
+            <path class="edge" d="M 840 276 L 840 296"/>
+
+            <rect class="b-gate-box" x="588" y="298" width="504" height="62"/>
+            <text class="lbl" x="602" y="318">4. Anchor + Deterministic Filter + 1-Turn Tool-less Critic</text>
+            <text class="sub" x="602" y="335">parseAndAnchorReview() (fail-closed) + filterFindings() + path-string citation check</text>
+            <text class="sub" x="602" y="350">reflectOnFindings(): 1 turn, 25s timeout, NO tools, fails open on error</text>
+            <path class="edge" d="M 840 360 L 840 382"/>
+
+            <rect class="b-db-box" x="588" y="384" width="504" height="86"/>
+            <text class="lbl" x="602" y="404">5. Deterministic Merge Signal, UX &amp; Postgres Memory</text>
+            <text class="sub" x="602" y="421">computeMergeSignal() (A+–F) + mdxcn/SVG Camo fallback + Claude/Codex fix links</text>
+            <text class="sub" x="602" y="436">publication_gate + strivon:run marker + pr_finding_memory + repo_memory</text>
+            <text class="sub" x="602" y="451">Single active model + pinnedFetch SSRF hardening + Web Console + eval/ suite</text>
+          </svg>
+        </div>
+      </section>
+
+      <!-- SECTION 3: 12-DIMENSION MATRIX -->
+      <section class="card" id="matrix">
+        <div class="eyebrow">Head-to-Head Evaluation · Filterable by Category</div>
+        <h2>3. 12-Dimension Architecture Comparison Matrix</h2>
+        <p class="lead">
+          Where <code>prathamdby/pr-agent</code> outperforms Strivon in bug recall/precision vs. where Strivon's leaner design wins.
+        </p>
+
+        <div class="filter-row" id="matrixFilters">
+          <button class="pill-btn active" data-cat="all">All (12)</button>
+          <button class="pill-btn" data-cat="bug">Bug Finding</button>
+          <button class="pill-btn" data-cat="structure">Agent Structure</button>
+          <button class="pill-btn" data-cat="tools">Context &amp; Tools</button>
+          <button class="pill-btn" data-cat="verify">Verification</button>
+          <button class="pill-btn" data-cat="ops">Runtime &amp; Cost</button>
+          <button class="pill-btn" data-cat="ux">Product &amp; UX</button>
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table id="matrixTable">
+            <thead>
+              <tr>
+                <th style="width:16%">Dimension</th>
+                <th style="width:36%"><code>prathamdby/pr-agent</code></th>
+                <th style="width:36%">Strivon (<code>pra</code>)</th>
+                <th style="width:12%">Verdict</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 4: WHY PR-AGENT FINDS DEEPER BUGS -->
+      <section class="card" id="why-better">
+        <div class="eyebrow">Gap Analysis · Click Any Card to Inspect Exact Files &amp; Mechanisms</div>
+        <h2>4. Why <code>prathamdby/pr-agent</code> Has Stronger Bug-Finding &amp; Agent Structure</h2>
+        <p class="lead">
+          Eight concrete mechanisms explain why <code>prathamdby/pr-agent</code> catches deeper cross-file bugs and suppresses false positives more reliably.
+        </p>
+
+        <div id="deepList"></div>
+      </section>
+
+      <!-- SECTION 5: WHERE PRA WINS -->
+      <section class="card" id="pra-strengths">
+        <div class="eyebrow">Do Not Over-Engineeredly Discard What Already Works</div>
+        <h2>5. Where Strivon (<code>pra</code>) Is Better or Makes Smarter Trade-Offs</h2>
+        <div class="grid-3">
+          <div class="subcard">
+            <span class="badge b-pra">1. Token &amp; Latency Economy</span>
+            <h3 style="margin-top:0.45rem;">1 ReAct Loop + Hygiene Gates</h3>
+            <p class="small muted">
+              <code>pr-agent</code> spins up Recon + 4 Specialists + Judge + Synthesis on full reviews.
+              Strivon runs 1 loop per bundle + deterministic <code>buildRiskProfile</code> + <code>buildSymbolImpactSummary</code>
+              (and zero-token PR hygiene gates in <code>origin/main</code> <code>#22</code>), costing ~3–5× fewer tokens on typical PRs.
+            </p>
+          </div>
+          <div class="subcard">
+            <span class="badge b-pra">2. Zero-Disk Stateless Ops</span>
+            <h3 style="margin-top:0.45rem;">No Git Clones or Disk Cache</h3>
+            <p class="small muted">
+              <code>pra</code> reads everything via GitHub REST APIs and hardens DB-configured endpoints with <code>pinnedFetch()</code>
+              (DNS-pinned SSRF protection). It also ships a complete self-hosted Web Console (<code>src/console/</code>) with onboarding,
+              dashboard metrics, and signed trigger actions—absent from <code>prathamdby/pr-agent</code>.
+            </p>
+          </div>
+          <div class="subcard">
+            <span class="badge b-pra">3. Interactive Postgres Memory</span>
+            <h3 style="margin-top:0.45rem;"><code>/remember</code> &amp; <code>/forget</code></h3>
+            <p class="small muted">
+              <code>pr-agent</code> persists rules by drafting <code>.pr-agent/*.mdc</code> policy suggestions for maintainers to commit.
+              Strivon provides instant, zero-LLM <code>/remember</code>, <code>/forget</code>, and natural-language thread dismissal learning
+              in PostgreSQL (<code>strivon.repo_memory</code>), plus <code>false_positive</code> vs <code>wontfix</code> split on <code>origin/main</code> (<code>#21</code>).
+            </p>
+          </div>
+          <div class="subcard">
+            <span class="badge b-pra">4. <code>/diagram</code> &amp; Merge Signal</span>
+            <h3 style="margin-top:0.45rem;">Deterministic Scoring &amp; Diagrams</h3>
+            <p class="small muted">
+              Strivon computes reproducible <code>5–100</code> Merge Signal grades (<code>A+</code>–<code>F</code>) from verified findings
+              and risk tags, builds GitDiagram-style <code>/diagram</code> architecture maps with clickable blob links and deterministic fallback,
+              and gracefully degrades SVGs to <code>mdxcn</code> ASCII on private hosts.
+            </p>
+          </div>
+          <div class="subcard">
+            <span class="badge b-pra">5. Built-In Benchmark Suite</span>
+            <h3 style="margin-top:0.45rem;"><code>npm run eval</code></h3>
+            <p class="small muted">
+              Strivon includes a curated 20-scenario PR benchmark (<code>eval/fixtures.ts</code>, <code>eval/scorer.ts</code>) measuring
+              precision, recall, and false-positive rate in both offline CI and live provider runs—making prompt/critic upgrades measurable.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: ADOPTION BLUEPRINT -->
+      <section class="card" id="blueprint">
+        <div class="eyebrow">Actionable Engineering Roadmap for Strivon (pra)</div>
+        <h2>6. What Strivon Should Adopt (and What to Skip)</h2>
+        <p class="lead">
+          You don't need to rewrite <code>pra</code> into 361 files. Adopting the highest-leverage mechanisms inside Strivon's
+          existing architecture closes most of the bug-finding gap without sacrificing simplicity or cost.
+        </p>
+
+        <div class="stepper-tabs" id="phaseTabs"></div>
+        <div class="stage-panel" id="phasePanel"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const MATRIX_ROWS = [
+      {
+        cat: "tools",
+        dim: "Codebase Access & Search",
+        ref: "Local git checkout via <code>prWorkspace</code> (<code>prRepositoryView.ts</code> ref-counted per-head cache), <code>@ff-labs/fff-node</code> fuzzy path lookup, literal search, line-windowed file read, <code>symbolIndex.ts</code> (TS/JS/Py), and <code>getWorkspaceBlame</code>.",
+        pra: "Stateless GitHub REST API only (<code>read_file</code>, <code>search_code</code>, <code>list_directory</code>). GitHub <code>/search/code</code> only indexes the default branch—not PR-head edits or brand-new symbols.",
+        verdict: "pr-agent",
+        verdictClass: "b-ref"
+      },
+      {
+        cat: "tools",
+        dim: "Tool Execution Paradigm",
+        ref: "<strong>QuickJS WASM Code Mode</strong> (<code>execute({ code })</code>): model writes JS calling 7 typed tools with <code>Promise.all()</code> fan-out, filters/slices locally, and returns one compact summary (<code>25</code> calls, <code>80ms</code> CPU, <code>8MB</code> heap, <code>15s</code> timeout).",
+        pra: "Classic serial tool calling (max <code>6</code> calls/turn). Full tool payloads enter the transcript and get replaced later by 1-line stubs via <code>compactMessages()</code> at <code>72%</code> budget.",
+        verdict: "pr-agent",
+        verdictClass: "b-ref"
+      },
+      {
+        cat: "structure",
+        dim: "Agent Topology",
+        ref: "Deterministic <code>runStep.ts</code> state machine: <strong>Recon</strong> (<code>submit_specialist_brief</code>) → <strong>4 Parallel Specialists</strong> (<code>correctness</code>, <code>security</code>, <code>quality</code>, <code>tests</code>) → <strong>Incremental Judge</strong> (1 turn/report) → <strong>Synthesis</strong> (<code>publish_summary</code>).",
+        pra: "Single bounded ReAct loop (<code>runBoundedAgentLoop</code>) run per module bundle (max <code>4</code> bundles, <code>4–6</code> turns) + deterministic <code>buildRiskProfile</code> (5 domain prompts) + 1-turn critic.",
+        verdict: "Trade-off",
+        verdictClass: "b-tie"
+      },
+      {
+        cat: "verify",
+        dim: "Evidence Grounding",
+        ref: "<strong>Cryptographic <code>EvidenceLedger</code></strong> (<code>evidenceLedger.ts</code>): records SHA-256 content hashes and line ranges for every delivered read/diff. <code>assertFindingsHaveEvidence()</code> drops unbacked findings and forces the agent to read the lines before resubmitting.",
+        pra: "<code>verifyCitationsDeterministically()</code> checks only unbalanced <code>```</code> fences and whether backticked file paths appear anywhere in snapshot, <code>toolEvidence</code>, or <code>impactSummary</code>—does not verify line ranges.",
+        verdict: "pr-agent",
+        verdictClass: "b-ref"
+      },
+      {
+        cat: "verify",
+        dim: "Critique & Rejection Rigor",
+        ref: "Independent <strong>Judge</strong> with full Code Mode <code>execute</code> access, mandatory per-candidate disposition (<code>accepted</code> vs 7 typed rejection codes: <code>unconfirmed_trigger</code>, <code>already_covered</code>, <code>guarded</code>, <code>unreachable</code>, <code>out_of_contract</code>, <code>wrong_anchor</code>, <code>library_misread</code>), private <code>severityRationale</code>, and strict P0 checkout-read rule.",
+        pra: "1-turn tool-less <code>reflectOnFindings()</code> (<code>25s</code> timeout, <code>&lt;=1536</code> output tokens) inspecting only diff snippets + up to 6 cached <code>toolEvidence</code> excerpts; fails open on timeout/error. (Tool-backed critic is backlog <code>#08</code>.)",
+        verdict: "pr-agent",
+        verdictClass: "b-ref"
+      },
+      {
+        cat: "structure",
+        dim: "Structured Output & Repair",
+        ref: "Phase-gated Valibot tools (<code>phaseToolPolicy.ts</code> rejects wrong-phase calls with <code>review.tool_wrong_phase</code>) + <code>runValidationRepairLoop</code> feeding schema/evidence errors back across dedicated repair turns.",
+        pra: "Prompt-instructed JSON + tolerant <code>extractJsonObject()</code> + fail-closed <code>parseAndAnchorReview()</code>. (Note: 1-turn JSON/anchor repair + fuzzy line snapping added on <code>origin/main</code> in <code>#18</code>.)",
+        verdict: "pr-agent",
+        verdictClass: "b-ref"
+      },
+      {
+        cat: "bug",
+        dim: "Bug-Hunting Prompt Methodology",
+        ref: "Rich mechanical checklists: scattered state carriers, symmetric pairs (create/delete, acquire/release), line-by-line replaced-behavior checks, caller's next step, lock/queue interleavings, wrong hierarchy ID, visibility sinks, 26 security slugs + mitigation rule-out, and prose contracts.",
+        pra: "Concise ~60-line review system prompt + short 1-sentence adaptive risk directives per matched domain (<code>security_auth</code>, <code>concurrency_state</code>, <code>resource_lifecycle</code>, <code>api_contract</code>, <code>test_gaps</code>).",
+        verdict: "pr-agent",
+        verdictClass: "b-ref"
+      },
+      {
+        cat: "bug",
+        dim: "Cross-Commit Lifecycle & Follow-ups",
+        ref: "Minted <code>findingId</code> markers, rename tracking, semantic <code>relation</code> (<code>new | continues | distinct_from | uncertain</code>), <code>declare_duplicate</code>, plus dedicated <code>/verify</code> (read-only re-check) and <code>/triage</code> (writable clone auto-fix commits).",
+        pra: "14-token normalized SHA-256 <code>fingerprintFinding()</code> + <code>0.55</code> token overlap within ±4 lines + ±8-line auto-resolution; no <code>/verify</code> or <code>/triage</code> commands.",
+        verdict: "pr-agent",
+        verdictClass: "b-ref"
+      },
+      {
+        cat: "ops",
+        dim: "Model Routing, Cache & Resilience",
+        ref: "Role-based <code>modelPolicy.ts</code> (orchestrator vs general + fallback), per-phase <code>thinkingPolicy.ts</code>, shared specialist prompt-cache blocks (<code>promptCachePolicy.ts</code>), Postgres <code>sharedRateLimitCircuit</code>, and stage artifact checkpoints (<code>reviewArtifacts.ts</code>).",
+        pra: "Single active model for all tasks, no fallback chain or shared GitHub circuit breaker, no mid-run stage checkpointing. (Static-first prompt cache ordering added on <code>origin/main</code> in <code>#20</code>.)",
+        verdict: "pr-agent",
+        verdictClass: "b-ref"
+      },
+      {
+        cat: "ops",
+        dim: "Token Cost & Latency Efficiency",
+        ref: "High: Recon + 4 parallel specialist sessions + up to 4 judge turns + synthesis = 6–10+ LLM sessions per PR (mitigated partly on docs-only PRs via lightweight completion).",
+        pra: "Lean: 1 ReAct loop per bundle + deterministic <code>buildRiskProfile</code> / <code>buildSymbolImpactSummary</code> + zero-token PR hygiene gates on <code>origin/main</code> (<code>#22</code>).",
+        verdict: "Strivon (pra)",
+        verdictClass: "b-pra"
+      },
+      {
+        cat: "ops",
+        dim: "Deployment Simplicity & SSRF Security",
+        ref: "Needs local git clone storage, disk cache management, QuickJS WASM worker pool, and writable checkout auth if <code>/triage</code> is enabled.",
+        pra: "Stateless API-only worker (DB + GitHub token only), <code>pinnedFetch()</code> DNS-pinned SSRF guard on user-configured endpoints, and self-hosted Web Console UI.",
+        verdict: "Strivon (pra)",
+        verdictClass: "b-pra"
+      },
+      {
+        cat: "ux",
+        dim: "Memory, UX & Evaluation Harness",
+        ref: "Policy suggestions drafted for <code>.pr-agent/*.mdc</code>; no interactive Web Console UI, no <code>/diagram</code> command, no built-in precision/recall benchmark suite in repo.",
+        pra: "Interactive <code>/remember</code> &amp; <code>/forget</code> Postgres memory, <code>/diagram</code> Mermaid architecture map, deterministic <code>Merge Signal</code> (A+–F), Web Console UI, and 20-case <code>eval/</code> precision/recall suite.",
+        verdict: "Strivon (pra)",
+        verdictClass: "b-pra"
+      }
+    ];
+
+    const DEEP_CARDS = [
+      {
+        id: "checkout",
+        title: "1. Local PR Git Checkout + Fuzzy File Finder + Git Blame",
+        badge: "Context Accuracy",
+        files: "src/prWorkspace/repositoryReader.ts, localPrWorkspace.ts, symbolIndex.ts, @ff-labs/fff-node",
+        mechanism: "Clones/fetches the PR head into a reference-counted local workspace cache (<code>prRepositoryView</code>), builds a fast in-memory <code>symbolIndex</code> (TS/JS/Python definitions), exposes fuzzy file search via <code>@ff-labs/fff-node</code>, and supports <code>git blame</code> + exact base-to-head diffs on any file.",
+        gap: "Strivon relies exclusively on GitHub REST APIs (<code>src/runtime/github.ts</code>). Crucially, GitHub's <code>/search/code</code> endpoint searches the <strong>default branch</strong>, meaning newly added symbols or refactored callers on the PR head branch are invisible to <code>search_code</code> unless manually read or in the diff snapshot.",
+        impact: "High — eliminates blind spots on new/renamed symbols, monorepo cross-file callers, and historical intent via blame."
+      },
+      {
+        id: "codemode",
+        title: "2. QuickJS WASM Code Mode (execute({ code })) vs Serial Tool Turns",
+        badge: "Exploration Bandwidth",
+        files: "src/agent/codemode/assembleExplorationTools.ts, executeTool.ts, guestCatalogue.ts, src/agent/execution/quickjsCell.ts",
+        mechanism: "Hides the 7 workspace tools (<code>listChangedFiles</code>, <code>readWorkspaceFile</code>, <code>searchWorkspace</code>, <code>findFiles</code>, <code>getWorkspaceDiff</code>, <code>getWorkspaceBlame</code>, <code>resolveSymbol</code>) inside a sandboxed QuickJS WASM cell. The model writes a single JavaScript snippet using <code>Promise.all()</code> (up to 4 in-flight, 25 total host calls, 80ms CPU, 8MB heap, 15s timeout), inspects files/grep results inside JS, and returns only the relevant distilled facts.",
+        gap: "Strivon runs serial tool calls (max 6 per turn) where every full file read (up to 260 lines) inflates the LLM context window and triggers lossy 1-line stub compaction at 72% budget.",
+        impact: "High — 1 turn in Code Mode can trace an entire call chain across 6–10 files without polluting the model's context window."
+      },
+      {
+        id: "specialists",
+        title: "3. Deterministic 3-Phase State Machine: Recon → 4 Parallel Specialists → Judge",
+        badge: "Agent Topology",
+        files: "src/review/orchestrator/orchestratorRun.ts, runStep.ts, specialistRun.ts, phaseToolPolicy.ts",
+        mechanism: "<code>runStep.ts</code> drives an explicit state machine: (1) Orchestrator performs reconnaissance and submits a structured <code>SpecialistBrief</code> (intent, riskAreas, fileMap, per-specialist focus). (2) Four independent specialists (<code>correctness</code>, <code>security</code>, <code>quality</code>, <code>tests</code>) investigate in parallel, each with a tuned system prompt and shared prompt prefix. (3) Orchestrator enters Judgment phase, restricted by <code>phaseToolPolicy.ts</code> so it cannot skip phases.",
+        gap: "Strivon runs one ReAct prompt per bundle with all concerns (correctness, security, concurrency, tests) competing for attention inside 4–6 turns.",
+        impact: "Medium-High — dedicating a full context window & persona to Security (or Tests) catches subtle auth/state issues that a single generalist pass skips when distracted by a large logic bug."
+      },
+      {
+        id: "ledger",
+        title: "4. Cryptographic EvidenceLedger (No Unread-Line Hallucinations)",
+        badge: "Anti-Hallucination",
+        files: "src/review/findings/evidenceLedger.ts, evidenceValidator.ts, specialistRun.ts",
+        mechanism: "Every time a tool returns file lines or a diff hunk, <code>recordDeliveredFileRead()</code> hashes the exact line text and records <code>(path, startLine, endLine, headSha, contentHash)</code> into an append-only <code>EvidenceLedger</code>. When a specialist calls <code>submit_findings_report</code>, <code>assertFindingsHaveEvidence()</code> checks whether the cited <code>file:startLine-endLine</code> is actually covered by delivered reads—if not, it rejects those findings and instructs the specialist to read the lines and resubmit.",
+        gap: "Strivon's <code>verifyCitationsDeterministically()</code> only checks if backticked file paths (e.g. <code>`src/foo.ts`</code>) appear somewhere as substrings in the snapshot or <code>toolEvidence</code>—it never verifies whether the cited line numbers or code behavior were actually read.",
+        impact: "Very High — structurally prevents confident LLM hallucinations about lines or helper functions it never opened."
+      },
+      {
+        id: "judge",
+        title: "5. Tool-Backed Incremental Judge with Typed Rejection Dispositions",
+        badge: "False-Positive Control",
+        files: "src/review/orchestrator/publishThreadTool.ts, judgmentDisposition.ts, src/prompts/orchestrator/prompt.ts",
+        mechanism: "The Judge is NOT a blind text filter: it runs one turn per specialist report, retains full <code>execute({ code })</code> workspace access to re-read cited lines/guards/library types, must emit a disposition for every candidate (<code>accepted</code> or <code>rejected</code> with 7 explicit codes like <code>guarded</code>, <code>unreachable</code>, <code>library_misread</code>, <code>already_covered</code>), must provide a private <code>severityRationale</code>, and is forbidden from publishing any <code>P0</code> without reading the reachable trigger in the checkout.",
+        gap: "Strivon's <code>reflectOnFindings()</code> in <code>src/runtime/verifier.ts</code> has <strong>no tools</strong>, sees only up to 6 pre-captured <code>toolEvidence</code> snippets, runs in 1 turn (25s), and fails open on error. (Giving the critic <code>repoTools</code> is Strivon's next backlog item <code>#08</code>.)",
+        impact: "Very High — a tool-less critic cannot disprove a bug caused by a guard 40 lines outside the diff hunk; a tool-backed judge can."
+      },
+      {
+        id: "prompts",
+        title: "6. Mechanical Bug-Hunting Checks & Causal-Publication Contract",
+        badge: "Prompt Engineering",
+        files: "src/prompts/correctness/prompt.ts, src/prompts/security/prompt.ts, src/prompts/shared/behavior.ts",
+        mechanism: "Instead of generic 'look for bugs' instructions, prompts encode concrete verification algorithms: (a) <em>scattered state carriers</em> (status + boolean + nullable fields disagreeing), (b) <em>symmetric pairs</em> (create/delete, acquire/release, hit/miss), (c) <em>replaced-behavior line matching</em> against deleted diff lines, (d) <em>caller's next step</em>, (e) <em>lock/queue outside-lock writes</em>, (f) <em>wrong hierarchy ID</em> &amp; <em>visibility sinks</em>, (g) 26 security vulnerability slugs with explicit framework middleware mitigation rules, and (h) <em>prose contracts</em> for changed docs/rules.",
+        gap: "Strivon's <code>buildReviewSystemPrompt()</code> + <code>buildRiskProfile()</code> give good high-level guidance (~1 sentence per risk category) but lack those concrete mechanical checks.",
+        impact: "Very High — pure prompt craft with zero extra latency or infra cost."
+      },
+      {
+        id: "routing",
+        title: "7. Multi-Model Policy, Thinking Budgets, Shared Cache &amp; Circuit Breaker",
+        badge: "Runtime Intelligence",
+        files: "src/agent/runtime/modelPolicy.ts, thinkingPolicy.ts, promptCachePolicy.ts, rateLimitCircuit.ts",
+        mechanism: "Separates <code>orchestratorPrimary</code> vs <code>generalPrimary</code> + <code>fallback</code> model; clamps per-phase reasoning effort via <code>thinkingPolicy.ts</code> (recon/judgment/synthesis/repair); splits Anthropic system prompts to share a common specialist prefix cache block across all 4 specialists; and shares GitHub primary/secondary rate-limit circuit state across workers in Postgres.",
+        gap: "Strivon uses one model config for every command and turn, has no fallback model or thinking-level policy per phase, and has no shared Postgres GitHub rate-limit circuit breaker.",
+        impact: "Medium-High — lowers cost/latency on simpler roles while reserving heavy reasoning models for orchestration/judgment."
+      },
+      {
+        id: "lifecycle",
+        title: "8. Semantic Finding Relations, Stage Artifacts, <code>/verify</code> &amp; <code>/triage</code>",
+        badge: "Cross-Push Continuity",
+        files: "src/review/findingIdentity/findingReconcile.ts, reviewArtifacts.ts, src/agent/verification/verificationRun.ts, src/agent/triage/triageRun.ts",
+        mechanism: "Maintains server-minted <code>findingId</code> markers + rename maps; requires the Judge to declare whether candidates are <code>new</code>, <code>continues</code> (even if moved/rewritten/reported by another specialist), <code>distinct_from</code>, or <code>uncertain</code>, plus <code>declare_duplicate</code> cleanup. Saves redacted stage artifacts + revalidatable <code>EvidenceDescriptor</code>s so worker restarts resume mid-review. Adds <code>/verify</code> (re-check open threads on new head) and <code>/triage</code> (writable clone auto-fix commits).",
+        gap: "Strivon's <code>filterFindings()</code> uses token-overlap heuristics (±4 lines, 0.55 similarity) + SHA-256 body fingerprints; crashes restart from scratch (unless output already saved); no <code>/verify</code> or <code>/triage</code> agents.",
+        impact: "Medium — prevents duplicate threads across force-pushes and turns review threads into closed-loop verification."
+      }
+    ];
+
+    const BLUEPRINT_PHASES = [
+      {
+        id: "p1",
+        label: "Phase 1: Immediate High-ROI Wins (No New Infra)",
+        summary: "Adopt the highest-leverage bug-finding & verification upgrades directly inside Strivon's current stateless TypeScript runtime.",
+        items: [
+          {
+            title: "1. Ship Backlog #08 — Tool-Backed Adversarial Critic",
+            target: "src/runtime/verifier.ts, src/runtime/generation.ts",
+            detail: "Pass <code>repoTools</code> into <code>reflectOnFindings()</code> via <code>runBoundedAgentLoop({ maxTurns: 3 })</code> and add typed rejection reasons (<code>guarded</code>, <code>unreachable</code>, <code>unconfirmed_trigger</code>, <code>library_misread</code>). Keeps Strivon's 1-loop speed while letting the critic verify guards outside diff hunks."
+          },
+          {
+            title: "2. Add an Evidence Ledger Inside runBoundedAgentLoop + Verifier",
+            target: "src/runtime/agent-loop.ts, src/runtime/verifier.ts",
+            detail: "Track exact <code>(path, startLine, endLine)</code> windows returned by <code>read_file</code> and diff hunks during the review run. In <code>verifyCitationsDeterministically()</code>, verify not just path substring presence, but that cited lines/ranges or surrounding context were actually read."
+          },
+          {
+            title: "3. Port Mechanical Investigation Checks into buildReviewSystemPrompt &amp; buildRiskProfile",
+            target: "src/runtime/prompts.ts, src/runtime/risk-profile.ts",
+            detail: "Incorporate <code>prathamdby/pr-agent</code>'s high-signal heuristics—scattered state carriers, symmetric pairs, replaced-behavior line matching, caller's next step, wrong hierarchy ID, visibility sinks, and framework middleware mitigation checks—zero extra tokens on trivial PRs, sharper recall on tricky ones."
+          },
+          {
+            title: "4. Replace Raw JSON Text Output with a Typed Submit Tool (+ Validation Repair)",
+            target: "src/runtime/agent-loop.ts, src/runtime/line-anchor.ts",
+            detail: "Even without switching to 4 specialists, submitting findings via a typed <code>submit_review</code> tool lets the loop return exact anchor/schema/evidence rejection reasons inside the same session for immediate self-repair."
+          }
+        ]
+      },
+      {
+        id: "p2",
+        label: "Phase 2: Medium-Effort Force Multipliers",
+        summary: "Close the context & model-routing gap while keeping Strivon's clean modular-monolith footprint.",
+        items: [
+          {
+            title: "5. Optional Ephemeral Shallow Checkout + Symbol/Blame Tools (or Code Mode)",
+            target: "src/runtime/github.ts, package.json (quickjs-emscripten already present)",
+            detail: "GitHub <code>/search/code</code> misses PR-head changes. Adding an optional shallow worktree/tarball cache + local ripgrep/blame (and optionally wrapping reads in <code>quickjs-emscripten</code> Code Mode) gives Strivon full head-branch visibility without a graph DB."
+          },
+          {
+            title: "6. Two-Tier Model Routing + Fallback + Thinking Ceiling (Backlog #19, #23)",
+            target: "src/runtime/generation.ts, src/console/connections.ts",
+            detail: "Split primary heavy-reasoning model (review/critic) from fast utility model (<code>/describe</code>, simple <code>/ask</code>, repair) and add provider fallback + shared GitHub rate-limit circuit state in Postgres."
+          },
+          {
+            title: "7. Minted Finding IDs + /verify Command (Backlog #09, #10)",
+            target: "src/runtime/memory.ts, src/execution/admission.ts",
+            detail: "Embed server-minted finding IDs + content-anchored line hashes so moved/refactored findings don't re-open threads, and add lightweight <code>/verify</code> re-checks on new pushes."
+          }
+        ]
+      },
+      {
+        id: "p3",
+        label: "Phase 3: Deliberately Skip or Defer",
+        summary: "Parts of prathamdby/pr-agent's architecture that would add cost or operational risk without matching Strivon's goals.",
+        items: [
+          {
+            title: "Skip: Always-On 4 Parallel Specialists on Routine PRs",
+            target: "ADR 0003",
+            detail: "Running Recon + 4 Specialists + Judge on small/medium PRs multiplies token bills and latency. Only consider optional specialist fan-out on very large or <code>high_risk</code> PRs."
+          },
+          {
+            title: "Skip for Now: Writable Checkout /triage Auto-Commits",
+            target: "Security &amp; Trust Boundary",
+            detail: "<code>/triage</code> requires cloning with write/push permissions and executing repo workflows safely. Strivon's read-only review + clickable Claude/Codex fix prompts + GitHub suggestion blocks avoid write-credential blast radius."
+          },
+          {
+            title: "Keep Strivon's Advantages: Console UI, /diagram, Merge Signal, eval/",
+            target: "src/console/, src/runtime/merge-signal.ts, eval/",
+            detail: "Every prompt, ledger, and critic change in Strivon should be gated against <code>npm run eval</code> precision/recall metrics—something <code>prathamdby/pr-agent</code> lacks in-repo."
+          }
+        ]
+      }
+    ];
+
+    // Render Matrix
+    const matrixBody = document.querySelector("#matrixTable tbody");
+    const matrixFilters = document.getElementById("matrixFilters");
+    let activeCat = "all";
+
+    function renderMatrix(query = "") {
+      const q = query.trim().toLowerCase();
+      matrixBody.innerHTML = MATRIX_ROWS.filter(r => {
+        if (activeCat !== "all" && r.cat !== activeCat) return false;
+        if (!q) return true;
+        return JSON.stringify(r).toLowerCase().includes(q);
+      }).map(r => `
+        <tr>
+          <td><strong>${r.dim}</strong></td>
+          <td>${r.ref}</td>
+          <td>${r.pra}</td>
+          <td><span class="badge ${r.verdictClass}">${r.verdict}</span></td>
+        </tr>
+      `).join("");
+    }
+
+    matrixFilters.addEventListener("click", e => {
+      const btn = e.target.closest("[data-cat]");
+      if (!btn) return;
+      activeCat = btn.dataset.cat;
+      matrixFilters.querySelectorAll(".pill-btn").forEach(b => b.classList.toggle("active", b === btn));
+      renderMatrix(document.getElementById("globalSearch").value);
+    });
+    renderMatrix();
+
+    // Render Deep Cards
+    const deepList = document.getElementById("deepList");
+    function renderDeepCards(query = "") {
+      const q = query.trim().toLowerCase();
+      deepList.innerHTML = DEEP_CARDS.filter(c => {
+        if (!q) return true;
+        return JSON.stringify(c).toLowerCase().includes(q);
+      }).map((c, idx) => `
+        <article class="deep-card ${idx < 3 || q ? "open" : ""}" data-card="${c.id}">
+          <div class="deep-head">
+            <div class="deep-title-wrap">
+              <span class="deep-title">${c.title}</span>
+              <span class="badge b-ref">${c.badge}</span>
+            </div>
+            <span class="deep-chevron">Toggle ▾</span>
+          </div>
+          <div class="deep-body">
+            <p class="small muted" style="margin:0 0 0.55rem;"><strong><code>prathamdby/pr-agent</code> files:</strong> <code>${c.files}</code></p>
+            <dl class="kv-list">
+              <dt>How pr-agent does it</dt><dd>${c.mechanism}</dd>
+              <dt>What pra lacks</dt><dd>${c.gap}</dd>
+              <dt>Impact on bugs</dt><dd><strong>${c.impact}</strong></dd>
+            </dl>
+          </div>
+        </article>
+      `).join("");
+    }
+
+    deepList.addEventListener("click", e => {
+      const head = e.target.closest(".deep-head");
+      if (!head) return;
+      head.closest(".deep-card").classList.toggle("open");
+    });
+    renderDeepCards();
+
+    // Render Blueprint Tabs
+    const phaseTabs = document.getElementById("phaseTabs");
+    const phasePanel = document.getElementById("phasePanel");
+    let activePhase = BLUEPRINT_PHASES[0].id;
+
+    function renderPhases() {
+      phaseTabs.innerHTML = BLUEPRINT_PHASES.map(p =>
+        `<button class="pill-btn ${p.id === activePhase ? "active" : ""}" data-phase="${p.id}">${p.label}</button>`
+      ).join("");
+      const p = BLUEPRINT_PHASES.find(x => x.id === activePhase);
+      phasePanel.innerHTML = `
+        <p style="margin:0 0 0.85rem;"><strong>${p.summary}</strong></p>
+        ${p.items.map(item => `
+          <div class="phase-item">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.5rem; margin-bottom:0.35rem;">
+              <strong>${item.title}</strong>
+              <code>${item.target}</code>
+            </div>
+            <p class="small muted" style="margin:0;">${item.detail}</p>
+          </div>
+        `).join("")}
+      `;
+    }
+
+    phaseTabs.addEventListener("click", e => {
+      const btn = e.target.closest("[data-phase]");
+      if (!btn) return;
+      activePhase = btn.dataset.phase;
+      renderPhases();
+    });
+    renderPhases();
+
+    // Global Search
+    document.getElementById("globalSearch").addEventListener("input", e => {
+      renderMatrix(e.target.value);
+      renderDeepCards(e.target.value);
+    });
+
+    // Active sidebar nav highlight
+    const navLinks = [...document.querySelectorAll(".nav-link")];
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          navLinks.forEach(l => l.classList.toggle("active", l.getAttribute("href") === `#${entry.target.id}`));
+        }
+      }
+    }, { rootMargin: "-20% 0px -70% 0px" });
+    document.querySelectorAll("header[id], section[id]").forEach(el => observer.observe(el));
+  </script>
+</body>
+</html>
