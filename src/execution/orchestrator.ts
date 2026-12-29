@@ -355,7 +355,12 @@ async function performRun(
   }
   if (run.command === "review" && deps.memory && run.output && run.headSha) {
     const recorded = await deps.memory
-      .recordReview(run, run.headSha, run.output.findings, snapshot.files)
+      .recordReview(
+        run,
+        run.headSha,
+        run.output.observations ?? run.output.findings,
+        snapshot.files,
+      )
       .catch(() => null);
     if (recorded?.resolvedFindings?.length && deps.scm.resolveReviewThreads) {
       await deps.scm.resolveReviewThreads(run, recorded.resolvedFindings, signal).catch(() => {});
@@ -402,15 +407,16 @@ export function buildCheckRunOutcome(
 ): CheckRunOutcome {
   const failOn = policy?.failOnSeverity ?? "none";
   const minConfidence = policy?.minConfidence ?? "low";
+  const outcomeFindings = output.observations ?? output.findings;
   const blockingFindings =
     failOn === "none"
       ? []
-      : output.findings.filter(
+      : outcomeFindings.filter(
           (f) =>
             severityAtLeast(f.severity, failOn) && confidenceAtLeast(f.confidence, minConfidence),
         );
   const hygieneFailures = output.hygiene?.checks.filter((c) => c.status === "fail") ?? [];
-  const total = output.findings.length;
+  const total = outcomeFindings.length;
   const signalTag = output.mergeSignal
     ? ` · Grade ${output.mergeSignal.grade} (${output.mergeSignal.score}/100)`
     : "";
@@ -438,7 +444,7 @@ export function buildCheckRunOutcome(
   const hygieneLines = hygieneFailures.map(
     (c) => `- **Hygiene failed**: **${c.label}** — ${c.detail}`,
   );
-  const lines = output.findings
+  const lines = outcomeFindings
     .slice(0, 12)
     .map((f) => `- **${f.severity}** \`${f.path}:${f.line}\` — ${f.body}`);
   const summaryParts = [
@@ -450,7 +456,7 @@ export function buildCheckRunOutcome(
   ];
   const annotationSources: Finding[] = [
     ...(output.annotationFindings ?? []),
-    ...output.findings,
+    ...outcomeFindings,
   ].slice(0, 50);
   const annotations: CheckAnnotation[] = annotationSources.map((finding) => ({
     path: finding.path,

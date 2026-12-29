@@ -74,7 +74,7 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
     if (!actor || actor.endsWith("[bot]") || actor !== sender || !body) return [];
 
     const match =
-      /^\/(review|improve|describe|diagram|ask|remember|forget|cancel|checks)(?:\s+([\s\S]*))?$/.exec(
+      /^\/(review|improve|describe|diagram|ask|remember|forget|dismiss|cancel|checks)(?:\s+([\s\S]*))?$/.exec(
         body.trim(),
       );
     if (!match) return [];
@@ -114,7 +114,7 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
 
     const trimmed = body.trim();
     const slash =
-      /^\/(review|improve|describe|diagram|ask|remember|forget|cancel|checks)(?:\s+([\s\S]*))?$/.exec(
+      /^\/(review|improve|describe|diagram|ask|remember|forget|dismiss|cancel|checks)(?:\s+([\s\S]*))?$/.exec(
         trimmed,
       );
     const inReplyToId = positive(p.inReplyToId) ? p.inReplyToId : null;
@@ -278,7 +278,10 @@ function mapSlashCommand(
 } | null {
   if (rawCommand === "describe" && policy.featureDescribe === "off") return null;
   if (
-    (rawCommand === "ask" || rawCommand === "remember" || rawCommand === "forget") &&
+    (rawCommand === "ask" ||
+      rawCommand === "remember" ||
+      rawCommand === "forget" ||
+      rawCommand === "dismiss") &&
     (policy.featureAsk === "off" || !arg)
   ) {
     return null;
@@ -320,6 +323,13 @@ function mapSlashCommand(
       command: "ask",
       question: `/${rawCommand} ${arg}`,
       dedupeSuffix: "ask",
+    };
+  }
+  if (rawCommand === "dismiss") {
+    return {
+      command: "ask",
+      question: `/dismiss ${arg}`,
+      dedupeSuffix: "dismiss",
     };
   }
   if (rawCommand === "ask") {

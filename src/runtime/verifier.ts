@@ -207,29 +207,35 @@ function tokenOverlap(a: string, b: string): number {
   return shared / Math.min(setA.size, setB.size);
 }
 
+function fileAliases(finding: Finding, snapshot: Snapshot): Set<string> {
+  const aliases = new Set<string>([finding.path]);
+  const matchedFile = snapshot.files.find((file) => file.path === finding.path);
+  if (matchedFile?.previousPath) aliases.add(matchedFile.previousPath);
+  return aliases;
+}
+
+/** Content identity scoped by file identity and rule so identical text in two files stays distinct. */
+function scopedContentKey(
+  filePath: string,
+  ruleKey: string,
+  codeLineHash: string | null,
+): string | null {
+  return codeLineHash === null ? null : `${filePath}:${ruleKey}:${codeLineHash}`;
+}
+
 /**
- * Deterministic filtering pass: deduplicates against prior PR memory & existing bot
- * comments, enforces severity threshold and max findings, and orders high->low.
+ * Deterministic eligibility pass: removes malformed duplicates of the same logical occurrence
+ * within this run, enforces severity/inline suppressions and ordering.
+ *
+ * A remembered open finding or an existing bot comment does NOT erase an observation here;
+ * `selectPublications` suppresses the repeat notification separately so memory and the verdict
+ * still see the issue.
  */
 export function filterFindings(
   candidates: readonly Finding[],
   snapshot: Snapshot,
   policy: RepoPolicy = snapshot.repoPolicy ?? DEFAULT_REPO_POLICY,
 ): { findings: Finding[]; suppressedCount: number } {
-  const rememberedBlocked = new Set<string>();
-  const rememberedContent = new Set<string>();
-  for (const f of snapshot.memory?.prFindings ?? []) {
-    if (
-      f.status === "open" ||
-      f.status === "dismissed" ||
-      f.status === "false_positive" ||
-      f.status === "wontfix"
-    ) {
-      rememberedBlocked.add(f.fingerprint);
-      if (f.codeLineHash) rememberedContent.add(`${f.ruleKey ?? "general"}:${f.codeLineHash}`);
-    }
-  }
-
   const allowInline = policy.allowInlineSuppressions !== false;
   const lineMaps = new Map<string, Map<number, string>>();
   const getLineMap = (filePath: string): Map<number, string> | undefined => {
@@ -241,7 +247,6 @@ export function filterFindings(
     return map;
   };
 
-  const botComments = (snapshot.priorReviewComments ?? []).filter((c) => c.isBot && c.path);
   const kept: Finding[] = [];
   const seenKeys = new Set<string>();
   const seenContent = new Set<string>();
@@ -261,29 +266,9 @@ export function filterFindings(
     }
     const fp = fingerprintFinding(finding.path, finding.body);
     const identity = computeFindingContentIdentity(finding, snapshot.files);
-    const contentKey = identity.codeLineHash
-      ? `${identity.ruleKey}:${identity.codeLineHash}`
-      : null;
-    if (
-      rememberedBlocked.has(fp) ||
-      (contentKey !== null && rememberedContent.has(contentKey)) ||
-      seenKeys.has(fp) ||
-      (contentKey !== null && seenContent.has(contentKey))
-    ) {
-      suppressedCount++;
-      continue;
-    }
-    const fileAliases = new Set<string>([finding.path]);
-    const matchedFile = snapshot.files.find((file) => file.path === finding.path);
-    if (matchedFile?.previousPath) fileAliases.add(matchedFile.previousPath);
-    const overlapsBot = botComments.some(
-      (c) =>
-        c.path !== undefined &&
-        fileAliases.has(c.path) &&
-        (c.line === undefined || Math.abs(c.line - finding.line) <= 4) &&
-        tokenOverlap(c.body, finding.body) >= 0.55,
-    );
-    if (overlapsBot) {
+    const contentKey = scopedContentKey(finding.path, identity.ruleKey, identity.codeLineHash);
+    // Same logical occurrence only: exact fingerprint or the same file+rule+content identity.
+    if (seenKeys.has(fp) || (contentKey !== null && seenContent.has(contentKey))) {
       suppressedCount++;
       continue;
     }
@@ -302,6 +287,86 @@ export function filterFindings(
   const limited = kept.slice(0, policy.maxFindings);
   suppressedCount += Math.max(0, kept.length - limited.length);
   return { findings: limited, suppressedCount };
+}
+
+export type PublicationSuppression = {
+  path: string;
+  line: number;
+  reason: "existing_memory" | "existing_bot_comment";
+};
+
+/**
+ * Publication selector run after verification: an issue already linked to a memory row or an
+ * existing bot comment is still an observation, but it must not produce a second inline
+ * notification. Counts and identity stay available to memory and the verdict.
+ */
+export function selectPublications(
+  findings: readonly Finding[],
+  snapshot: Snapshot,
+  policy: RepoPolicy = snapshot.repoPolicy ?? DEFAULT_REPO_POLICY,
+): {
+  publications: Finding[];
+  suppressed: PublicationSuppression[];
+  suppressedCount: number;
+} {
+  const remembered = (snapshot.memory?.prFindings ?? []).filter(
+    (f) =>
+      f.status === "open" ||
+      f.status === "dismissed" ||
+      f.status === "false_positive" ||
+      f.status === "wontfix",
+  );
+  const botComments = (snapshot.priorReviewComments ?? []).filter((c) => c.isBot && c.path);
+
+  const publications: Finding[] = [];
+  const suppressed: PublicationSuppression[] = [];
+  for (const finding of findings) {
+    const aliases = fileAliases(finding, snapshot);
+    const fp = fingerprintFinding(finding.path, finding.body);
+    const identity = computeFindingContentIdentity(finding, snapshot.files);
+    const memoryHit = remembered.some((f) => {
+      if (f.fingerprint === fp) return true;
+      if (
+        identity.codeLineHash !== null &&
+        f.codeLineHash === identity.codeLineHash &&
+        (f.ruleKey ?? "general") === identity.ruleKey &&
+        aliases.has(f.path)
+      ) {
+        return true;
+      }
+      // Conservative same-file repeat: near line and strongly overlapping prose.
+      return (
+        aliases.has(f.path) &&
+        Math.abs(f.line - finding.line) <= 4 &&
+        tokenOverlap(f.body, finding.body) >= 0.55
+      );
+    });
+    if (memoryHit) {
+      suppressed.push({ path: finding.path, line: finding.line, reason: "existing_memory" });
+      continue;
+    }
+    const overlapsBot = botComments.some(
+      (c) =>
+        c.path !== undefined &&
+        aliases.has(c.path) &&
+        (c.line === undefined || Math.abs(c.line - finding.line) <= 4) &&
+        tokenOverlap(c.body, finding.body) >= 0.55,
+    );
+    if (overlapsBot) {
+      suppressed.push({ path: finding.path, line: finding.line, reason: "existing_bot_comment" });
+      continue;
+    }
+    publications.push(finding);
+  }
+
+  // Existing new-comment limit applies after repeat suppression.
+  const limited = publications.slice(0, policy.maxFindings);
+  const overLimit = publications.length - limited.length;
+  return {
+    publications: limited,
+    suppressed,
+    suppressedCount: suppressed.length + Math.max(0, overLimit),
+  };
 }
 
 export type CompleteFn = (

@@ -65,6 +65,37 @@ function response(text: string, stopReason = "stop"): AssistantMessage {
     },
   } as AssistantMessage;
 }
+test("a repeat of an open finding stays an observation but is not notified again", async () => {
+  const finding = {
+    path: "src/a.ts",
+    line: 1,
+    body: "This loses validation",
+    severity: "high" as const,
+  };
+  const repeated: Snapshot = {
+    ...snapshot,
+    memory: {
+      prFindings: [
+        {
+          fingerprint: fingerprintFinding(finding.path, finding.body),
+          path: finding.path,
+          line: 1,
+          severity: "high" as const,
+          body: finding.body,
+          status: "open" as const,
+          headSha: "prev",
+        },
+      ],
+      repoRules: [],
+    },
+  };
+  const output = await createGeneration(config, async () =>
+    response(JSON.stringify({ summary: "Summary", findings: [finding] })),
+  ).generate(run, repeated, AbortSignal.timeout(1000));
+  expect(output.findings).toEqual([]);
+  expect(output.observations).toHaveLength(1);
+  expect(output.observations?.[0]?.body).toBe(finding.body);
+});
 test("structured review invokes bounded completion without credentials in prompt and normalizes usage", async () => {
   const finding = { path: "src/a.ts", line: 1, body: "This loses validation", severity: "high" };
   const complete = vi.fn(async () =>

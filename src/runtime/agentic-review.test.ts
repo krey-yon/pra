@@ -20,6 +20,7 @@ import {
   hasInlineSuppression,
   parsePatchRightLineText,
   reflectOnFindings,
+  selectPublications,
 } from "./verifier.ts";
 
 function msg(
@@ -400,13 +401,20 @@ test("filterFindings deduplicates prior memory/bot comments and reflectOnFinding
     enableSuggestions: true,
   });
 
-  expect(suppressedCount).toBe(3);
-  expect(findings).toHaveLength(1);
-  expect(findings[0]?.path).toBe("src/auth.ts");
+  // Only the below-threshold candidate is ineligible; memory/bot repeats stay as observations.
+  expect(suppressedCount).toBe(1);
+  expect(findings).toHaveLength(3);
+  const selected = selectPublications(findings, snapshot);
+  expect(selected.publications).toHaveLength(1);
+  expect(selected.publications[0]?.path).toBe("src/auth.ts");
+  expect(selected.suppressed.map((s) => s.reason).sort()).toEqual([
+    "existing_bot_comment",
+    "existing_memory",
+  ]);
 
   const reflected = await reflectOnFindings({
     findings: [
-      ...findings,
+      ...selected.publications,
       { path: "src/db.ts", line: 1, body: "Speculative claim", severity: "medium" },
     ],
     snapshot,
@@ -450,9 +458,16 @@ test("parseLearningIntent detects /remember, /forget, and dismissal feedback", (
     kind: "forget",
     patternText: "session tokens",
   });
-  expect(parseLearningIntent("False positive — this endpoint is public by design")).toMatchObject({
+  expect(
+    parseLearningIntent("/dismiss false_positive this endpoint is public by design"),
+  ).toMatchObject({
     kind: "dismiss",
     disposition: "false_positive",
+    reason: "this endpoint is public by design",
+    findingId: null,
+  });
+  expect(parseLearningIntent("False positive — this endpoint is public by design")).toEqual({
+    kind: "none",
   });
   expect(parseLearningIntent("Why does this function return null?")).toEqual({ kind: "none" });
 });
@@ -1148,8 +1163,10 @@ test("filterFindings honors inline suppressions unless allowInlineSuppressions i
     verifyFindings: true,
     enableSuggestions: true,
   });
-  expect(defaultResult.suppressedCount).toBe(4);
-  expect(defaultResult.findings).toEqual([
+  expect(defaultResult.suppressedCount).toBe(2);
+  expect(defaultResult.findings.map((f) => f.line)).toEqual([5, 3, 6]);
+  // false_positive / wontfix memory suppresses the repeat notice, not the observation.
+  expect(selectPublications(defaultResult.findings, snapshot).publications).toEqual([
     {
       path: "src/api.ts",
       line: 3,
@@ -1168,10 +1185,12 @@ test("filterFindings honors inline suppressions unless allowInlineSuppressions i
     enableSuggestions: true,
     allowInlineSuppressions: false,
   });
-  // Memory entries (false_positive, wontfix) still suppressed; inline directives bypassed
-  expect(disabledInlineResult.suppressedCount).toBe(2);
-  expect(disabledInlineResult.findings).toHaveLength(3);
-  expect(disabledInlineResult.findings.map((f) => f.line)).toEqual([2, 3, 3]);
+  // Inline directives bypassed; memory repeats are still observations.
+  expect(disabledInlineResult.suppressedCount).toBe(0);
+  expect(disabledInlineResult.findings).toHaveLength(5);
+  expect(
+    selectPublications(disabledInlineResult.findings, snapshot).publications.map((f) => f.line),
+  ).toEqual([2, 3, 3]);
 });
 
 test("formatNumberedPatch renders [ctx] lines and parseAndAnchorReview rejects findings anchored only in [ctx] scope", () => {

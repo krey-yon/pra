@@ -52,7 +52,12 @@ import { buildSymbolImpactSummary } from "./symbol-impact.ts";
 import { createRunBudget, type RunBudget } from "./tools/budget.ts";
 import { TOOL_LIMITS } from "./tools/limits.ts";
 import { resolveToolAllowlist } from "./tools/registry.ts";
-import { filterFindings, reflectOnFindings, verifyCitationsDeterministically } from "./verifier.ts";
+import {
+  filterFindings,
+  reflectOnFindings,
+  selectPublications,
+  verifyCitationsDeterministically,
+} from "./verifier.ts";
 
 export type Completion = (
   model: Model<Api>,
@@ -515,8 +520,12 @@ async function generateReview(options: {
   }
 
   const partitioned = partitionFindingsByAnchor(findings, snapshot.files);
-  findings = partitioned.inlineFindings;
+  const inlineCandidates = partitioned.inlineFindings;
   const annotationFindings = partitioned.annotationFindings;
+  // Observations feed memory/verdict; publications are what may create a new inline notice.
+  const observations = findings;
+  const selection = selectPublications(inlineCandidates, snapshot, policy);
+  findings = selection.publications;
 
   const uniqueSummaries = [...new Set(bundleSummaries.map((s) => s.trim()).filter(Boolean))];
   let body = cleanHtmlComments(uniqueSummaries.join("\n\n")).trim();
@@ -529,7 +538,7 @@ async function generateReview(options: {
 
   const mergeSignal = computeMergeSignal({
     files: snapshot.files,
-    findings,
+    findings: observations,
     riskCategories: riskProfile.categories,
     riskTags: riskProfile.summary ? riskProfile.summary.split(", ").filter(Boolean) : [],
     partial,
@@ -549,6 +558,7 @@ async function generateReview(options: {
   return {
     body,
     findings,
+    observations,
     partial,
     usage: totalUsage,
     ...(verificationStatus ? { verificationStatus } : {}),

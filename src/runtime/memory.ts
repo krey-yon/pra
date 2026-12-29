@@ -115,15 +115,25 @@ export function normalizePatternKey(text: string): string {
   return createHash("sha256").update(tokens.join(" ")).digest("hex").slice(0, 16);
 }
 
+/** Exact normalized form used for human-facing rule matching (no hashing). */
+function normalizeRuleText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
 export type LearningIntent =
   | { kind: "remember"; ruleText: string }
   | { kind: "forget"; patternText: string }
-  | { kind: "dismiss"; disposition: "false_positive" | "wontfix"; reason: string }
+  | {
+      kind: "dismiss";
+      disposition: "false_positive" | "wontfix";
+      reason: string;
+      findingId: string | null;
+    }
   | { kind: "none" };
-
-const falsePositivePattern = /\b(false\s+positive|not\s+a\s+bug|not\s+an\s+issue)\b/i;
-const wontfixPattern =
-  /\b(by\s+design|intentional(?:ly)?|won'?t\s*fix|expected\s+behavior|accepted\s+risk|ignore\s+this)\b/i;
 
 export function parseLearningIntent(question: string | null | undefined): LearningIntent {
   const text = question?.trim();
@@ -138,11 +148,20 @@ export function parseLearningIntent(question: string | null | undefined): Learni
     const patternText = forget[1]!.trim().slice(0, 500);
     if (patternText) return { kind: "forget", patternText };
   }
-  if (falsePositivePattern.test(text)) {
-    return { kind: "dismiss", disposition: "false_positive", reason: text.slice(0, 500) };
-  }
-  if (wontfixPattern.test(text)) {
-    return { kind: "dismiss", disposition: "wontfix", reason: text.slice(0, 500) };
+  // Explicit, whole-message command only. Conversational prose like
+  // “I don't think this is a false positive” is never a disposition.
+  const dismiss =
+    /^\/dismiss\s+(false[_ -]?positive|fp|wont[_ ]?fix|won'?t\s*fix)(?:\s+([\s\S]+))?$/i.exec(text);
+  if (dismiss) {
+    const word = dismiss[1]!.toLowerCase().replace(/[\s'-]+/g, "_");
+    const disposition = word === "fp" || word === "false_positive" ? "false_positive" : "wontfix";
+    const rest = dismiss[2]?.trim() ?? "";
+    const findingMatch = /(?:^|\s)finding:([A-Za-z0-9_-]{1,64})\s*$/.exec(rest);
+    const findingId = findingMatch?.[1] ?? null;
+    const reason = (findingId ? rest.replace(/finding:[A-Za-z0-9_-]{1,64}\s*$/, "") : rest)
+      .trim()
+      .slice(0, 500);
+    return { kind: "dismiss", disposition, reason, findingId };
   }
   return { kind: "none" };
 }
@@ -263,8 +282,6 @@ export class PostgresAgentMemory implements MemoryGateway {
        ORDER BY updated_at DESC LIMIT 250`,
       scope,
     );
-    const activeIds = new Set<string>();
-    const activeFingerprints = new Set<string>();
     for (const f of findings) {
       const file = changedFiles.find((candidate) => candidate.path === f.path);
       const identity = file
@@ -296,8 +313,6 @@ export class PostgresAgentMemory implements MemoryGateway {
         );
 
       if (matched) {
-        activeIds.add(matched.id);
-        activeFingerprints.add(matched.fingerprint);
         await this.pool.query(
           `UPDATE strivon.pr_finding_memory
            SET run_id=$2,file_path=$3,line=$4,severity=$5,body=$6,head_sha=$7,
@@ -321,7 +336,6 @@ export class PostgresAgentMemory implements MemoryGateway {
         continue;
       }
 
-      activeFingerprints.add(fingerprint);
       await this.pool.query(
         `INSERT INTO strivon.pr_finding_memory
          (source_host,installation_id,owner,repository,pr_number,run_id,fingerprint,file_path,line,severity,body,head_sha,status,code_line_hash,rule_key)
@@ -356,55 +370,10 @@ export class PostgresAgentMemory implements MemoryGateway {
       );
     }
 
-    let resolvedCount = 0;
-    const resolvedFindings: RememberedFinding[] = [];
-    for (const old of existing.rows) {
-      if (old.status !== "open" || activeIds.has(old.id) || activeFingerprints.has(old.fingerprint))
-        continue;
-      const touched = changedFiles.find((file) => {
-        const sameFile = file.path === old.file_path || file.previousPath === old.file_path;
-        if (!sameFile) return false;
-        const lines = file.hunkRightLines?.length ? file.hunkRightLines : file.changedLines;
-        if (lines.some((line) => Math.abs(line - old.line) <= 8)) return true;
-        // If the flagged content hash no longer exists in the updated patch, treat it as fixed.
-        if (old.code_line_hash) {
-          const contents = extractRightLineContents(file.patch);
-          const hashes = new Set<string>();
-          for (const line of lines) {
-            const hash = codeLineHashFromContents(contents, line);
-            if (hash) hashes.add(hash);
-          }
-          return !hashes.has(old.code_line_hash);
-        }
-        return false;
-      });
-      if (!touched) continue;
-      const resolutionNote = `Addressed around commit ${headSha.slice(0, 7)}`;
-      const updated = await this.pool.query(
-        `UPDATE strivon.pr_finding_memory
-         SET status='resolved',resolution_note=$7,updated_at=clock_timestamp()
-         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5 AND fingerprint=$6 AND status='open'`,
-        [...scope, old.fingerprint, resolutionNote],
-      );
-      if (updated.rowCount) {
-        resolvedCount += updated.rowCount;
-        resolvedFindings.push({
-          fingerprint: old.fingerprint,
-          path: old.file_path,
-          line: old.line,
-          severity: old.severity,
-          body: old.body,
-          status: "resolved",
-          headSha: old.head_sha,
-          resolutionNote,
-          codeLineHash: old.code_line_hash,
-          ruleKey: old.rule_key,
-          externalCommentId: old.external_comment_id,
-          threadNodeId: old.thread_node_id,
-        });
-      }
-    }
-    return { resolvedCount, resolvedFindings };
+    // Automatic resolution is disabled: an unmatched open finding stays open. A fix requires
+    // positive evidence or an explicit human disposition (F5), never an eight-line neighborhood
+    // and never a content hash missing from a partial patch.
+    return { resolvedCount: 0, resolvedFindings: [] };
   }
 
   /** Stores the GitHub inline review comment / GraphQL thread ids for a published finding. */
@@ -453,21 +422,26 @@ export class PostgresAgentMemory implements MemoryGateway {
         : null;
     if (!target) return { updated: false };
     if (update.action === "resolved") {
+      // Thread resolution is a conversation event: it may dismiss an open issue but never
+      // overwrites an explicit false-positive/wontfix disposition or a recorded reason.
       const result = await this.pool.query(
         `UPDATE strivon.pr_finding_memory
-         SET status='dismissed',resolution_note=$7,updated_at=clock_timestamp()
+         SET status='dismissed',
+             resolution_note=COALESCE(resolution_note,$7),
+             updated_at=clock_timestamp()
          WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
-           AND ${target.clause} AND status <> 'dismissed'`,
-        [...scope, target.value, `Resolved in GitHub review thread by ${update.actorLogin}`],
+           AND ${target.clause} AND status='open'`,
+        [...scope, target.value, `Thread resolved in GitHub by ${update.actorLogin}`],
       );
       return { updated: (result.rowCount ?? 0) > 0 };
     }
     if (update.action === "unresolved") {
+      // Only reopen a thread-driven dismissal. Never clear a fix proof or a human disposition.
       const result = await this.pool.query(
         `UPDATE strivon.pr_finding_memory
          SET status='open',resolution_note=NULL,updated_at=clock_timestamp()
          WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
-           AND ${target.clause} AND status IN ('resolved','dismissed','false_positive','wontfix')`,
+           AND ${target.clause} AND status='dismissed'`,
         [...scope, target.value],
       );
       return { updated: (result.rowCount ?? 0) > 0 };
@@ -502,37 +476,89 @@ export class PostgresAgentMemory implements MemoryGateway {
     }
 
     if (intent.kind === "forget") {
-      const terms = intent.patternText
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((t) => t.length >= 3)
-        .slice(0, 5);
+      if (!run.actor) {
+        return {
+          handled: true,
+          responseBody: "Only an authorized collaborator can change repository memory.",
+        };
+      }
       const rules = await this.pool.query<{ id: string; rule_text: string }>(
         `SELECT id,rule_text FROM strivon.repo_memory
-         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND active=true`,
+         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND active=true
+         ORDER BY updated_at DESC`,
         repoScope,
       );
-      const matched = rules.rows.filter((r) => {
-        const lower = r.rule_text.toLowerCase();
-        return terms.length > 0 && terms.every((t) => lower.includes(t));
-      });
-      for (const row of matched) {
-        await this.pool.query(
-          "UPDATE strivon.repo_memory SET active=false,updated_at=clock_timestamp() WHERE id=$1",
-          [row.id],
+      const wanted = normalizeRuleText(intent.patternText);
+      const exact = rules.rows.filter(
+        (row) => row.id === intent.patternText || normalizeRuleText(row.rule_text) === wanted,
+      );
+      if (exact.length === 1) {
+        const target = exact[0]!;
+        // Revalidate scope and active state at write time; deactivation is reversible.
+        const updated = await this.pool.query(
+          `UPDATE strivon.repo_memory SET active=false,updated_at=clock_timestamp()
+           WHERE id=$1 AND source_host=$2 AND installation_id=$3 AND owner=$4 AND repository=$5 AND active=true`,
+          [target.id, ...repoScope],
         );
+        return {
+          handled: true,
+          responseBody: updated.rowCount
+            ? `Disabled one memory rule \`${target.id}\` (reversible).\n> ${target.rule_text}`
+            : "That memory rule changed before the update; nothing was disabled.",
+        };
       }
+      if (exact.length > 1) {
+        return {
+          handled: true,
+          responseBody: `Ambiguous: ${exact.length} rules match exactly. No change made. Use one ID:\n${exact
+            .slice(0, 5)
+            .map((row) => `- \`${row.id}\` ${row.rule_text.slice(0, 100)}`)
+            .join("\n")}`,
+        };
+      }
+      const near = rules.rows
+        .filter((row) => {
+          const lower = normalizeRuleText(row.rule_text);
+          return wanted
+            .split(" ")
+            .filter((t) => t.length >= 3)
+            .some((token) => lower.includes(token));
+        })
+        .slice(0, 5);
       return {
         handled: true,
-        responseBody: matched.length
-          ? `Disabled ${matched.length} matching repository memory rule(s).`
+        responseBody: near.length
+          ? `No exact match. Closest rules (no change made):\n${near
+              .map((row) => `- \`${row.id}\` ${row.rule_text.slice(0, 100)}`)
+              .join("\n")}`
           : "No active repository memory rule matched that description.",
       };
     }
 
-    if (intent.kind === "dismiss" && (run.replyToCommentId != null || run.commentPath)) {
+    if (intent.kind === "dismiss") {
+      if (!run.actor) {
+        return {
+          handled: true,
+          responseBody: "Only an authorized collaborator can dismiss a finding.",
+        };
+      }
+      if (intent.disposition === "wontfix" && !intent.reason) {
+        return {
+          handled: true,
+          responseBody: "Use `/dismiss wontfix <reason>` so the decision is recorded.",
+        };
+      }
+      // Exact linked comment or explicit scoped finding ID only — never nearest-line.
       let target: { id: string; line: number; body: string } | undefined;
-      if (run.replyToCommentId != null) {
+      if (intent.findingId) {
+        const byId = await this.pool.query<{ id: string; line: number; body: string }>(
+          `SELECT id,line,body FROM strivon.pr_finding_memory
+           WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
+             AND id=$6 AND status='open'`,
+          [...repoScope, run.prNumber, intent.findingId],
+        );
+        target = byId.rows[0];
+      } else if (run.replyToCommentId != null) {
         const byComment = await this.pool.query<{ id: string; line: number; body: string }>(
           `SELECT id,line,body FROM strivon.pr_finding_memory
            WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
@@ -542,26 +568,26 @@ export class PostgresAgentMemory implements MemoryGateway {
         );
         target = byComment.rows[0];
       }
-      if (!target && run.commentPath) {
-        const openRows = await this.pool.query<{ id: string; line: number; body: string }>(
-          `SELECT id,line,body FROM strivon.pr_finding_memory
-           WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
-             AND file_path=$6 AND status='open'
-           ORDER BY ABS(line - $7) ASC, updated_at DESC LIMIT 1`,
-          [...repoScope, run.prNumber, run.commentPath, run.commentLine ?? 0],
-        );
-        target = openRows.rows[0];
+      if (!target) {
+        return {
+          handled: true,
+          responseBody:
+            "No exact linked open finding. Reply inside the finding thread or use `/dismiss <disposition> finding:<id>`.",
+        };
       }
-      if (target) {
-        await this.pool.query(
-          `UPDATE strivon.pr_finding_memory
-           SET status=$2,resolution_note=$3,updated_at=clock_timestamp()
-           WHERE id=$1`,
-          [target.id, intent.disposition, intent.reason],
-        );
-      }
-      // Also let an in-thread reply answer briefly if it wasn't just "/remember" or "/forget"
-      return { handled: false };
+      const note = `${intent.reason || "No reason given"} · by ${run.actor}`.slice(0, 500);
+      const updated = await this.pool.query(
+        `UPDATE strivon.pr_finding_memory
+         SET status=$2,resolution_note=$3,updated_at=clock_timestamp()
+         WHERE id=$1 AND status='open'`,
+        [target.id, intent.disposition, note],
+      );
+      return {
+        handled: true,
+        responseBody: updated.rowCount
+          ? `Marked finding \`${target.id}\` as ${intent.disposition}.`
+          : "The finding changed before the update; nothing was changed.",
+      };
     }
 
     return { handled: false };

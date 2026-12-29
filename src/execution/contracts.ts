@@ -89,7 +89,10 @@ export type HygieneGateReport = {
 };
 export type GeneratedOutput = {
   body: string;
+  /** Findings safe to notify inline at this head (repeat notifications suppressed). */
   findings: Finding[];
+  /** Every eligible observation, including repeats of known open issues, for memory and verdict. */
+  observations?: Finding[];
   partial: boolean;
   usage: ModelUsage | null;
   verificationStatus?: "applied" | "degraded" | "skipped";

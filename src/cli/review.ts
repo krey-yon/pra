@@ -110,7 +110,8 @@ export function determineExitCode(
   failOn: Finding["severity"] | "none" = "none",
 ): number {
   if (failOn === "none") return 0;
-  const blocking = [...output.findings, ...(output.annotationFindings ?? [])].filter((finding) =>
+  const verdictFindings = output.observations ?? output.findings;
+  const blocking = [...verdictFindings, ...(output.annotationFindings ?? [])].filter((finding) =>
     severityAtLeast(finding.severity, failOn),
   );
   return blocking.length > 0 ? 1 : 0;
@@ -187,7 +188,12 @@ export async function runLocalReview(options: {
   }));
   const generation = options.generation ?? createGeneration(modelConfigFromEnv(env));
   const output = await generation.generate(run, snapshot, signal);
-  await memory.recordReview(run, snapshot.headSha, output.findings, snapshot.files).catch(() => {});
+  // Memory is only mutated when this invocation actually posts; a dry local review stays read-only.
+  if (options.post) {
+    await memory
+      .recordReview(run, snapshot.headSha, output.observations ?? output.findings, snapshot.files)
+      .catch(() => {});
+  }
   if (options.post) await scm.publish(run, output, "<!-- strivon:cli -->", signal);
   const failOn = options.failOn ?? (env.STRIVON_FAIL_ON as LocalCliArgs["failOn"]) ?? "none";
   return {
