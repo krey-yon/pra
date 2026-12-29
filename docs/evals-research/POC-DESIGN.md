@@ -1,6 +1,6 @@
 # Strivon Eval Harness Audit & POC Design
 
-- **Worktree:** `/Users/vikas/.local/share/opencode/worktree/9e8e70/swarm-12-poc` (HEAD-only checkout, clean)
+- **Worktree:** `swarm-12-poc worktree` (HEAD-only checkout, clean)
 - **LOCAL_SHA:** `9b94456ca03325459980f669279b8cb0171363ed`
 - **Date:** 2026-12-17 UTC
 - **Method:** static line-level audit. `node_modules/` is absent in this worktree, so no tests were executed in Round 1; every claim below is from source reading. Local Node is v26.13.0; CI pins Node 24.22.2.
