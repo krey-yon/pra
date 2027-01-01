@@ -947,10 +947,12 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     };
 
     // First call records sent ($0.05 reserved hold) -> settles known ($0.03).
-    await store.recordUsageAttemptSent(lease, reservationId, baseEv, "50000");
-    // Duplicate pre-send intent is ignored.
-    await store.recordUsageAttemptSent(lease, reservationId, baseEv, "99000");
-    await store.settleUsageAttempt(runId, "call-1", {
+    const firstInsert = await store.recordUsageAttemptSent(lease, reservationId, baseEv, "50000");
+    expect(firstInsert).toEqual({ ok: true, inserted: true, status: "sent" });
+    // Duplicate pre-send intent returns existing status without overwriting reserved_micros.
+    const dupInsert = await store.recordUsageAttemptSent(lease, reservationId, baseEv, "99000");
+    expect(dupInsert).toEqual({ ok: true, inserted: false, existingStatus: "sent" });
+    const firstSettle = await store.settleUsageAttempt(runId, "call-1", {
       status: "known",
       measuredInput: 1_200,
       ordinary: 1_000,
@@ -960,11 +962,13 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
       costMicros: "30000",
       pricingVersion: "v1",
     });
+    expect(firstSettle).toEqual({ updated: true });
     // Duplicate completion event cannot overwrite terminal known cost.
-    await store.settleUsageAttempt(runId, "call-1", {
+    const dupSettle = await store.settleUsageAttempt(runId, "call-1", {
       status: "known",
       costMicros: "999999",
     });
+    expect(dupSettle).toEqual({ updated: false });
 
     // While reservation is active ($0.25) and call-1 is $0.03, total stays $0.25 (no double-count).
     const activeCheck = await store.checkBudgetCap(lease.run);
@@ -977,7 +981,11 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
       { ...baseEv, callId: "call-2", logicalStepId: "b1:turn:0" },
       "40000",
     );
-    await store.settleUsageAttempt(runId, "call-2", { status: "uncertain" });
+    const uncertainSettle = await store.settleUsageAttempt(runId, "call-2", {
+      status: "uncertain",
+      failurePhase: "post_send_uncertain",
+    });
+    expect(uncertainSettle).toEqual({ updated: true });
     await store.settleBudget(reservationId, null);
 
     // Run fails before completion: journal counts $0.03 known + $0.04 uncertain hold = $0.07.
@@ -986,11 +994,12 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     expect(afterCrash.spentUsd).toBeCloseTo(0.07, 6);
 
     // Reconcile uncertain call-2 to known $0.02 -> total $0.05 (matches invoice).
-    await store.settleUsageAttempt(runId, "call-2", {
+    const reconciled = await store.settleUsageAttempt(runId, "call-2", {
       status: "known",
       measuredInput: 800,
       costMicros: "20000",
     });
+    expect(reconciled).toEqual({ updated: true });
     const summary = await store.loadRunUsageJournalSummary(runId);
     expect(summary).toEqual({
       attemptCount: 2,

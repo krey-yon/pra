@@ -419,3 +419,198 @@ test("STRIVON_ALLOW_LOCAL_MODELS permits loopback hosts while still blocking clo
     publicModelEndpoint("http://localhost:11434/v1", {}),
   ).rejects.toThrow(/STRIVON_ALLOW_LOCAL_MODELS=true/);
 });
+
+test("managed router accounts each physical failover and context-overflow dispatch separately", async () => {
+  const primary = {
+    provider: "openai",
+    modelId: "gpt-4o-mini",
+    apiKey: "key-a",
+  };
+  const fallback = {
+    provider: "openai",
+    modelId: "gpt-4o",
+    apiKey: "key-b",
+  };
+
+  const assistantMsg = (modelId: string) => ({
+    role: "assistant" as const,
+    api: "openai-completions" as const,
+    provider: "openai",
+    model: modelId,
+    content: [{ type: "text" as const, text: "All clear." }],
+    stopReason: "stop" as const,
+    timestamp: Date.now(),
+    usage: {
+      input: 1_000,
+      output: 200,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 1_200,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  });
+
+  let failoverCalls = 0;
+  const failoverGen = createManagedGeneration(primary, {
+    fallbackConnections: [fallback],
+    completeFor: async (cfg) => {
+      failoverCalls++;
+      if (cfg.modelId === "gpt-4o-mini") {
+        throw new Error("503 service unavailable");
+      }
+      return assistantMsg(cfg.modelId);
+    },
+  });
+
+  const baseSnapshot = {
+    headSha: "head",
+    baseSha: "base",
+    title: "PR",
+    body: "",
+    state: "open" as const,
+    isFork: false,
+    draft: false,
+    files: [{ path: "src/a.ts", patch: "@@ -1 +1 @@\n+const x = 1;", changedLines: [1] }],
+    partial: false,
+    trustedInstructions: "",
+  };
+  const run = {
+    id: "r-failover",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 1,
+    command: "ask" as const,
+    requestedHead: "head",
+    headSha: "head",
+    actor: null,
+    question: "Explain this change",
+    dedupeKey: "k-failover",
+    status: "running" as const,
+    output: null,
+    attempts: 1,
+  };
+
+  const journalEvents: Array<{
+    callId: string;
+    attemptOrdinal?: number;
+    routeKey: string;
+    status: string;
+    failurePhase?: string;
+    costMicros: string | null;
+  }> = [];
+  await failoverGen.generate(
+    run,
+    {
+      ...baseSnapshot,
+      usageJournal: {
+        onBeforeSend: async () => ({ ok: true, inserted: true, status: "sent" }),
+        onSettled: async (ev) => {
+          journalEvents.push({
+            callId: ev.callId,
+            attemptOrdinal: ev.attemptOrdinal,
+            routeKey: ev.routeKey,
+            status: ev.status,
+            failurePhase: ev.failurePhase,
+            costMicros: ev.costMicros,
+          });
+        },
+      },
+    },
+    AbortSignal.timeout(5_000),
+  );
+  expect(failoverCalls).toBe(2);
+  expect(journalEvents).toHaveLength(2);
+  expect(journalEvents[0]).toMatchObject({
+    attemptOrdinal: 1,
+    status: "uncertain",
+    failurePhase: "post_send_uncertain",
+  });
+  expect(journalEvents[1]).toMatchObject({
+    attemptOrdinal: 2,
+    status: "known",
+  });
+  expect(journalEvents[0]!.callId).not.toBe(journalEvents[1]!.callId);
+  expect(journalEvents[0]!.routeKey).not.toBe(journalEvents[1]!.routeKey);
+
+  const physicalEvents: typeof journalEvents = [];
+  const { observeCompletion, TRANSPORTS_OWN_USAGE, observePhysicalAttempt } = await import(
+    "../runtime/usage-observer.ts"
+  );
+  let routerOrdinal = 0;
+  const router = async () => {
+    const first = {
+      id: "gpt-4o-mini",
+      name: "gpt-4o-mini",
+      provider: "openai",
+      api: "openai-completions" as const,
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 128_000,
+      maxTokens: 4_096,
+      reasoning: false,
+      input: ["text" as const],
+      cost: { input: 0.15, output: 0.6, cacheRead: 0, cacheWrite: 0 },
+    };
+    const second = { ...first, id: "gpt-4o", name: "gpt-4o", cost: { input: 2.5, output: 10, cacheRead: 0, cacheWrite: 0 } };
+    try {
+      return await observePhysicalAttempt(
+        async () => {
+          throw new Error("400 context_length_exceeded");
+        },
+        first,
+        { systemPrompt: "s", messages: [{ role: "user", content: "q", timestamp: 0 }] },
+        { maxTokens: 512 },
+        { attemptOrdinal: ++routerOrdinal },
+      );
+    } catch {
+      return observePhysicalAttempt(
+        async () => assistantMsg("gpt-4o"),
+        second,
+        { systemPrompt: "s", messages: [{ role: "user", content: "q", timestamp: 0 }] },
+        { maxTokens: 512 },
+        { attemptOrdinal: ++routerOrdinal },
+      );
+    }
+  };
+  Object.defineProperty(router, TRANSPORTS_OWN_USAGE, { value: true, enumerable: false });
+  const observed = observeCompletion(router, {
+    onEvent: (ev) => physicalEvents.push({
+      callId: ev.callId,
+      attemptOrdinal: ev.attemptOrdinal,
+      routeKey: ev.routeKey,
+      status: ev.status,
+      failurePhase: ev.failurePhase,
+      costMicros: ev.costMicros,
+    }),
+  });
+  await observed(
+    {
+      id: "gpt-4o-mini",
+      name: "gpt-4o-mini",
+      provider: "openai",
+      api: "openai-completions",
+      baseUrl: "https://api.openai.com/v1",
+      contextWindow: 128_000,
+      maxTokens: 4_096,
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0.15, output: 0.6, cacheRead: 0, cacheWrite: 0 },
+    },
+    { systemPrompt: "s", messages: [{ role: "user", content: "q", timestamp: 0 }] },
+    { maxTokens: 512 },
+  );
+  expect(physicalEvents).toHaveLength(2);
+  expect(physicalEvents[0]).toMatchObject({
+    attemptOrdinal: 1,
+    status: "uncertain",
+    failurePhase: "post_send_uncertain",
+  });
+  expect(physicalEvents[1]).toMatchObject({
+    attemptOrdinal: 2,
+    status: "known",
+    costMicros: "4500",
+  });
+  expect(physicalEvents[0]!.callId).not.toBe(physicalEvents[1]!.callId);
+  expect(physicalEvents[0]!.routeKey).not.toBe(physicalEvents[1]!.routeKey);
+});

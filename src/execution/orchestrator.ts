@@ -379,7 +379,10 @@ async function performRun(
           onBeforeSend: (event, reservedMicros) =>
             store
               .recordUsageAttemptSent!(lease, reservationId ?? null, event, reservedMicros)
-              .catch(() => {}),
+              .catch((error) => ({
+                ok: false as const,
+                error: error instanceof Error ? error.message : "journal_unavailable",
+              })),
           onSettled: (event) => {
             if (
               event.status !== "known" &&
@@ -398,8 +401,9 @@ async function performRun(
                 generated: event.generated,
                 costMicros: event.costMicros,
                 pricingVersion: event.pricingVersion ?? null,
+                failurePhase: event.failurePhase ?? null,
               })
-              .catch(() => {});
+              .catch(() => ({ updated: false }));
           },
         };
       }

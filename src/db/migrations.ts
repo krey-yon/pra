@@ -31,6 +31,7 @@ const migrationFiles = [
   "0024_bundle_checkpoints.sql",
   "0025_usage_attempt_journal.sql",
   "0026_memory_decision_basis.sql",
+  "0027_usage_attempt_transport_fields.sql",
 ] as const;
 const migrationLock = "736498237401";
 

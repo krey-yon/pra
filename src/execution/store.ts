@@ -16,6 +16,11 @@ import type {
   UsageEvent,
 } from "./contracts.ts";
 import { sanitizeTracePayload, traceEventNames } from "../runtime/trace.ts";
+import type {
+  RecordUsageAttemptResult,
+  UsageFailurePhase,
+  UsageStatus,
+} from "../runtime/usage-observer.ts";
 import type { PublicationRejected } from "./publication-error.ts";
 
 type RunRow = {
@@ -971,22 +976,26 @@ export class ExecutionStore {
     );
   }
 
-  /** Records a durable pre-dispatch attempt intent bound to the current run lease. */
+  /**
+   * Records a durable pre-dispatch attempt intent bound to the current run lease.
+   * Returns existing status on conflict so callers never treat a duplicate insert as fresh authorization.
+   */
   async recordUsageAttemptSent(
     lease: RunLease,
     reservationId: string | null,
     event: UsageEvent,
     reservedMicros: string,
-  ): Promise<void> {
+  ): Promise<RecordUsageAttemptResult> {
     const safeReserved = /^\d+$/.test(reservedMicros) ? reservedMicros : "0";
-    await inTransaction(this.pool, async (client) => {
+    return inTransaction(this.pool, async (client) => {
       await requireLease(client, lease);
-      await client.query(
+      const inserted = await client.query<{ status: UsageStatus }>(
         `INSERT INTO strivon.usage_attempt
          (run_id,call_id,logical_step_id,reservation_id,lease_epoch,route_key,phase,
-          request_bytes,predicted_input,output_limit,reserved_micros,pricing_version,status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,'sent')
-         ON CONFLICT (run_id,call_id) DO NOTHING`,
+          attempt_ordinal,failure_phase,request_bytes,predicted_input,output_limit,reserved_micros,pricing_version,status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::bigint,$14,'sent')
+         ON CONFLICT (run_id,call_id) DO NOTHING
+         RETURNING status`,
         [
           lease.run.id,
           event.callId,
@@ -995,6 +1004,8 @@ export class ExecutionStore {
           lease.fence,
           event.routeKey,
           event.phase,
+          event.attemptOrdinal ?? 1,
+          event.failurePhase ?? null,
           Math.max(0, Math.trunc(event.requestBytes)),
           Math.max(0, Math.trunc(event.predictedInput)),
           Math.max(0, Math.trunc(event.outputLimit)),
@@ -1002,6 +1013,18 @@ export class ExecutionStore {
           event.pricingVersion ?? null,
         ],
       );
+      if ((inserted.rowCount ?? 0) === 1 && inserted.rows[0]) {
+        return { ok: true, inserted: true, status: inserted.rows[0].status };
+      }
+      const existing = await client.query<{ status: UsageStatus }>(
+        `SELECT status FROM strivon.usage_attempt WHERE run_id=$1 AND call_id=$2`,
+        [lease.run.id, event.callId],
+      );
+      return {
+        ok: true,
+        inserted: false,
+        existingStatus: existing.rows[0]?.status ?? "sent",
+      };
     });
   }
 
@@ -1021,8 +1044,9 @@ export class ExecutionStore {
       generated?: number | null;
       costMicros?: string | null;
       pricingVersion?: string | null;
+      failurePhase?: UsageFailurePhase | null;
     },
-  ): Promise<void> {
+  ): Promise<{ updated: boolean }> {
     const safeCost =
       update.costMicros !== null &&
       update.costMicros !== undefined &&
@@ -1033,7 +1057,7 @@ export class ExecutionStore {
       update.status === "known"
         ? `status IN ('reserved','sent','uncertain')`
         : `status IN ('reserved','sent')`;
-    await this.pool.query(
+    const res = await this.pool.query(
       `UPDATE strivon.usage_attempt
        SET status=$3,
            measured_input=COALESCE($4, measured_input),
@@ -1043,6 +1067,7 @@ export class ExecutionStore {
            generated_tokens=COALESCE($8, generated_tokens),
            cost_micros=COALESCE($9::bigint, cost_micros),
            pricing_version=COALESCE($10, pricing_version),
+           failure_phase=COALESCE($11, failure_phase),
            settled_at=clock_timestamp()
        WHERE run_id=$1 AND call_id=$2 AND ${allowedFrom}`,
       [
@@ -1056,8 +1081,10 @@ export class ExecutionStore {
         update.generated ?? null,
         safeCost,
         update.pricingVersion ?? null,
+        update.failurePhase ?? null,
       ],
     );
+    return { updated: (res.rowCount ?? 0) > 0 };
   }
 
   /** Summarizes durable attempt counts and integer microdollar totals for a run. */

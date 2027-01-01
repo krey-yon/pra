@@ -252,4 +252,62 @@ describe("usage-observer arithmetic and adapter contracts", () => {
     expect(linkedEvents[0]?.callId).toBe("shared-call-99");
     expect(linkedEvents[0]?.runId).toBe("run-99");
   });
+
+  test("refuses duplicate pre-send authorization, enforces strictLedger with maxRetries=0, and records failure phases", async () => {
+    const ctx: Context = {
+      systemPrompt: "sys",
+      messages: [{ role: "user", content: "hello", timestamp: 0 }],
+    };
+
+    const dupEvents: UsageEvent[] = [];
+    const dupDispatch = vi.fn(async () => makeAssistant());
+    const dupObserved = observeCompletion(dupDispatch, {
+      onEvent: (ev) => dupEvents.push(ev),
+      journal: {
+        onBeforeSend: async () => ({ ok: true, inserted: false, existingStatus: "sent" }),
+      },
+    });
+    await expect(dupObserved(baseModel, ctx, { maxTokens: 128 })).rejects.toMatchObject({
+      code: "duplicate_attempt",
+    });
+    expect(dupDispatch).not.toHaveBeenCalled();
+    expect(dupEvents[0]?.failurePhase).toBe("pre_send");
+    expect(dupEvents[0]?.status).toBe("released");
+
+    const strictEvents: UsageEvent[] = [];
+    const strictDispatch = vi.fn(async () => makeAssistant());
+    const strictObserved = observeCompletion(strictDispatch, {
+      strictLedger: true,
+      onEvent: (ev) => strictEvents.push(ev),
+      journal: {
+        onBeforeSend: async () => ({ ok: false, error: "db_down" }),
+      },
+    });
+    await expect(strictObserved(baseModel, ctx, { maxTokens: 128 })).rejects.toMatchObject({
+      code: "usage_ledger_unavailable",
+    });
+    expect(strictDispatch).not.toHaveBeenCalled();
+    expect(strictEvents[0]?.failurePhase).toBe("pre_send");
+
+    let seenMaxRetries: number | undefined;
+    const retryCheck = observeCompletion(
+      async (_m, _c, opts) => {
+        seenMaxRetries = opts.maxRetries;
+        throw new Error("socket hang up");
+      },
+      {
+        strictLedger: true,
+        onEvent: (ev) => strictEvents.push(ev),
+        journal: {
+          onBeforeSend: async () => ({ ok: true, inserted: true, status: "sent" }),
+        },
+      },
+    );
+    await expect(
+      retryCheck(baseModel, ctx, { maxTokens: 128, maxRetries: 3 }),
+    ).rejects.toThrow(/socket hang up/);
+    expect(seenMaxRetries).toBe(0);
+    expect(strictEvents.at(-1)?.status).toBe("uncertain");
+    expect(strictEvents.at(-1)?.failurePhase).toBe("post_send_uncertain");
+  });
 });

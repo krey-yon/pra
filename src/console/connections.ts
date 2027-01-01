@@ -26,6 +26,11 @@ import { logError } from "../log/log.ts";
 import { createGeneration, type Completion } from "../runtime/generation.ts";
 import { reviewBudget } from "../runtime/model-budget.ts";
 import { normalizePricing, resolveModelCost } from "../runtime/pricing.ts";
+import {
+  getTransportUsageHooks,
+  observePhysicalAttempt,
+  TRANSPORTS_OWN_USAGE,
+} from "../runtime/usage-observer.ts";
 import type { ModelConfig } from "../runtime/config.ts";
 import type { ConnectionServices, GithubConnection, Repository } from "./types.ts";
 
@@ -933,11 +938,24 @@ export function createManagedGeneration(
     connection: ReturnType<typeof buildManagedConnection>,
     context: Context,
     streamOptions: SimpleStreamOptions,
+    attemptOrdinal: number,
   ): Promise<AssistantMessage> {
-    if (options.completeFor) {
-      return options.completeFor(connection.config, connection.model, context, streamOptions);
+    const rawDispatch = (
+      model: Model<Api>,
+      ctx: Context,
+      opts: SimpleStreamOptions,
+    ): Promise<AssistantMessage> =>
+      options.completeFor
+        ? options.completeFor(connection.config, model, ctx, opts)
+        : connection.complete(model, ctx, opts);
+    const hooks = getTransportUsageHooks();
+    if (!hooks) {
+      return rawDispatch(connection.model, context, streamOptions);
     }
-    return connection.complete(connection.model, context, streamOptions);
+    return observePhysicalAttempt(rawDispatch, connection.model, context, streamOptions, {
+      attemptOrdinal,
+      hooks,
+    });
   }
 
   async function attempt(
@@ -946,10 +964,11 @@ export function createManagedGeneration(
     streamOptions: SimpleStreamOptions,
     allowContextFallback: boolean,
     fallbackOnContext: ReturnType<typeof buildManagedConnection> | undefined,
+    nextOrdinal: () => number,
   ): Promise<AssistantMessage> {
     const key = connectionKey(connection.config);
     try {
-      const result = await invoke(connection, context, streamOptions);
+      const result = await invoke(connection, context, streamOptions, nextOrdinal());
       recordSuccess(connection);
       return result;
     } catch (error) {
@@ -957,7 +976,7 @@ export function createManagedGeneration(
         if (allowContextFallback && fallbackOnContext) {
           const contextKey = connectionKey(fallbackOnContext.config);
           if (contextKey !== key && (cooldownUntil.get(contextKey) ?? 0) <= now()) {
-            return attempt(fallbackOnContext, context, streamOptions, false, undefined);
+            return attempt(fallbackOnContext, context, streamOptions, false, undefined, nextOrdinal);
           }
         }
         throw error;
@@ -976,7 +995,7 @@ export function createManagedGeneration(
     fallbackOnContext: ReturnType<typeof buildManagedConnection> | undefined,
   ): Completion {
     const list = connectionList(primaryConfig, fallbackConfigs);
-    return async (_m, context, streamOptions) => {
+    const router: Completion = async (_m, context, streamOptions) => {
       const available = list.filter(
         (connection) => (cooldownUntil.get(connectionKey(connection.config)) ?? 0) <= now(),
       );
@@ -986,10 +1005,19 @@ export function createManagedGeneration(
           "all configured model connections are cooling down",
         );
       }
+      let ordinal = 0;
+      const nextOrdinal = () => ++ordinal;
       let lastError: unknown;
       for (const connection of available) {
         try {
-          return await attempt(connection, context, streamOptions, true, fallbackOnContext);
+          return await attempt(
+            connection,
+            context,
+            streamOptions,
+            true,
+            fallbackOnContext,
+            nextOrdinal,
+          );
         } catch (error) {
           if (isTransientProviderError(error)) {
             lastError = error;
@@ -1000,6 +1028,8 @@ export function createManagedGeneration(
       }
       throw lastError ?? new AppError("model_request_failed", "model request failed");
     };
+    Object.defineProperty(router, TRANSPORTS_OWN_USAGE, { value: true, enumerable: false });
+    return router;
   }
 
   const primaryCompletion = makeRouter(input, options.fallbackConnections ?? [], contextFallback);
@@ -1018,8 +1048,10 @@ export function createManagedGeneration(
     generationOptions.utilityComplete = utilityCompletion;
   }
   if (judgeConnection) {
+    const judgeComplete: Completion = (_m, ctx, opts) => invoke(judgeConnection, ctx, opts, 1);
+    Object.defineProperty(judgeComplete, TRANSPORTS_OWN_USAGE, { value: true, enumerable: false });
     generationOptions.judgeModelConfig = judgeConnection.config;
-    generationOptions.judgeComplete = (_m, ctx, opts) => invoke(judgeConnection, ctx, opts);
+    generationOptions.judgeComplete = judgeComplete;
   }
   return createGeneration(input, primaryCompletion, generationOptions);
 }

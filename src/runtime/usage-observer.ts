@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { AppError } from "../errors/app-error.ts";
 import type { Snapshot } from "../execution/contracts.ts";
 import { measureContextBytes } from "./context-budget.ts";
 import type { ModelCostRates } from "./pricing.ts";
@@ -8,8 +9,14 @@ import { emitTrace } from "./trace.ts";
 
 export type UsagePhase = "review" | "repair" | "verify" | "compact" | "join" | "utility";
 export type UsageStatus = "reserved" | "sent" | "known" | "uncertain" | "released";
+export type UsageFailurePhase = "pre_send" | "post_send_uncertain" | "provider_error";
 export type UsageContractKind = "disjoint" | "inclusive" | "unknown";
 export type UsageCalibrationMode = "observe" | "enforce";
+
+export type RecordUsageAttemptResult =
+  | { ok: true; inserted: true; status: UsageStatus }
+  | { ok: true; inserted: false; existingStatus: UsageStatus }
+  | { ok: false; error: string };
 
 export type UsageBuckets = Readonly<{
   total: number;
@@ -25,6 +32,9 @@ export type UsageEvent = Readonly<{
   logicalStepId: string;
   routeKey: string;
   phase: UsagePhase;
+  attemptOrdinal?: number;
+  reservedMicros?: string;
+  failurePhase?: UsageFailurePhase;
   requestBytes: number;
   predictedInput: number;
   outputLimit: number;
@@ -51,9 +61,27 @@ export type CallUsageContext = Readonly<{
 }>;
 
 export type UsageJournalSink = {
-  onBeforeSend?: (event: UsageEvent, reservedMicros: string) => Promise<void> | void;
-  onSettled?: (event: UsageEvent) => Promise<void> | void;
+  onBeforeSend?: (
+    event: UsageEvent,
+    reservedMicros: string,
+  ) => Promise<RecordUsageAttemptResult | void> | RecordUsageAttemptResult | void;
+  onSettled?: (
+    event: UsageEvent,
+  ) => Promise<{ updated: boolean } | void> | { updated: boolean } | void;
 };
+
+export type TransportUsageHooks = {
+  calibrator?: UsageCalibrator;
+  pricingVersion?: string;
+  onEvent?: (event: UsageEvent) => void;
+  journal?: UsageJournalSink;
+  defaultRunId?: string;
+  defaultPhase?: UsagePhase;
+  strictLedger?: boolean;
+};
+
+/** Marks a router completion that accounts for each physical dispatch internally. */
+export const TRANSPORTS_OWN_USAGE = Symbol("strivon.transportsOwnUsage");
 
 type ObserverCompletion = (
   model: Model<Api>,
@@ -62,6 +90,17 @@ type ObserverCompletion = (
 ) => Promise<AssistantMessage>;
 
 const OBSERVED_COMPLETION = Symbol("strivon.observedCompletion");
+const transportHooksStorage = new AsyncLocalStorage<TransportUsageHooks>();
+
+/** Runs `fn` with transport-level usage hooks visible to nested physical dispatches. */
+export function withTransportUsageHooks<T>(hooks: TransportUsageHooks, fn: () => T): T {
+  return transportHooksStorage.run(hooks, fn);
+}
+
+/** Reads the active transport-level usage hooks, if any. */
+export function getTransportUsageHooks(): TransportUsageHooks | undefined {
+  return transportHooksStorage.getStore();
+}
 const DEFAULT_FALLBACK_RESERVE_MICROS = "50000"; // $0.05 conservative fallback hold
 const MAX_CALIBRATION_HISTORY = 256;
 const MIN_CALIBRATION_SAMPLES = 32;
@@ -770,191 +809,264 @@ function isOverflowMessage(raw: unknown): boolean {
 }
 
 /**
+ * Executes and accounts one physical provider dispatch against the actual destination model.
+ * Assigns a unique `callId` per `attemptOrdinal`, refuses duplicate authorizations, and
+ * enforces `maxRetries: 0` when `strictLedger` is enabled.
+ */
+export async function observePhysicalAttempt(
+  complete: ObserverCompletion,
+  model: Model<Api>,
+  context: Context,
+  streamOptions: SimpleStreamOptions,
+  options: { attemptOrdinal?: number; hooks?: TransportUsageHooks } = {},
+): Promise<AssistantMessage> {
+  const hooks = options.hooks ?? getTransportUsageHooks() ?? {};
+  const calibrator = hooks.calibrator ?? new UsageCalibrator();
+  const pricingVersion = hooks.pricingVersion ?? "v1";
+  const attemptOrdinal = Math.max(1, Math.trunc(options.attemptOrdinal ?? 1));
+  const ctx = getCallUsageContext();
+  const runId = ctx?.runId ?? hooks.defaultRunId ?? "";
+  const baseCallId = ctx?.callId ?? randomUUID();
+  const callId = attemptOrdinal === 1 ? baseCallId : `${baseCallId}:attempt:${attemptOrdinal}`;
+  const logicalStepId = ctx?.logicalStepId ?? hooks.defaultPhase ?? "review";
+  const phase = ctx?.phase ?? hooks.defaultPhase ?? "review";
+  const outputLimit = Math.max(0, Math.floor(streamOptions.maxTokens ?? model.maxTokens ?? 0));
+  const requestBytes = measureContextBytes({
+    systemPrompt: context.systemPrompt ?? "",
+    messages: context.messages,
+    ...(context.tools && context.tools.length > 0 ? { tools: context.tools } : {}),
+  });
+  const requestClass = ctx?.requestClass;
+  const { descriptor, requestedRouteKey } = buildRequestDescriptor({
+    model,
+    tools: context.tools,
+    toolSchemaHash: ctx?.toolSchemaHash,
+    requestClass,
+  });
+  const { effectiveRouteKey: routeKey, variableAlias } = calibrator.resolvePredictionRoute(
+    requestedRouteKey,
+    descriptor,
+  );
+  const prediction = calibrator.predict(routeKey, requestBytes, { variableAlias });
+  const reservedMicros = estimateReservedMicros(prediction.predicted, outputLimit, model.cost);
+
+  const baseEvent: UsageEvent = {
+    runId,
+    callId,
+    logicalStepId,
+    routeKey,
+    phase,
+    attemptOrdinal,
+    reservedMicros,
+    requestBytes,
+    predictedInput: prediction.predicted,
+    outputLimit,
+    measuredInput: null,
+    ordinary: null,
+    read: null,
+    write: null,
+    generated: null,
+    costMicros: null,
+    status: "sent",
+    pricingVersion,
+  };
+
+  if (streamOptions.signal?.aborted) {
+    const released: UsageEvent = { ...baseEvent, status: "released", failurePhase: "pre_send" };
+    hooks.onEvent?.(released);
+    await Promise.resolve(hooks.journal?.onSettled?.(released)).catch(() => {});
+    emitUsageTrace(ctx?.trace, released, {
+      calibrated: prediction.calibrated,
+      quarantined: prediction.quarantined,
+      signedErrorBps: null,
+      fallbackReason: prediction.fallbackReason,
+    });
+    throw new DOMException("Request aborted before dispatch", "AbortError");
+  }
+
+  let preSendResult: RecordUsageAttemptResult | void;
+  let preSendThrew = false;
+  try {
+    preSendResult = await Promise.resolve(hooks.journal?.onBeforeSend?.(baseEvent, reservedMicros));
+  } catch (err) {
+    preSendThrew = true;
+    preSendResult = { ok: false, error: err instanceof Error ? err.message : "journal_error" };
+  }
+  if (preSendResult && preSendResult.ok && !preSendResult.inserted) {
+    const rejected: UsageEvent = { ...baseEvent, status: "released", failurePhase: "pre_send" };
+    hooks.onEvent?.(rejected);
+    emitUsageTrace(ctx?.trace, rejected, {
+      calibrated: prediction.calibrated,
+      quarantined: prediction.quarantined,
+      signedErrorBps: null,
+      fallbackReason: prediction.fallbackReason,
+    });
+    throw new AppError("duplicate_attempt", "usage attempt already recorded");
+  }
+  if ((preSendThrew || (preSendResult && !preSendResult.ok)) && hooks.strictLedger) {
+    const rejected: UsageEvent = { ...baseEvent, status: "released", failurePhase: "pre_send" };
+    hooks.onEvent?.(rejected);
+    emitUsageTrace(ctx?.trace, rejected, {
+      calibrated: prediction.calibrated,
+      quarantined: prediction.quarantined,
+      signedErrorBps: null,
+      fallbackReason: prediction.fallbackReason,
+    });
+    throw new AppError(
+      "usage_ledger_unavailable",
+      "durable usage reservation failed before dispatch",
+    );
+  }
+
+  const effectiveStreamOptions: SimpleStreamOptions = hooks.strictLedger
+    ? { ...streamOptions, maxRetries: 0 }
+    : streamOptions;
+
+  let result: AssistantMessage;
+  try {
+    result = await complete(model, context, effectiveStreamOptions);
+  } catch (error) {
+    if (isOverflowMessage(error)) {
+      calibrator.quarantineRoute(routeKey);
+    }
+    const failed: UsageEvent = {
+      ...baseEvent,
+      status: "uncertain",
+      failurePhase: "post_send_uncertain",
+    };
+    hooks.onEvent?.(failed);
+    await Promise.resolve(hooks.journal?.onSettled?.(failed)).catch(() => {});
+    emitUsageTrace(ctx?.trace, failed, {
+      calibrated: prediction.calibrated,
+      quarantined: calibrator.isQuarantined(routeKey),
+      signedErrorBps: null,
+      fallbackReason: prediction.fallbackReason,
+    });
+    throw error;
+  }
+
+  const resolvedModel = result.responseModel ?? result.model ?? model.id;
+  const compatible = isCompatibleRevision(
+    model.id,
+    resolvedModel,
+    model.provider,
+    result.provider,
+    model.api,
+    result.api,
+  );
+  const resolvedRouteKey =
+    resolvedModel && resolvedModel !== model.id
+      ? buildRouteKey({
+          provider: compatible ? model.provider : (result.provider ?? model.provider),
+          modelId: model.id,
+          resolvedModel,
+          api: result.api ?? model.api,
+          baseUrl: model.baseUrl,
+          toolSchemaHash: descriptor.toolSchemaHash,
+          requestShape: descriptor.requestClass,
+        })
+      : routeKey;
+
+  if (result.stopReason === "error") {
+    if (isOverflowMessage(result.errorMessage ?? "")) {
+      calibrator.quarantineRoute(routeKey);
+      if (compatible && resolvedRouteKey !== routeKey) {
+        calibrator.quarantineRoute(resolvedRouteKey);
+      }
+    }
+    const failed: UsageEvent = {
+      ...baseEvent,
+      routeKey: resolvedRouteKey,
+      status: "uncertain",
+      failurePhase: "provider_error",
+    };
+    hooks.onEvent?.(failed);
+    await Promise.resolve(hooks.journal?.onSettled?.(failed)).catch(() => {});
+    emitUsageTrace(ctx?.trace, failed, {
+      calibrated: prediction.calibrated,
+      quarantined: calibrator.isQuarantined(resolvedRouteKey),
+      signedErrorBps: null,
+      fallbackReason: prediction.fallbackReason,
+    });
+    return result;
+  }
+
+  const buckets = normalizePiAssistantUsage(result, model.api);
+  const reportedTotal = (result.usage as { cost?: { total?: unknown } } | undefined)?.cost?.total;
+  const reportedTotalUsd =
+    typeof reportedTotal === "number" && Number.isFinite(reportedTotal) && reportedTotal > 0
+      ? reportedTotal
+      : null;
+  const costMicros = computeCostMicros(buckets, model.cost, reportedTotalUsd);
+  const status: UsageStatus = costMicros !== null ? "known" : "uncertain";
+
+  const usable = result.stopReason === "stop" || result.stopReason === "toolUse";
+  if (usable && buckets && buckets.total > 0 && ctx?.allowCalibration !== false && compatible) {
+    const aliasState = calibrator.recordAliasObservation(
+      requestedRouteKey,
+      model.id,
+      resolvedModel,
+    );
+    if (!aliasState.variable) {
+      calibrator.recordSample(resolvedRouteKey, requestBytes, buckets.total);
+    }
+  }
+
+  const errRatio = buckets ? signedPredictionError(prediction.predicted, buckets.total) : null;
+  const signedErrorBps = errRatio === null ? null : Math.round(errRatio * 10_000);
+
+  const settled: UsageEvent = {
+    ...baseEvent,
+    routeKey: resolvedRouteKey,
+    measuredInput: buckets ? buckets.total : null,
+    ordinary: buckets ? buckets.ordinary : null,
+    read: buckets ? buckets.read : null,
+    write: buckets ? buckets.write : null,
+    generated: buckets ? buckets.output : null,
+    costMicros,
+    status,
+  };
+  hooks.onEvent?.(settled);
+  await Promise.resolve(hooks.journal?.onSettled?.(settled)).catch(() => {});
+  emitUsageTrace(ctx?.trace, settled, {
+    calibrated: prediction.calibrated,
+    quarantined: calibrator.isQuarantined(resolvedRouteKey),
+    signedErrorBps,
+    fallbackReason: prediction.fallbackReason,
+  });
+  return result;
+}
+
+/**
  * Decorates a completion function once to observe request bytes, calibrated token
  * predictions, normalized adapter usage, integer microdollars, and durable journal hooks.
+ * Routers marked with `TRANSPORTS_OWN_USAGE` receive hooks via AsyncLocalStorage so each
+ * physical dispatch is accounted individually at the transport boundary.
  */
 export function observeCompletion(
   complete: ObserverCompletion,
-  options: {
-    calibrator?: UsageCalibrator;
-    pricingVersion?: string;
-    onEvent?: (event: UsageEvent) => void;
-    journal?: UsageJournalSink;
-    defaultRunId?: string;
-    defaultPhase?: UsagePhase;
-  } = {},
+  options: TransportUsageHooks = {},
 ): ObserverCompletion {
   if ((complete as unknown as Record<symbol, boolean>)[OBSERVED_COMPLETION]) {
     return complete;
   }
-  const calibrator = options.calibrator ?? new UsageCalibrator();
-  const pricingVersion = options.pricingVersion ?? "v1";
-
-  const wrapped: ObserverCompletion = async (model, context, streamOptions) => {
-    const ctx = getCallUsageContext();
-    const runId = ctx?.runId ?? options.defaultRunId ?? "";
-    const callId = ctx?.callId ?? randomUUID();
-    const logicalStepId = ctx?.logicalStepId ?? options.defaultPhase ?? "review";
-    const phase = ctx?.phase ?? options.defaultPhase ?? "review";
-    const outputLimit = Math.max(0, Math.floor(streamOptions.maxTokens ?? model.maxTokens ?? 0));
-    const requestBytes = measureContextBytes({
-      systemPrompt: context.systemPrompt ?? "",
-      messages: context.messages,
-      ...(context.tools && context.tools.length > 0 ? { tools: context.tools } : {}),
-    });
-    const requestClass = ctx?.requestClass;
-    const { descriptor, requestedRouteKey } = buildRequestDescriptor({
-      model,
-      tools: context.tools,
-      toolSchemaHash: ctx?.toolSchemaHash,
-      requestClass,
-    });
-    const { effectiveRouteKey: routeKey, variableAlias } = calibrator.resolvePredictionRoute(
-      requestedRouteKey,
-      descriptor,
-    );
-    const prediction = calibrator.predict(routeKey, requestBytes, { variableAlias });
-    const reservedMicros = estimateReservedMicros(prediction.predicted, outputLimit, model.cost);
-
-    const baseEvent: UsageEvent = {
-      runId,
-      callId,
-      logicalStepId,
-      routeKey,
-      phase,
-      requestBytes,
-      predictedInput: prediction.predicted,
-      outputLimit,
-      measuredInput: null,
-      ordinary: null,
-      read: null,
-      write: null,
-      generated: null,
-      costMicros: null,
-      status: "sent",
-      pricingVersion,
-    };
-
-    if (streamOptions.signal?.aborted) {
-      const released: UsageEvent = { ...baseEvent, status: "released" };
-      options.onEvent?.(released);
-      await Promise.resolve(options.journal?.onSettled?.(released)).catch(() => {});
-      emitUsageTrace(ctx?.trace, released, {
-        calibrated: prediction.calibrated,
-        quarantined: prediction.quarantined,
-        signedErrorBps: null,
-        fallbackReason: prediction.fallbackReason,
-      });
-      throw new DOMException("Request aborted before dispatch", "AbortError");
-    }
-
-    await Promise.resolve(options.journal?.onBeforeSend?.(baseEvent, reservedMicros)).catch(() => {});
-
-    let result: AssistantMessage;
-    try {
-      result = await complete(model, context, streamOptions);
-    } catch (error) {
-      if (isOverflowMessage(error)) {
-        calibrator.quarantineRoute(routeKey);
-      }
-      const failed: UsageEvent = { ...baseEvent, status: "uncertain" };
-      options.onEvent?.(failed);
-      await Promise.resolve(options.journal?.onSettled?.(failed)).catch(() => {});
-      emitUsageTrace(ctx?.trace, failed, {
-        calibrated: prediction.calibrated,
-        quarantined: calibrator.isQuarantined(routeKey),
-        signedErrorBps: null,
-        fallbackReason: prediction.fallbackReason,
-      });
-      throw error;
-    }
-
-    const resolvedModel = result.responseModel ?? result.model ?? model.id;
-    const compatible = isCompatibleRevision(
-      model.id,
-      resolvedModel,
-      model.provider,
-      result.provider,
-      model.api,
-      result.api,
-    );
-    const resolvedRouteKey =
-      resolvedModel && resolvedModel !== model.id
-        ? buildRouteKey({
-            provider: compatible ? model.provider : (result.provider ?? model.provider),
-            modelId: model.id,
-            resolvedModel,
-            api: result.api ?? model.api,
-            baseUrl: model.baseUrl,
-            toolSchemaHash: descriptor.toolSchemaHash,
-            requestShape: descriptor.requestClass,
-          })
-        : routeKey;
-
-    if (result.stopReason === "error") {
-      if (isOverflowMessage(result.errorMessage ?? "")) {
-        calibrator.quarantineRoute(routeKey);
-        if (compatible && resolvedRouteKey !== routeKey) {
-          calibrator.quarantineRoute(resolvedRouteKey);
-        }
-      }
-      const failed: UsageEvent = { ...baseEvent, routeKey: resolvedRouteKey, status: "uncertain" };
-      options.onEvent?.(failed);
-      await Promise.resolve(options.journal?.onSettled?.(failed)).catch(() => {});
-      emitUsageTrace(ctx?.trace, failed, {
-        calibrated: prediction.calibrated,
-        quarantined: calibrator.isQuarantined(resolvedRouteKey),
-        signedErrorBps: null,
-        fallbackReason: prediction.fallbackReason,
-      });
-      return result;
-    }
-
-    const buckets = normalizePiAssistantUsage(result, model.api);
-    const reportedTotal = (result.usage as { cost?: { total?: unknown } } | undefined)?.cost?.total;
-    const reportedTotalUsd =
-      typeof reportedTotal === "number" && Number.isFinite(reportedTotal) && reportedTotal > 0
-        ? reportedTotal
-        : null;
-    const costMicros = computeCostMicros(buckets, model.cost, reportedTotalUsd);
-    const status: UsageStatus = costMicros !== null ? "known" : "uncertain";
-
-    const usable = result.stopReason === "stop" || result.stopReason === "toolUse";
-    if (usable && buckets && buckets.total > 0 && ctx?.allowCalibration !== false && compatible) {
-      const aliasState = calibrator.recordAliasObservation(
-        requestedRouteKey,
-        model.id,
-        resolvedModel,
-      );
-      if (!aliasState.variable) {
-        calibrator.recordSample(resolvedRouteKey, requestBytes, buckets.total);
-      }
-    }
-
-    const errRatio = buckets ? signedPredictionError(prediction.predicted, buckets.total) : null;
-    const signedErrorBps = errRatio === null ? null : Math.round(errRatio * 10_000);
-
-    const settled: UsageEvent = {
-      ...baseEvent,
-      routeKey: resolvedRouteKey,
-      measuredInput: buckets ? buckets.total : null,
-      ordinary: buckets ? buckets.ordinary : null,
-      read: buckets ? buckets.read : null,
-      write: buckets ? buckets.write : null,
-      generated: buckets ? buckets.output : null,
-      costMicros,
-      status,
-    };
-    options.onEvent?.(settled);
-    await Promise.resolve(options.journal?.onSettled?.(settled)).catch(() => {});
-    emitUsageTrace(ctx?.trace, settled, {
-      calibrated: prediction.calibrated,
-      quarantined: calibrator.isQuarantined(resolvedRouteKey),
-      signedErrorBps,
-      fallbackReason: prediction.fallbackReason,
-    });
-    return result;
+  const boundHooks: TransportUsageHooks = {
+    ...options,
+    calibrator: options.calibrator ?? new UsageCalibrator(),
+    pricingVersion: options.pricingVersion ?? "v1",
   };
+  if ((complete as unknown as Record<symbol, boolean>)[TRANSPORTS_OWN_USAGE]) {
+    const wrappedRouter: ObserverCompletion = (model, context, streamOptions) =>
+      withTransportUsageHooks(boundHooks, () => complete(model, context, streamOptions));
+    Object.defineProperty(wrappedRouter, OBSERVED_COMPLETION, { value: true, enumerable: false });
+    return wrappedRouter;
+  }
+
+  const wrapped: ObserverCompletion = (model, context, streamOptions) =>
+    observePhysicalAttempt(complete, model, context, streamOptions, {
+      attemptOrdinal: 1,
+      hooks: boundHooks,
+    });
 
   Object.defineProperty(wrapped, OBSERVED_COMPLETION, { value: true, enumerable: false });
   return wrapped;
