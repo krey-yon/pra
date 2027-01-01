@@ -1056,6 +1056,92 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     const afterMonthShift = await store.checkBudgetCap(abortLease.run);
     expect(afterMonthShift.spentUsd).toBeCloseTo(0, 6);
   });
+
+  test("two workers competing for final monthly balance alongside active journal settlement grant at most one", async () => {
+    await setBudget(0.4, "hold");
+
+    // Run A settles $0.15 in usage_attempt, leaving exact $0.25 headroom.
+    const runA = await run({ ...fixture("race-a"), prNumber: 220 });
+    const leaseA = await claim(runA);
+    const resA = await store.reserveBudget(leaseA.run, 0.2);
+    expect(resA.allowed).toBe(true);
+    await store.recordUsageAttemptSent(
+      leaseA,
+      resA.reservationId!,
+      {
+        runId: runA,
+        callId: "race-call-a",
+        logicalStepId: "b0:turn:0",
+        routeKey: "openai/gpt-4o/openai-completions:race",
+        phase: "review",
+        requestBytes: 2_000,
+        predictedInput: 600,
+        outputLimit: 512,
+        measuredInput: null,
+        ordinary: null,
+        read: null,
+        write: null,
+        generated: null,
+        costMicros: null,
+        status: "sent",
+      },
+      "150000",
+    );
+    await store.settleUsageAttempt(runA, "race-call-a", {
+      status: "known",
+      measuredInput: 500,
+      costMicros: "150000",
+    });
+    await store.settleBudget(resA.reservationId!, 0.15);
+    await store.finish(leaseA, "failed", "partial_stop");
+
+    // Workers B and C race concurrently for $0.20 each out of remaining $0.25 headroom.
+    const leaseB = await claim(await run({ ...fixture("race-b"), prNumber: 221 }));
+    const leaseC = await claim(await run({ ...fixture("race-c"), prNumber: 222 }));
+    const [resB, resC] = await Promise.all([
+      store.reserveBudget(leaseB.run, 0.2),
+      store.reserveBudget(leaseC.run, 0.2),
+    ]);
+    const allowed = [resB, resC].filter((entry) => entry.allowed);
+    const denied = [resB, resC].filter((entry) => !entry.allowed);
+    expect(allowed).toHaveLength(1);
+    expect(denied).toHaveLength(1);
+    expect(denied[0]).toMatchObject({ reason: "monthly_budget_exceeded" });
+
+    // Winner settles $0.12 in usage_attempt -> total exact $0.27 with zero double settlement.
+    const winnerLease = resB.allowed ? leaseB : leaseC;
+    const winnerResId = allowed[0]!.reservationId!;
+    await store.recordUsageAttemptSent(
+      winnerLease,
+      winnerResId,
+      {
+        runId: winnerLease.run.id,
+        callId: "race-call-winner",
+        logicalStepId: "b0:turn:0",
+        routeKey: "openai/gpt-4o/openai-completions:race",
+        phase: "review",
+        requestBytes: 2_000,
+        predictedInput: 600,
+        outputLimit: 512,
+        measuredInput: null,
+        ordinary: null,
+        read: null,
+        write: null,
+        generated: null,
+        costMicros: null,
+        status: "sent",
+      },
+      "120000",
+    );
+    await store.settleUsageAttempt(winnerLease.run.id, "race-call-winner", {
+      status: "known",
+      measuredInput: 400,
+      costMicros: "120000",
+    });
+    await store.settleBudget(winnerResId, 0.12);
+    const finalCheck = await store.checkBudgetCap(winnerLease.run);
+    expect(finalCheck.spentUsd).toBeCloseTo(0.27, 6);
+  });
 });
 const output: GeneratedOutput = {
   body: "Verified result",
