@@ -15,6 +15,7 @@ import type {
 import { logInfo } from "../log/log.ts";
 import { computeUsageCostUsd, runBoundedAgentLoop } from "./agent-loop.ts";
 import type { EvidenceLedger } from "./evidence-ledger.ts";
+import type { JointSupportingContext } from "./joint-review.ts";
 import { extractJsonObject, isContiguousHunkSpan } from "./line-anchor.ts";
 import { computeFindingContentIdentity, fingerprintFinding } from "./memory.ts";
 import { buildVerifySystemPrompt } from "./prompts.ts";
@@ -535,8 +536,11 @@ function hydrateCandidateEvidence(
   findings: readonly Finding[],
   snapshot: Snapshot,
   toolEvidence: readonly string[],
-): string {
-  if (findings.length === 0) return "";
+  jointSupportingBlocks: readonly JointSupportingContext[] = [],
+): { text: string; droppedJointBlock: boolean } {
+  if (findings.length === 0 && jointSupportingBlocks.length === 0) {
+    return { text: "", droppedJointBlock: false };
+  }
   const linesByPath = new Map<string, Map<number, string>>();
   const ensureMap = (filePath: string): Map<number, string> => {
     const normalized = filePath.trim().replace(/^\.\//, "");
@@ -569,6 +573,7 @@ function hydrateCandidateEvidence(
 
   const blocks: string[] = [];
   let totalChars = 0;
+  let droppedJointBlock = false;
   for (let index = 0; index < findings.length; index++) {
     const finding = findings[index]!;
     const normalized = finding.path.trim().replace(/^\.\//, "");
@@ -603,7 +608,24 @@ function hydrateCandidateEvidence(
     }
   }
 
-  return blocks.join("\n\n");
+  // Hydrate every required supporting path from joint receipts (producer, consumer, adapters).
+  for (const jointBlock of jointSupportingBlocks) {
+    if (jointBlock.lines.length === 0) continue;
+    const body = jointBlock.lines
+      .map(([lineNo, text]) => `${lineNo} | ${neutralizeTagOpeners(text)}`)
+      .join("\n");
+    const block = sliceCodePoints(`${jointBlock.blockHeader}\n${body}`, HYDRATE_PER_CANDIDATE_MAX_CHARS);
+    const separatorChars = blocks.length > 0 ? 2 : 0;
+    const remaining = HYDRATE_TOTAL_MAX_CHARS - totalChars - separatorChars;
+    if (remaining < block.length) {
+      droppedJointBlock = true;
+      continue;
+    }
+    blocks.push(block);
+    totalChars += separatorChars + block.length;
+  }
+
+  return { text: blocks.join("\n\n"), droppedJointBlock };
 }
 
 // Helper kept explicit so callers receive a Map keyed by candidate index.
@@ -701,6 +723,7 @@ export async function reflectOnFindings(options: {
   minConfidenceScore?: number;
   runBudget?: RunBudget;
   evidenceLedger?: EvidenceLedger;
+  jointSupportingBlocks?: readonly JointSupportingContext[];
   sessionId?: string;
   signal: AbortSignal;
 }): Promise<{
@@ -776,9 +799,14 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
       ].join("\n")
     : "";
 
-  const hydratedEvidence = hydrateCandidateEvidence(findings, snapshot, toolEvidence);
-  const hydratedSection = hydratedEvidence
-    ? `<hydrated_evidence>\n${hydratedEvidence}\n</hydrated_evidence>`
+  const hydratedEvidence = hydrateCandidateEvidence(
+    findings,
+    snapshot,
+    toolEvidence,
+    options.jointSupportingBlocks,
+  );
+  const hydratedSection = hydratedEvidence.text
+    ? `<hydrated_evidence>\n${hydratedEvidence.text}\n</hydrated_evidence>`
     : "";
 
   const userPrompt = [
@@ -983,14 +1011,22 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
     if (decision?.confidenceScore !== undefined) updated.confidenceScore = decision.confidenceScore;
     verified.push(updated);
   }
+  const degradedForMissingJointContext =
+    (options.jointSupportingBlocks?.length ?? 0) > 0 && hydratedEvidence.droppedJointBlock;
   emitTrace(trace, "verifier_decision", {
-    degraded: false,
+    degraded: degradedForMissingJointContext,
     candidates: findings.length,
     kept: verified.length,
     dropped: droppedCount,
     droppedFindings: droppedFindings.slice(0, 10),
   });
-  return { findings: verified, droppedCount, usageDelta, degraded: false, status: "applied" };
+  return {
+    findings: verified,
+    droppedCount,
+    usageDelta,
+    degraded: degradedForMissingJointContext,
+    status: degradedForMissingJointContext ? "degraded" : "applied",
+  };
 }
 
 function addVerifierUsage(base: ModelUsage | null, extra: ModelUsage): ModelUsage {

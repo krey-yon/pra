@@ -71,6 +71,12 @@ import { reviewBudget } from "./model-budget.ts";
 import { enforceContextBudget } from "./context-budget.ts";
 import type { CompactionMode } from "./compaction-plan.ts";
 import {
+  runJointReview,
+  type JointReviewMode,
+  type JointSupportingContext,
+} from "./joint-review.ts";
+import { discoverReviewLinks } from "./review-links.ts";
+import {
   buildAskSystemPrompt,
   buildChecksSystemPrompt,
   buildDescribeSystemPrompt,
@@ -314,6 +320,8 @@ export type GenerationOptions = {
   onUsageEvent?: (event: UsageEvent) => void;
   scheduler?: Partial<SchedulerConfig>;
   compactionMode?: CompactionMode;
+  jointReviewMode?: JointReviewMode;
+  maxJointChecks?: number;
 };
 
 export function createGeneration(
@@ -365,6 +373,16 @@ export function createGeneration(
     envCompactionMode === "hybrid"
       ? envCompactionMode
       : "deterministic");
+  const envJointMode = process.env.STRIVON_JOINT_REVIEW_MODE;
+  const jointReviewMode: JointReviewMode =
+    options.jointReviewMode ??
+    (envJointMode === "off" ||
+    envJointMode === "observe" ||
+    envJointMode === "shadow" ||
+    envJointMode === "enforce"
+      ? envJointMode
+      : "observe");
+  const maxJointChecks = options.maxJointChecks ?? 1;
   const envSchedulerMode = process.env.STRIVON_SCHEDULER_MODE;
   const instanceScheduler: Partial<SchedulerConfig> = {
     ...(envSchedulerMode === "legacy" || envSchedulerMode === "shadow" || envSchedulerMode === "enforce"
@@ -431,6 +449,8 @@ export function createGeneration(
           calibrator,
           usageCalibrationMode,
           compactionMode,
+          jointReviewMode,
+          maxJointChecks,
           scheduler: instanceScheduler,
           runBudget,
           signal,
@@ -575,6 +595,8 @@ async function generateReview(options: {
   calibrator?: UsageCalibrator;
   usageCalibrationMode?: UsageCalibrationMode;
   compactionMode?: CompactionMode;
+  jointReviewMode?: JointReviewMode;
+  maxJointChecks?: number;
   scheduler?: Partial<SchedulerConfig>;
   runBudget: RunBudget;
   signal: AbortSignal;
@@ -1140,6 +1162,121 @@ async function generateReview(options: {
     });
   }
 
+  const jointReviewMode: JointReviewMode = options.jointReviewMode ?? "observe";
+  const maxJointChecks = Math.max(0, options.maxJointChecks ?? 1);
+  const jointSupportingBlocks: JointSupportingContext[] = [];
+  if (jointReviewMode !== "off" && bundles.length > 1 && !signal.aborted) {
+    const fileToBundleKey = new Map<string, string>();
+    for (const spec of bundleSpecs) {
+      for (const file of spec.bundleFiles) {
+        fileToBundleKey.set(file.path.replace(/\\/g, "/").replace(/^\.\//, ""), String(spec.planIndex));
+      }
+    }
+    const linkIndex = await discoverReviewLinks({
+      headSha: snapshot.headSha,
+      files: snapshot.files,
+      fileToBundleKey,
+      repoTools: snapshot.repoTools,
+      allowedTools: prefetchTools,
+      impactSummary: snapshot.impactSummary,
+      signal,
+    }).catch(() => null);
+    if (linkIndex) {
+      emitTrace(snapshot.trace, "stage_completed", {
+        stage: "joint_links",
+        mode: jointReviewMode,
+        totalLinks: linkIndex.links.length,
+        eligibleLinks: linkIndex.eligibleLinks.length,
+        producersScanned: linkIndex.producersScanned,
+        truncated: linkIndex.truncated,
+        rejectedNameOnly: linkIndex.rejectedNameOnly,
+      });
+      if (
+        (jointReviewMode === "shadow" || jointReviewMode === "enforce") &&
+        linkIndex.eligibleLinks.length > 0 &&
+        maxJointChecks > 0
+      ) {
+        const prioritized = [
+          ...linkIndex.eligibleLinks.filter((l) => l.required),
+          ...linkIndex.eligibleLinks.filter((l) => !l.required),
+        ].slice(0, maxJointChecks);
+        const capMicros =
+          effectiveScheduler.maxRunMicros !== null ? BigInt(effectiveScheduler.maxRunMicros) : null;
+        const priorMicros =
+          snapshot.priorUsageMicros && /^\d+$/.test(snapshot.priorUsageMicros)
+            ? BigInt(snapshot.priorUsageMicros)
+            : 0n;
+        const finalReserveMicros = BigInt(effectiveScheduler.finalReserveMicros);
+        for (const link of prioritized) {
+          if (signal.aborted) break;
+          const usedMicros = priorMicros + BigInt(usdToMicros(totalUsage?.costUsd) ?? 0);
+          const hasTime = runBudget.remainingMs() > effectiveScheduler.finalReserveMs + 5_000;
+          const hasBudget =
+            capMicros === null || capMicros > usedMicros + finalReserveMicros;
+          if (!hasTime || !hasBudget) {
+            emitTrace(snapshot.trace, "stage_completed", {
+              stage: "joint_review",
+              mode: jointReviewMode,
+              linkKey: link.key.slice(0, 120),
+              status: "skipped",
+              gateAction: "hold",
+              reason: !hasTime ? "time_reserve" : "spend_reserve",
+            });
+            if (link.required) anyBundleDegradedEvidence = true;
+            continue;
+          }
+          const jointOutcome = await runJointReview({
+            link,
+            snapshot,
+            model,
+            complete: gatedComplete,
+            provider: config.provider,
+            modelId: config.modelId,
+            runId: run.id,
+            attempt: run.attempts,
+            maxInputBytes: Math.min(budget, 24_000),
+            maxTokens: Math.min(800, maxTokens),
+            calibrator: options.calibrator,
+            usageCalibrationMode: options.usageCalibrationMode,
+            runBudget,
+            sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}:join`,
+            trace: snapshot.trace,
+            signal,
+          });
+          totalUsage = addUsage(totalUsage, jointOutcome.usage);
+          incrementalUsage = addUsage(incrementalUsage, jointOutcome.usage);
+          emitTrace(snapshot.trace, "stage_completed", {
+            stage: "joint_review",
+            mode: jointReviewMode,
+            linkKey: link.key.slice(0, 120),
+            status: jointOutcome.status,
+            gateAction: jointOutcome.gateAction,
+            reason: jointOutcome.reason.slice(0, 160),
+          });
+          if (jointReviewMode === "enforce") {
+            if (jointOutcome.status === "confirmed" && jointOutcome.finding && jointOutcome.receipt) {
+              deliveredRunReceipts.push(jointOutcome.receipt);
+              jointSupportingBlocks.push(...jointOutcome.supportingBlocks);
+              const candidate = jointOutcome.finding;
+              const alreadyCovered = rawFindings.some(
+                (existing) =>
+                  existing.path === candidate.path &&
+                  Math.abs(existing.line - candidate.line) <= 2 &&
+                  existing.category === candidate.category,
+              );
+              if (!alreadyCovered) rawFindings.push(candidate);
+            } else if (
+              link.required &&
+              (jointOutcome.status === "insufficient" || jointOutcome.status === "failed")
+            ) {
+              anyBundleDegradedEvidence = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
   let { findings } = filterFindings(rawFindings, snapshot, policy);
   if (findings.length > 0) {
     if (evidenceMode === "shadow" && legacySnapshotLedger) {
@@ -1191,6 +1328,7 @@ async function generateReview(options: {
       ...(policy.minConfidenceScore !== undefined
         ? { minConfidenceScore: policy.minConfidenceScore }
         : {}),
+      ...(jointSupportingBlocks.length > 0 ? { jointSupportingBlocks } : {}),
       runBudget,
       sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}:verify`,
       signal,
