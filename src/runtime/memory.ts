@@ -13,6 +13,7 @@ import type {
 import { extractRightLineContents } from "./diff-context.ts";
 import { matchGlob } from "./repo-policy.ts";
 import { scopeGlobForPath } from "./rules.ts";
+import type { RecheckEvent, RecheckEventKind, RecheckPublicationAction } from "./recheck.ts";
 
 const stopWords = new Set([
   "the",
@@ -622,6 +623,105 @@ export class PostgresAgentMemory implements MemoryGateway {
     }
 
     return { handled: false };
+  }
+
+  /** Appends an immutable recheck evaluation record without altering finding status from silence. */
+  async appendRecheckEvent(run: Run, event: RecheckEvent): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO strivon.pr_recheck_events (
+        source_host,installation_id,owner,repository,pr_number,run_id,
+        issue_id,evaluated_head,original_trigger,dependency_version_ids,
+        result,publication_action,supporting_receipt_ids,contradicting_receipt_ids,
+        verification_policy,prior_thread_link,preserved_disposition,
+        preserved_confidence_basis,original_verified_at,reason
+      ) VALUES (
+        $1,$2,$3,$4,$5,$6,
+        $7,$8,$9,$10::jsonb,
+        $11,$12,$13::jsonb,$14::jsonb,
+        $15,$16,$17,
+        $18,$19,$20
+      )`,
+      [
+        run.sourceHost,
+        run.installationId,
+        run.owner,
+        run.repository,
+        run.prNumber,
+        run.id,
+        event.issueId,
+        event.evaluatedHead,
+        event.originalTrigger,
+        JSON.stringify(event.dependencyVersionIds),
+        event.result,
+        event.publicationAction,
+        JSON.stringify(event.supportingReceiptIds),
+        JSON.stringify(event.contradictingReceiptIds),
+        event.verificationPolicy,
+        event.priorThreadLink,
+        event.preservedDisposition,
+        event.preservedConfidenceBasis,
+        event.originalVerifiedAt,
+        event.reason,
+      ],
+    );
+  }
+
+  /** Lists append-only recheck events for a PR (optionally filtered to one issue). */
+  async listRecheckEvents(run: Run, issueId?: string): Promise<RecheckEvent[]> {
+    const params: unknown[] = [
+      run.sourceHost,
+      run.installationId,
+      run.owner,
+      run.repository,
+      run.prNumber,
+    ];
+    let filterSql = "";
+    if (issueId) {
+      params.push(issueId);
+      filterSql = " AND issue_id=$6";
+    }
+    const res = await this.pool.query<{
+      issue_id: string;
+      evaluated_head: string;
+      original_trigger: string;
+      dependency_version_ids: string[];
+      result: RecheckEventKind;
+      publication_action: RecheckPublicationAction;
+      supporting_receipt_ids: string[];
+      contradicting_receipt_ids: string[];
+      verification_policy: string;
+      prior_thread_link: string | null;
+      preserved_disposition: RememberedFinding["status"] | null;
+      preserved_confidence_basis: RememberedFinding["decisionBasis"] | null;
+      original_verified_at: string | null;
+      reason: string;
+    }>(
+      `SELECT issue_id,evaluated_head,original_trigger,dependency_version_ids,
+              result,publication_action,supporting_receipt_ids,contradicting_receipt_ids,
+              verification_policy,prior_thread_link,preserved_disposition,
+              preserved_confidence_basis,original_verified_at,reason
+       FROM strivon.pr_recheck_events
+       WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5${filterSql}
+       ORDER BY id ASC`,
+      params,
+    );
+    return res.rows.map((row) => ({
+      issueId: row.issue_id,
+      evaluatedHead: row.evaluated_head,
+      originalTrigger: row.original_trigger,
+      dependencyVersionIds: Array.isArray(row.dependency_version_ids) ? row.dependency_version_ids : [],
+      result: row.result,
+      publicationAction: row.publication_action,
+      supportingReceiptIds: Array.isArray(row.supporting_receipt_ids) ? row.supporting_receipt_ids : [],
+      contradictingReceiptIds: Array.isArray(row.contradicting_receipt_ids) ? row.contradicting_receipt_ids : [],
+      verificationPolicy: row.verification_policy,
+      priorThreadLink: row.prior_thread_link,
+      preservedDisposition: row.preserved_disposition,
+      preservedConfidenceBasis: row.preserved_confidence_basis,
+      originalVerifiedAt: row.original_verified_at,
+      reason: row.reason,
+      autoExternalResolutionAllowed: false as const,
+    }));
   }
 }
 
