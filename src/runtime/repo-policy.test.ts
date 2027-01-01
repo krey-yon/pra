@@ -188,3 +188,27 @@ test("tools allowlist parses as an override that cannot widen base policy", () =
     parseRepoPolicyYaml("tools:\n  - read_file\n  - search_code\n", base).allowedTools,
   ).toEqual(["read_file"]);
 });
+
+test("parseRepoPolicyYaml parses valid consensus_passes and min_confidence_score and ignores invalid values", () => {
+  expect(DEFAULT_REPO_POLICY.consensusPasses).toBeUndefined();
+  expect(DEFAULT_REPO_POLICY.minConfidenceScore).toBeUndefined();
+
+  const valid = parseRepoPolicyYaml("consensus_passes: 3\nmin_confidence_score: 75\n");
+  expect(valid.consensusPasses).toBe(3);
+  expect(valid.minConfidenceScore).toBe(75);
+
+  const bounds = parseRepoPolicyYaml("consensus_passes: 1\nmin_confidence_score: 0\n");
+  expect(bounds.consensusPasses).toBe(1);
+  expect(bounds.minConfidenceScore).toBe(0);
+
+  const upper = parseRepoPolicyYaml("consensus_passes: 2\nmin_confidence_score: 100\n");
+  expect(upper.consensusPasses).toBe(2);
+  expect(upper.minConfidenceScore).toBe(100);
+
+  for (const raw of ["0", "4", "1.5", "two", ""]) {
+    expect(parseRepoPolicyYaml(`consensus_passes: ${raw}`).consensusPasses).toBeUndefined();
+  }
+  for (const raw of ["-1", "101", "50.5", "high", ""]) {
+    expect(parseRepoPolicyYaml(`min_confidence_score: ${raw}`).minConfidenceScore).toBeUndefined();
+  }
+});

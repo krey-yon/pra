@@ -213,6 +213,16 @@ export function parseRepoPolicyYaml(
     } else if (key === "max_findings") {
       const n = Number(val);
       if (Number.isInteger(n) && n >= 1 && n <= 30) policy.maxFindings = n;
+    } else if (key === "consensus_passes") {
+      if (val !== "") {
+        const n = Number(val);
+        if (Number.isInteger(n) && (n === 1 || n === 2 || n === 3)) policy.consensusPasses = n;
+      }
+    } else if (key === "min_confidence_score") {
+      if (val !== "") {
+        const n = Number(val);
+        if (Number.isInteger(n) && n >= 0 && n <= 100) policy.minConfidenceScore = n;
+      }
     } else if (key === "min_severity") {
       const lower = unquote(val).toLowerCase();
       if (lower === "low" || lower === "medium" || lower === "high") policy.minSeverity = lower;
