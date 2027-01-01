@@ -30,7 +30,18 @@ import { mergeUsage, runBoundedAgentLoop } from "./agent-loop.ts";
 import { endpoint, invalid, type ModelConfig } from "./config.ts";
 import { permuteFilesForPass, runConsensusPasses } from "./consensus.ts";
 import { generatePrDiagram } from "./diagram/generator.ts";
-import { buildTestContextSummary, groupFilesForReview } from "./diff-context.ts";
+import {
+  buildBundlePlan,
+  computePlanCoverage,
+  ProviderSemaphore,
+  rankPendingCandidates,
+  resolveEffectiveSchedulerConfig,
+  selectCandidates,
+  type SchedulerConfig,
+  type SchedulerMode,
+  type SkipReason,
+} from "./bundle-plan.ts";
+import { buildTestContextSummary } from "./diff-context.ts";
 import { EvidenceLedger } from "./evidence-ledger.ts";
 import {
   computeCandidateId,
@@ -299,6 +310,7 @@ export type GenerationOptions = {
   calibrator?: UsageCalibrator;
   usageCalibrationMode?: UsageCalibrationMode;
   onUsageEvent?: (event: UsageEvent) => void;
+  scheduler?: Partial<SchedulerConfig>;
 };
 
 export function createGeneration(
@@ -342,6 +354,13 @@ export function createGeneration(
   const usageCalibrationMode: UsageCalibrationMode =
     options.usageCalibrationMode ??
     (process.env.STRIVON_USAGE_CALIBRATION_MODE === "enforce" ? "enforce" : "observe");
+  const envSchedulerMode = process.env.STRIVON_SCHEDULER_MODE;
+  const instanceScheduler: Partial<SchedulerConfig> = {
+    ...(envSchedulerMode === "legacy" || envSchedulerMode === "shadow" || envSchedulerMode === "enforce"
+      ? { mode: envSchedulerMode as SchedulerMode }
+      : {}),
+    ...options.scheduler,
+  };
 
   return {
     async generate(run, snapshot, signal) {
@@ -400,6 +419,7 @@ export function createGeneration(
           evidenceMode,
           calibrator,
           usageCalibrationMode,
+          scheduler: instanceScheduler,
           runBudget,
           signal,
         });
@@ -541,6 +561,7 @@ async function generateReview(options: {
   evidenceMode?: EvidenceMode;
   calibrator?: UsageCalibrator;
   usageCalibrationMode?: UsageCalibrationMode;
+  scheduler?: Partial<SchedulerConfig>;
   runBudget: RunBudget;
   signal: AbortSignal;
 }): Promise<GeneratedOutput> {
@@ -588,15 +609,41 @@ async function generateReview(options: {
     riskGuidance: riskProfile.guidance,
   });
 
-  // Divide-and-conquer file bundles for large PRs when tools/live runtime are enabled;
-  // single-pass packing when offline or PR fits within one bundle.
+  // Freeze candidate bundles once with immutable planIndex values.
   const bundleLimitBytes = Math.max(4_000, Math.floor(workingBudget * 0.72));
+  const passCount = policy.consensusPasses ?? 1;
+  const policyHash = computePolicyHash(policy);
+  const modelRoute = `${config.provider}/${config.modelId}`;
+  const promptVersion = REVIEW_PROMPT_VERSION;
+  const effectiveScheduler = resolveEffectiveSchedulerConfig(options.scheduler);
+  const bundlePlan = buildBundlePlan({
+    files: snapshot.files,
+    maxBundleBytes: bundleLimitBytes,
+    maxFilesPerBundle: 10,
+    hasTools,
+    requiredPasses: passCount,
+    baseSha: snapshot.baseSha,
+    headSha: snapshot.headSha,
+    modelRoute,
+    promptVersion,
+    policyHash,
+    modelRates: model.cost,
+    maxTokens,
+    computeBundleKey,
+  });
   const bundles = hasTools
-    ? groupFilesForReview(snapshot.files, bundleLimitBytes, 10).slice(0, 4)
+    ? bundlePlan.candidates.slice(0, 4).map((candidate) => [...candidate.files])
     : [snapshot.files];
-
-  const omittedBundles =
-    hasTools && groupFilesForReview(snapshot.files, bundleLimitBytes, 10).length > 4;
+  const omittedBundles = hasTools && bundlePlan.candidates.length > 4;
+  const providerSemaphore = new ProviderSemaphore(effectiveScheduler.maxActiveCalls);
+  const gatedComplete: Completion = async (m, c, o) => {
+    const release = await providerSemaphore.acquire(o.signal);
+    try {
+      return await complete(m, c, o);
+    } finally {
+      release();
+    }
+  };
 
   const evidenceMode: EvidenceMode = options.evidenceMode ?? "enforce";
   const bundleSummaries: string[] = [];
@@ -635,7 +682,6 @@ async function generateReview(options: {
   for (const entry of savedCheckpoints) {
     checkpointByIndex.set(entry.bundleIndex, entry);
   }
-  const passCount = policy.consensusPasses ?? 1;
   const planIdentity = createHash("sha256")
     .update(
       JSON.stringify(
@@ -645,9 +691,6 @@ async function generateReview(options: {
     )
     .digest("hex")
     .slice(0, 24);
-  const policyHash = computePolicyHash(policy);
-  const modelRoute = `${config.provider}/${config.modelId}`;
-  const promptVersion = REVIEW_PROMPT_VERSION;
 
   for (let i = 0; i < bundleSpecs.length; i++) {
     const spec = bundleSpecs[i]!;
@@ -760,7 +803,7 @@ async function generateReview(options: {
         allowPartialDropOnRepair: spec.allowPartialDropOnRepair,
         allowOutOfDiff: hasTools,
         model,
-        complete,
+        complete: gatedComplete,
         config,
         systemPrompt,
         budget,
@@ -844,6 +887,44 @@ async function generateReview(options: {
     deliveredRunReceipts.push(...result.receipts);
     bundleSummaries.push(result.body);
     rawFindings.push(...result.findings);
+  }
+
+  if (effectiveScheduler.mode === "shadow" && bundlePlan.candidates.length > 1) {
+    const ranked = rankPendingCandidates(bundlePlan.candidates);
+    const spendable =
+      effectiveScheduler.maxRunMicros !== null
+        ? BigInt(effectiveScheduler.maxRunMicros) > BigInt(effectiveScheduler.finalReserveMicros)
+          ? BigInt(effectiveScheduler.maxRunMicros) - BigInt(effectiveScheduler.finalReserveMicros)
+          : 0n
+        : null;
+    const shadowDecision = selectCandidates(
+      ranked.map((candidate) => ({
+        id: String(candidate.planIndex),
+        reserveMicros: candidate.reserveMicros,
+        predictedMs: candidate.predictedMs,
+        priority: candidate.priority,
+      })),
+      {
+        spendableMicros: spendable,
+        workTimeMs: Math.max(0, runBudget.remainingMs() - effectiveScheduler.finalReserveMs),
+        maxBundles: effectiveScheduler.maxBundles,
+      },
+    );
+    const deferredByReason: Partial<Record<SkipReason, number>> = {};
+    for (const gap of shadowDecision.gaps) {
+      deferredByReason[gap.reason] = (deferredByReason[gap.reason] ?? 0) + 1;
+    }
+    const coverage = computePlanCoverage(bundlePlan, deliveredRunReceipts);
+    emitTrace(snapshot.trace, "stage_completed", {
+      stage: "scheduling",
+      mode: "shadow",
+      candidates: bundlePlan.candidates.length,
+      wouldAdmit: shadowDecision.accepted.length,
+      attempted: bundleSpecs.length,
+      deferredByReason,
+      remainingMs: Math.round(runBudget.remainingMs()),
+      coverageRatio: coverage.coverageRatio,
+    });
   }
 
   let { findings } = filterFindings(rawFindings, snapshot, policy);
@@ -1060,6 +1141,7 @@ async function runAndAnchorBundle(options: {
   legacyLedger?: EvidenceLedger;
   calibrator?: UsageCalibrator;
   usageCalibrationMode?: UsageCalibrationMode;
+  scheduler?: Partial<SchedulerConfig>;
   runBudget: RunBudget;
   signal: AbortSignal;
 }): Promise<BundleRunResult> {
