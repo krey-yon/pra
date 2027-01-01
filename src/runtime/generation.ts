@@ -799,6 +799,7 @@ async function generateReview(options: {
     spec: (typeof bundleSpecs)[number],
     bundleKey: string,
     snapshotContentId: string,
+    semanticSummaryGuard?: () => boolean,
   ): Promise<BundleRunResult> => {
     const baseBundleOptions = {
       run,
@@ -824,6 +825,7 @@ async function generateReview(options: {
       calibrator: options.calibrator,
       usageCalibrationMode: options.usageCalibrationMode,
       compactionMode: options.compactionMode,
+      ...(semanticSummaryGuard ? { semanticSummaryGuard } : {}),
       runBudget,
       signal,
     };
@@ -963,7 +965,20 @@ async function generateReview(options: {
       const snapshotContentId =
         snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
       try {
-        const result = await runAndPersistBundle(spec, candidate.key, snapshotContentId);
+        const semanticSummaryGuard = () => {
+          if (runBudget.remainingMs() <= effectiveScheduler.finalReserveMs + 20_000) return false;
+          if (capMicros !== null) {
+            const reserve = candidate.reserveMicros ?? 0n;
+            if (spentMicros + finalReserveMicros + reserve >= capMicros) return false;
+          }
+          return true;
+        };
+        const result = await runAndPersistBundle(
+          spec,
+          candidate.key,
+          snapshotContentId,
+          semanticSummaryGuard,
+        );
         completedByIndex.set(nextIndex, { result, fromCheckpoint: false });
         const actualMicros = usdToMicros(result.usage?.costUsd);
         if (actualMicros !== null) {
@@ -1343,6 +1358,7 @@ async function runAndAnchorBundle(options: {
   calibrator?: UsageCalibrator;
   usageCalibrationMode?: UsageCalibrationMode;
   compactionMode?: CompactionMode;
+  semanticSummaryGuard?: () => boolean;
   scheduler?: Partial<SchedulerConfig>;
   runBudget: RunBudget;
   signal: AbortSignal;
@@ -1449,6 +1465,7 @@ async function runAndAnchorBundle(options: {
     calibrator: options.calibrator,
     usageCalibrationMode: options.usageCalibrationMode,
     compactionMode: options.compactionMode,
+    ...(options.semanticSummaryGuard ? { semanticSummaryGuard: options.semanticSummaryGuard } : {}),
     ...(reservedTerminalTool ? { reservedTerminalTool } : {}),
     maxInputBytes: budget,
     trace: snapshot.trace,

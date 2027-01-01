@@ -916,8 +916,8 @@ export function planDeterministicCompaction(input: {
       keptPinnedLines,
       deferredQuestions: boundedPins.deferredQuestions.length,
     },
-    knownRefs: new Set(catalog.keys()),
-    catalog,
+    knownRefs: new Set(validated.catalog.keys()),
+    catalog: validated.catalog,
   };
 }
 

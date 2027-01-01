@@ -14,7 +14,13 @@ import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
 import { enforceContextBudget, measureContextBytes } from "./context-budget.ts";
 import {
+  applySemanticSummaryToMessages,
+  buildSemanticSummaryPrompt,
+  evaluateCompactionBreakEven,
+  evaluateSemanticCompactionEligibility,
+  hasPrefixBoundThinking,
   planDeterministicCompaction,
+  validateSemanticSummaryOutput,
   type CompactionMode,
   type PinnedReference,
 } from "./compaction-plan.ts";
@@ -408,8 +414,12 @@ export async function runBoundedAgentLoop(options: {
   compactionMode?: CompactionMode;
   /** Optional caller-supplied line pins preserved during deterministic compaction. */
   pinnedRefs?: readonly PinnedReference[];
+  /** Optional deterministic pending-question list kept outside semantic summaries. */
+  pendingQuestions?: readonly string[];
   /** Optional scheduler/budget gate checked before an optional semantic summary call. */
   semanticSummaryGuard?: () => boolean;
+  /** Optional hint whether provider prompt cache hits are expected for break-even math. */
+  cacheHitExpected?: boolean;
   trace?: Snapshot["trace"];
   sessionId?: string;
   cacheRetention?: CacheRetention;
@@ -441,6 +451,9 @@ export async function runBoundedAgentLoop(options: {
     usageCalibrationMode = "observe",
     compactionMode = "deterministic",
     pinnedRefs,
+    pendingQuestions,
+    semanticSummaryGuard,
+    cacheHitExpected = false,
     reservedTerminalTool,
     trace,
     sessionId,
@@ -485,6 +498,7 @@ export async function runBoundedAgentLoop(options: {
     options.maxInputBytes ??
     reviewBudget(model.contextWindow, model.maxTokens, { reasoning: model.reasoning }).inputBytes;
   let totalOverflowRetries = 0;
+  let semanticSummaryAttempted = false;
   const inRunReadCache = new Map<string, CachedReadEntry>();
   const repeatNoNewLinesCount = new Map<string, number>();
 
@@ -510,6 +524,7 @@ export async function runBoundedAgentLoop(options: {
     let deduplicatedCount = 0;
     let excerptedCount = 0;
     let maskedCount = 0;
+    let semanticSummaryStatus: string | undefined;
     let compactionApplied = false;
     if (
       messageBytes(messages) > compactionThresholdBytes &&
@@ -541,6 +556,143 @@ export async function runBoundedAgentLoop(options: {
           watermarkCompacted =
             plan.stats.deduplicated + plan.stats.excerpted + plan.stats.masked;
           compactionApplied = true;
+        }
+
+        if (compactionMode === "hybrid" && !semanticSummaryAttempted) {
+          const removableGroups = plan.groups.filter(
+            (g) =>
+              g.kind === "tool-exchange" &&
+              !g.pinned &&
+              g.completed &&
+              !g.containsPendingCall,
+          );
+          const deterministicPendingQuestions =
+            pendingQuestions && pendingQuestions.length > 0
+              ? [...pendingQuestions]
+              : pinnedRefs && pinnedRefs.length > 0
+                ? [...new Set(pinnedRefs.map((r) => r.questionId ?? `${r.path}:${r.line}`))]
+                : [];
+          const summaryPrompt = buildSemanticSummaryPrompt({
+            messages: plan.messages,
+            removableGroups,
+            catalog: plan.catalog,
+            pendingQuestions: deterministicPendingQuestions,
+            maxRequestBytes: currentMaxInputBytes,
+          });
+          const removableBytes = removableGroups.reduce((sum, g) => sum + g.bytes, 0);
+          const approxRemovedTokens = Math.floor(removableBytes / 4);
+          const approxSummaryInputTokens = Math.ceil(summaryPrompt.requestBytes / 4);
+          const rates = model.cost;
+          const hasRates =
+            rates &&
+            typeof rates.input === "number" &&
+            rates.input > 0 &&
+            typeof rates.output === "number" &&
+            rates.output > 0;
+          const breakEven = evaluateCompactionBreakEven({
+            removedTokens: approxRemovedTokens,
+            remainingPrimaryCalls: Math.max(0, effectiveMaxTurns - turn - 1),
+            summaryInputTokens: approxSummaryInputTokens,
+            summaryOutputTokens: 256,
+            inputRatePerMillion: hasRates ? rates.input : null,
+            cachedInputRatePerMillion:
+              hasRates && typeof rates.cacheRead === "number" && rates.cacheRead > 0
+                ? rates.cacheRead
+                : null,
+            outputRatePerMillion: hasRates ? rates.output : null,
+            expectedRereadTokens: Math.floor(approxRemovedTokens * 0.25),
+            cacheHitExpected,
+          });
+          const eligibility = evaluateSemanticCompactionEligibility({
+            mode: compactionMode,
+            remainingPrimaryTurns: Math.max(0, effectiveMaxTurns - turn - 1),
+            removableCompleteExchanges: removableGroups.length,
+            deterministicAfterBytes: plan.afterBytes,
+            softTargetBytes: plan.softTargetBytes,
+            unresolvedQuestionsCount: deterministicPendingQuestions.length,
+            schedulerAllowsOptionalCall: semanticSummaryGuard ? semanticSummaryGuard() : true,
+            priorSummaryAttempted: semanticSummaryAttempted,
+            summaryRequestFitsWithoutRecursion: summaryPrompt.fitsWithoutRecursion,
+            hasPrefixBoundThinkingBlocks: hasPrefixBoundThinking(plan.messages, model),
+            breakEven,
+          });
+          if (eligibility.eligible) {
+            semanticSummaryAttempted = true;
+            const summaryScope = runBudget.scoped(15_000, signal);
+            try {
+              const summaryCallId = randomUUID();
+              const summaryResult = await withCallUsageContext(
+                {
+                  runId: effectiveScope.runId,
+                  callId: summaryCallId,
+                  logicalStepId: `${effectiveScope.bundleKey || effectiveScope.role}:compact:${turn}`,
+                  phase: "compact",
+                  trace,
+                },
+                () =>
+                  complete(
+                    model,
+                    {
+                      systemPrompt: summaryPrompt.systemPrompt,
+                      messages: [
+                        { role: "user", content: summaryPrompt.userPrompt, timestamp: Date.now() },
+                      ],
+                    },
+                    {
+                      signal: summaryScope.signal,
+                      maxTokens: Math.min(512, maxTokens),
+                      timeoutMs: 15_000,
+                      maxRetries: 0,
+                      cacheRetention: "none",
+                      ...(sessionId ? { sessionId } : {}),
+                      toolChoice: "none",
+                    },
+                  ),
+              );
+              // Always bill the attempted summary call through Plan 02 even if discarded.
+              usage = mergeUsage(usage, summaryResult, provider, modelId, model);
+              if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+              if (summaryResult.stopReason === "stop") {
+                const rawSummary = summaryResult.content
+                  .filter((c) => c.type === "text")
+                  .map((c) => c.text)
+                  .join("\n");
+                const validatedSummary = validateSemanticSummaryOutput(
+                  rawSummary,
+                  plan.knownRefs,
+                );
+                if (validatedSummary.ok) {
+                  const applied = applySemanticSummaryToMessages({
+                    deterministicPlan: plan,
+                    summary: validatedSummary.value,
+                    pendingQuestions: deterministicPendingQuestions,
+                    removableGroupIds: new Set(removableGroups.map((g) => g.id)),
+                    maxInputBytes: currentMaxInputBytes,
+                    systemPrompt,
+                    ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+                  });
+                  if (applied.applied) {
+                    messages = applied.messages;
+                    semanticSummaryStatus = "applied";
+                    compactionApplied = true;
+                  } else {
+                    semanticSummaryStatus = `discarded:${applied.reason}`;
+                  }
+                } else {
+                  semanticSummaryStatus = `invalid:${validatedSummary.reason}`;
+                }
+              } else {
+                semanticSummaryStatus = `stop:${summaryResult.stopReason}`;
+              }
+            } catch (err) {
+              if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+              semanticSummaryStatus = err instanceof AppError ? err.code : "failed";
+            } finally {
+              summaryScope.dispose();
+            }
+          } else {
+            semanticSummaryStatus = `skipped:${eligibility.reason}`;
+          }
         }
       }
     }
@@ -760,12 +912,13 @@ export async function runBoundedAgentLoop(options: {
       droppedGroups,
       cacheReadTokens: result.usage?.cacheRead ?? null,
       cacheWriteTokens: result.usage?.cacheWrite ?? null,
-      ...(compactionApplied
+      ...(compactionApplied || semanticSummaryStatus
         ? {
             compactionMode,
             ...(deduplicatedCount > 0 ? { deduplicatedCount } : {}),
             ...(excerptedCount > 0 ? { excerptedCount } : {}),
             ...(maskedCount > 0 ? { maskedCount } : {}),
+            ...(semanticSummaryStatus ? { semanticSummaryStatus } : {}),
           }
         : {}),
       ...(overflowRecoveredThisTurn ? { overflowRecovered: true } : {}),
