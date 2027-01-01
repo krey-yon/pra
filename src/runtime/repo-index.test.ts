@@ -272,5 +272,31 @@ test("symbol impact verification paginates beyond the first 220 lines", async ()
   });
   expect(readFile).toHaveBeenCalledWith("src/caller.ts", "head", 261, 520, expect.any(AbortSignal));
   expect(summary).toContain("deepCaller");
-  expect(summary).toContain("src/caller.ts");
+  expect(summary).toContain("src/caller.ts:261");
+});
+
+test("extractSymbolNames uses code-graph across languages and caps deduped results at 60", () => {
+  const pySource = [
+    "# def ignored_comment(): pass",
+    '"""',
+    "def ignored_docstring(): pass",
+    '"""',
+    "class Worker:",
+    "    async def process(self):",
+    "        return 1",
+    "def helper():",
+    "    return 2",
+  ].join("\n");
+  const pySymbols = extractSymbolNames(pySource, "src/worker.py");
+  expect(pySymbols).toEqual(expect.arrayContaining(["Worker", "process", "helper"]));
+  expect(pySymbols).not.toContain("ignored_comment");
+  expect(pySymbols).not.toContain("ignored_docstring");
+
+  const manyFunctions = Array.from(
+    { length: 75 },
+    (_, index) => `export function fn${index}() { return ${index}; }`,
+  ).join("\n");
+  const capped = extractSymbolNames(manyFunctions, "src/many.ts");
+  expect(capped).toHaveLength(60);
+  expect(new Set(capped).size).toBe(60);
 });

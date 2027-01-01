@@ -1,4 +1,5 @@
 import type { RepoToolGateway, SnapshotFile } from "../execution/contracts.ts";
+import { findSymbolReferencesInSource, tokenizeCode } from "./code-graph.ts";
 import { runWithConcurrency } from "./tools/budget.ts";
 import { resolveToolAllowlist } from "./tools/registry.ts";
 
@@ -49,23 +50,6 @@ function isTestPath(path: string): boolean {
   );
 }
 
-function usesHashComments(filePath?: string): boolean {
-  if (!filePath) return false;
-  const lower = filePath.toLowerCase();
-  const base = lower.slice(lower.lastIndexOf("/") + 1);
-  if (base === "dockerfile" || base.startsWith("dockerfile.")) return true;
-  return /\.(?:py|rb|sh|bash|yml|yaml|toml|dockerfile|pl|r)$/.test(base);
-}
-
-/** Strips single-line/block comments and quoted strings so call-site verification avoids false matches. */
-function stripCommentsAndStrings(source: string, filePath?: string): string {
-  let stripped = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
-  if (usesHashComments(filePath)) {
-    stripped = stripped.replace(/#[^\n]*/g, " ");
-  }
-  return stripped.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, " ");
-}
-
 /**
  * Verifies whether a candidate file genuinely imports, calls, instantiates, or references
  * `symbol` as a code token rather than appearing only in comments or string literals.
@@ -76,8 +60,9 @@ export function verifySymbolReferenceInCode(
   filePath?: string,
 ): boolean {
   if (!symbol || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(symbol)) return false;
-  const code = stripCommentsAndStrings(source, filePath);
-  return new RegExp(`\\b${symbol}\\b`).test(code);
+  return tokenizeCode(source, filePath).some(
+    (token) => token.kind === "ident" && token.value === symbol,
+  );
 }
 
 /**
@@ -160,26 +145,33 @@ export async function buildSymbolImpactSummary(options: {
   const symbols = extractChangedSymbols(files).slice(0, 12);
   if (symbols.length === 0) return "";
 
-  const fileTextCache = new Map<string, string | null>();
-  async function readCandidate(path: string): Promise<string | null> {
+  const fileTextCache = new Map<string, { text: string; truncated: boolean } | null>();
+  async function readCandidate(path: string): Promise<{ text: string; truncated: boolean } | null> {
     if (!canRead) return null;
     if (fileTextCache.has(path)) return fileTextCache.get(path) ?? null;
     try {
       const parts: string[] = [];
       let startLine = 1;
       let totalLines = Number.POSITIVE_INFINITY;
+      let readFailed = false;
       for (let page = 0; page < 16 && startLine <= totalLines; page++) {
         const res = await repoTools!.readFile(path, "head", startLine, startLine + 259, signal);
-        if (!res.ok) break;
+        if (!res.ok) {
+          readFailed = true;
+          break;
+        }
         totalLines = res.totalLines;
         const raw = res.rows.map((row) => row.text).join("\n");
         if (raw) parts.push(raw);
-        if (startLine + 259 > totalLines) break;
         startLine += 260;
+        if (startLine > totalLines) break;
       }
-      const joined = parts.length > 0 ? parts.join("\n") : null;
-      fileTextCache.set(path, joined);
-      return joined;
+      const entry =
+        parts.length > 0
+          ? { text: parts.join("\n"), truncated: readFailed || startLine <= totalLines }
+          : null;
+      fileTextCache.set(path, entry);
+      return entry;
     } catch {
       fileTextCache.set(path, null);
       return null;
@@ -197,25 +189,45 @@ export async function buildSymbolImpactSummary(options: {
         const matches = searchResult?.ok ? searchResult.items : [];
         const callers: string[] = [];
         const tests: string[] = [];
+        const seenCallerPaths = new Set<string>();
+        const seenTestPaths = new Set<string>();
         for (const m of matches.slice(0, 10)) {
           if (m.path === sym.filePath) continue;
-          // If snippet clearly shows call/import OR file content verifies token usage, accept it.
-          let verified = verifySymbolReferenceInCode(m.fragment, sym.name, m.path);
-          if (!verified) {
-            const fullHead = await readCandidate(m.path);
-            if (fullHead !== null) {
-              verified = verifySymbolReferenceInCode(fullHead, sym.name, m.path);
-            } else if (m.fragment.includes("matched repository index")) {
-              // GitHub search index match when contents unavailable: retain bounded candidate.
+          const isIndexStub = m.fragment.includes("matched repository index");
+          let verified = false;
+          let citation = m.path;
+          const fullHead = await readCandidate(m.path);
+          if (fullHead !== null) {
+            const refs = findSymbolReferencesInSource(m.path, fullHead.text, sym.name, {
+              maxReferences: 2,
+            });
+            if (refs.length > 0) {
+              verified = true;
+              const best = refs.find((r) => r.kind !== "import") ?? refs[0]!;
+              citation = best.callerSymbol
+                ? `${m.path}:${best.line} (${best.callerSymbol})`
+                : `${m.path}:${best.line}`;
+            } else if (
+              fullHead.truncated &&
+              verifySymbolReferenceInCode(m.fragment, sym.name, m.path)
+            ) {
               verified = true;
             }
+          } else if (verifySymbolReferenceInCode(m.fragment, sym.name, m.path) || isIndexStub) {
+            verified = true;
           }
           if (!verified) continue;
 
           if (isTestPath(m.path)) {
-            if (!tests.includes(m.path)) tests.push(m.path);
+            if (!seenTestPaths.has(m.path)) {
+              seenTestPaths.add(m.path);
+              tests.push(citation);
+            }
           } else {
-            if (!callers.includes(m.path)) callers.push(m.path);
+            if (!seenCallerPaths.has(m.path)) {
+              seenCallerPaths.add(m.path);
+              callers.push(citation);
+            }
           }
         }
         if (callers.length > 0 || tests.length > 0) {

@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { extractCodeGraph, tokenizeCode } from "./code-graph.ts";
 
 export type RepoScope = {
   sourceHost: string;
@@ -77,8 +78,20 @@ export function shouldIndexPath(path: string): boolean {
   return dot !== -1 && indexableExtensions.has(base.slice(dot));
 }
 
-export function extractSymbolNames(content: string): string[] {
+export function extractSymbolNames(content: string, path?: string): string[] {
   const names: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string | undefined) => {
+    if (!name || seen.has(name) || names.length >= 60) return;
+    seen.add(name);
+    names.push(name);
+  };
+
+  for (const sym of extractCodeGraph(path ?? "file.ts", content).symbols) {
+    add(sym.name);
+    if (names.length >= 60) return names;
+  }
+
   const patterns = [
     /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]{1,60})\b/,
     /^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]{1,60})\b/,
@@ -90,14 +103,18 @@ export function extractSymbolNames(content: string): string[] {
     /^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]{1,60})\b/,
     /^\s*(?:public|private|protected|static|async|\s)*([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*\([^)]*\)\s*(?::\s*[^{]+)?\{/,
   ];
-  for (const rawLine of content.split("\n")) {
+  const activeLines = new Set(tokenizeCode(content, path).map((token) => token.line));
+  const rawLines = content.split("\n");
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    if (!activeLines.has(lineIdx + 1)) continue;
+    const rawLine = rawLines[lineIdx]!;
     const line = rawLine.trim();
     if (!line || line.startsWith("//") || line.startsWith("#")) continue;
     for (const pattern of patterns) {
       const match = pattern.exec(rawLine);
       const name = match?.[1];
       if (name && !["if", "for", "while", "switch", "catch", "return"].includes(name)) {
-        if (!names.includes(name)) names.push(name);
+        add(name);
         break;
       }
     }
@@ -122,7 +139,7 @@ export function buildCodeChunks(
     chunks.push({
       path,
       blobSha,
-      symbolNames: extractSymbolNames(text),
+      symbolNames: extractSymbolNames(text, path),
       startLine: start + 1,
       endLine: start + slice.length,
       content: text,
