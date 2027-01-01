@@ -12,6 +12,7 @@ import {
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
 import { enforceContextBudget, measureContextBytes } from "./context-budget.ts";
+import type { EvidenceLedger } from "./evidence-ledger.ts";
 import { reviewBudget } from "./model-budget.ts";
 import { roundCostUsd } from "./pricing.ts";
 import type { ModelUsage, RepoToolGateway, Snapshot } from "../execution/contracts.ts";
@@ -257,6 +258,8 @@ export async function runBoundedAgentLoop(options: {
   allowedTools?: ReadonlySet<string>;
   /** Run-scoped deadline and counters; defaults to this loop's deadline. */
   runBudget?: RunBudget;
+  /** Records delivered head-ref read_file line coverage before results enter context. */
+  evidenceLedger?: EvidenceLedger;
   /** Hard UTF-8 byte ceiling of the serialized context; defaults from the model window. */
   maxInputBytes?: number;
   trace?: Snapshot["trace"];
@@ -280,6 +283,7 @@ export async function runBoundedAgentLoop(options: {
     provider,
     modelId,
     repoTools,
+    evidenceLedger,
     trace,
     sessionId,
     cacheRetention = "short",
@@ -522,8 +526,11 @@ export async function runBoundedAgentLoop(options: {
             .filter((c) => c.type === "text")
             .map((c) => c.text)
             .join("\n");
-          if (outcome.ok && toolEvidence.length < 32) {
-            if (resultText) toolEvidence.push(sliceCodePoints(resultText, 4_000));
+          if (outcome.ok) {
+            evidenceLedger?.recordReadOutcome(outcome);
+            if (toolEvidence.length < 32 && resultText) {
+              toolEvidence.push(sliceCodePoints(resultText, 4_000));
+            }
           }
           messages.push(message);
         }

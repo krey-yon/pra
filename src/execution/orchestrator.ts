@@ -2,12 +2,15 @@ import { AppError } from "../errors/app-error.ts";
 import { logError, logInfo } from "../log/log.ts";
 import { evaluateHygieneGates, hasHygieneBypassKeyword } from "../runtime/hygiene-gates.ts";
 import { confidenceAtLeast, matchGlob, severityAtLeast } from "../runtime/repo-policy.ts";
+import { computeReviewVerdict } from "../runtime/verdict.ts";
 import { PublicationNotSent, PublicationRejected } from "./publication-error.ts";
 import type {
+  BudgetReservation,
   CheckAnnotation,
   CheckRunOutcome,
   Finding,
   GeneratedOutput,
+  PrMemoryContext,
   RepoPolicy,
   Run,
   RuntimeDependencies,
@@ -33,6 +36,41 @@ function runTag(run: RunLease["run"]): string {
 function safeDetail(error: unknown): string {
   if (!(error instanceof Error) || !error.message) return "";
   return error.message.replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
+async function closeCheckRunIfOpen(
+  deps: RuntimeDependencies,
+  run: Run,
+  outcome: CheckRunOutcome,
+): Promise<void> {
+  if (run.command !== "review" || !run.checkRunId || !deps.scm.publishCheckRun) return;
+  await deps.scm
+    .publishCheckRun(run, "completed", outcome, AbortSignal.timeout(10_000))
+    .catch(() => {});
+}
+
+async function finishAndCloseCheckRun(
+  store: ExecutionStore,
+  lease: RunLease,
+  deps: RuntimeDependencies,
+  status: "held" | "superseded" | "failed",
+  reason: string,
+  conclusion: CheckRunOutcome["conclusion"],
+  title?: string,
+  summary?: string,
+): Promise<void> {
+  await store.finish(lease, status, reason);
+  const defaultTitle =
+    conclusion === "cancelled"
+      ? "Review superseded"
+      : conclusion === "failure"
+        ? "Review failed"
+        : "Review held";
+  await closeCheckRunIfOpen(deps, lease.run, {
+    conclusion,
+    title: title ?? defaultTitle,
+    summary: summary ?? `Run ${status}: ${reason}.`,
+  });
 }
 
 /** One claim, persisted output, and at most one new remote publication per invocation. */
@@ -80,15 +118,21 @@ export async function executeRun(
     if (code !== "lease_lost") {
       try {
         const publication = await store.getPublication(lease.run.id);
-        if (error instanceof PublicationRejected)
+        if (error instanceof PublicationRejected) {
           await store.recordPublicationRejection(lease, error);
-        else if (error instanceof PublicationNotSent)
+          await closeCheckRunIfOpen(dependencies, lease.run, {
+            conclusion: "failure",
+            title: "Review failed",
+            summary: `Publication rejected: ${error.reason}.`,
+          });
+        } else if (error instanceof PublicationNotSent)
           await store.rejectPublication(lease, error.reason);
         else if (publication && publication.status !== "acknowledged")
           await store.recordReconciliation(lease, { kind: "error" });
         else if (["repository_disabled", "setup_incomplete"].includes(code))
-          await store.finish(lease, "held", code);
-        else if (permanentErrors.has(code)) await store.finish(lease, "failed", code);
+          await finishAndCloseCheckRun(store, lease, dependencies, "held", code, "neutral");
+        else if (permanentErrors.has(code))
+          await finishAndCloseCheckRun(store, lease, dependencies, "failed", code, "failure");
         else await store.releaseRun(lease, code);
       } catch {
         /* Ownership may have expired; never bypass its fence. */
@@ -225,7 +269,14 @@ async function performRun(
     }
   }
   if (run.output && run.headSha !== snapshot.headSha) {
-    await store.finish(lease, "superseded", "prepared_head_changed");
+    await finishAndCloseCheckRun(
+      store,
+      lease,
+      deps,
+      "superseded",
+      "prepared_head_changed",
+      "cancelled",
+    );
     return;
   }
   const isDryRun = snapshot.repoPolicy?.dryRun === true;
@@ -244,7 +295,11 @@ async function performRun(
         ...(isDryRun ? { dryRun: true } : {}),
       });
     } else if (run.command === "review" && !isDryRun) {
-      await deps.scm.publishCheckRun?.(run, "in_progress", undefined, signal);
+      const checkRunId = await deps.scm.publishCheckRun?.(run, "in_progress", undefined, signal);
+      if (typeof checkRunId === "string" && checkRunId.trim()) {
+        run.checkRunId = checkRunId;
+        await store.setCheckRunId?.(lease, checkRunId).catch(() => {});
+      }
     }
     if (!run.output && deps.memory) {
       const feedback = await deps.memory.applyFeedback(run).catch(() => ({
@@ -263,12 +318,18 @@ async function performRun(
         snapshot.memory = await deps.memory.loadContext(run, snapshot.files).catch(() => ({
           prFindings: [],
           repoRules: [],
+          inventoryComplete: false,
         }));
       }
     }
     if (!run.output) {
-      const budget: { allowed: boolean; policy: "hold" | "fallback"; reason?: string } =
-        store.checkBudgetCap
+      const budget: BudgetReservation = store.reserveBudget
+        ? await store.reserveBudget(run).catch(() => ({
+            allowed: false,
+            policy: "hold" as const,
+            reason: "budget_check_unavailable",
+          }))
+        : store.checkBudgetCap
           ? await store.checkBudgetCap(run).catch(() => ({
               allowed: false,
               policy: "hold" as const,
@@ -276,12 +337,35 @@ async function performRun(
             }))
           : { allowed: true, policy: "hold" };
       if (!budget.allowed) {
-        await store.finish(lease, "held", budget.reason ?? "monthly_budget_exceeded");
+        await finishAndCloseCheckRun(
+          store,
+          lease,
+          deps,
+          "held",
+          budget.reason ?? "monthly_budget_exceeded",
+          "neutral",
+        );
         await flushTrace();
         return;
       }
+      const reservationId = budget.reservationId;
       const generationStartedAt = Date.now();
-      const generated = await deps.generation.generate(run, snapshot, signal);
+      let generated: GeneratedOutput;
+      try {
+        generated = await deps.generation.generate(run, snapshot, signal);
+      } catch (error) {
+        if (reservationId) {
+          if (error instanceof AppError && error.code === "model_aborted") {
+            await store.releaseBudget?.(reservationId).catch(() => {});
+          } else {
+            await store.settleBudget?.(reservationId, null).catch(() => {});
+          }
+        }
+        throw error;
+      }
+      if (reservationId) {
+        await store.settleBudget?.(reservationId, generated.usage?.costUsd ?? 0).catch(() => {});
+      }
       emitStage("generation", generationStartedAt, {
         findings: generated.findings.length,
         annotations: generated.annotationFindings?.length ?? 0,
@@ -308,11 +392,25 @@ async function performRun(
   }
   const head = await deps.scm.currentHead(run, signal);
   if (!head.open || head.headSha !== run.headSha || (head.isFork && !run.approvedBy)) {
-    await store.finish(lease, "superseded", "publication_head_changed");
+    await finishAndCloseCheckRun(
+      store,
+      lease,
+      deps,
+      "superseded",
+      "publication_head_changed",
+      "cancelled",
+    );
     return;
   }
   if (!(await deps.scm.canExecute(run, signal))) {
-    await store.finish(lease, "held", "publication_permission_revoked");
+    await finishAndCloseCheckRun(
+      store,
+      lease,
+      deps,
+      "held",
+      "publication_permission_revoked",
+      "neutral",
+    );
     return;
   }
   signal.throwIfAborted();
@@ -325,6 +423,23 @@ async function performRun(
   emitStage("publication", publishStartedAt, { command: run.command });
   await flushTrace();
   await store.acknowledge(lease, externalId);
+  if (
+    run.command === "review" &&
+    run.output?.verdict?.decision === "approve" &&
+    deps.scm.dismissReview
+  ) {
+    const postHead = await deps.scm.currentHead(run, signal).catch(() => null);
+    if (!postHead || !postHead.open || postHead.headSha !== run.headSha) {
+      await deps.scm
+        .dismissReview(
+          run,
+          externalId,
+          "HEAD moved or PR closed during approval; approval dismissed.",
+          signal,
+        )
+        .catch(() => {});
+    }
+  }
   logInfo(`run_completed:${runTag(run)}:findings=${run.output?.findings.length ?? 0}`);
   if (run.command === "review" && deps.memory && run.output && run.headSha) {
     const recorded = await deps.memory
@@ -367,7 +482,7 @@ async function performRun(
     await deps.scm.publishCheckRun?.(
       run,
       "completed",
-      buildCheckRunOutcome(run.output, snapshot.repoPolicy),
+      buildCheckRunOutcome(run.output, snapshot.repoPolicy, snapshot.memory),
       signal,
     );
   }
@@ -409,6 +524,7 @@ export function policyHoldReason(run: Run, snapshot: Snapshot): string | null {
 export function buildCheckRunOutcome(
   output: GeneratedOutput,
   policy?: RepoPolicy,
+  memory?: PrMemoryContext,
 ): CheckRunOutcome {
   const failOn = policy?.failOnSeverity ?? "none";
   const minConfidence = policy?.minConfidence ?? "low";
@@ -439,12 +555,24 @@ export function buildCheckRunOutcome(
           : "No findings";
   const title = `${baseTitle}${hygieneTag}${signalTag}`;
 
-  const conclusion: CheckRunOutcome["conclusion"] =
-    blockingFindings.length > 0 || hygieneFailures.length > 0
-      ? "failure"
-      : output.partial
-        ? "neutral"
-        : "success";
+  const inventoryComplete = memory?.inventoryComplete ?? true;
+  const verdict = output.verdict
+    ? undefined
+    : computeReviewVerdict({
+        findings: outcomeFindings,
+        annotationFindings: output.annotationFindings,
+        priorFindings: memory?.prFindings,
+        hygiene: output.hygiene,
+        partial: output.partial,
+        degradedVerification: output.degradedVerification,
+        inventoryComplete,
+        policy,
+      });
+  const conclusion: CheckRunOutcome["conclusion"] = output.verdict
+    ? !inventoryComplete && output.verdict.checkConclusion === "success"
+      ? "neutral"
+      : output.verdict.checkConclusion
+    : verdict!.checkConclusion;
 
   const hygieneLines = hygieneFailures.map(
     (c) => `- **Hygiene failed**: **${c.label}** — ${c.detail}`,

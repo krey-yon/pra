@@ -14,6 +14,7 @@ import type {
 } from "../execution/contracts.ts";
 import { logInfo } from "../log/log.ts";
 import { computeUsageCostUsd, runBoundedAgentLoop } from "./agent-loop.ts";
+import type { EvidenceLedger } from "./evidence-ledger.ts";
 import { extractJsonObject, isContiguousHunkSpan } from "./line-anchor.ts";
 import { computeFindingContentIdentity, fingerprintFinding } from "./memory.ts";
 import { buildVerifySystemPrompt } from "./prompts.ts";
@@ -212,6 +213,7 @@ export function verifyCitationsDeterministically(
   findings: readonly Finding[],
   snapshot: Snapshot,
   toolEvidence: readonly string[] = [],
+  evidenceLedger?: EvidenceLedger,
 ): { findings: Finding[]; droppedCount: number } {
   const knownFiles = new Set(snapshot.files.map((f) => f.path));
   const sharedToolCorpus = `${toolEvidence.join("\n")}\n${snapshot.impactSummary ?? ""}`;
@@ -242,6 +244,14 @@ export function verifyCitationsDeterministically(
 
     const sanitized = sanitizeSuggestionFences(finding.body, finding, snapshot);
     kept.push(sanitized.stripped ? { ...finding, body: sanitized.body } : finding);
+  }
+
+  if (evidenceLedger) {
+    const assertion = evidenceLedger.assertFindingsHaveEvidence(kept);
+    return {
+      findings: assertion.verified,
+      droppedCount: droppedCount + assertion.rejected.length,
+    };
   }
 
   return { findings: kept, droppedCount };
@@ -523,6 +533,7 @@ export async function reflectOnFindings(options: {
   utilityModel?: Model<Api>;
   utilityComplete?: CompleteFn;
   runBudget?: RunBudget;
+  evidenceLedger?: EvidenceLedger;
   sessionId?: string;
   signal: AbortSignal;
 }): Promise<{
@@ -638,6 +649,7 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
           repoTools,
           allowedTools,
           runBudget: options.runBudget,
+          ...(options.evidenceLedger ? { evidenceLedger: options.evidenceLedger } : {}),
           trace,
           sessionId: verifierSessionId,
           cacheRetention: "short",

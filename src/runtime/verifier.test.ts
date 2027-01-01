@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import type { AssistantMessage, Model, ToolCall } from "@earendil-works/pi-ai";
 import type { Snapshot } from "../execution/contracts.ts";
 import { buildCheckRunOutcome } from "../execution/orchestrator.ts";
+import { EvidenceLedger } from "./evidence-ledger.ts";
 import { confidenceAtLeast, parseRepoPolicyYaml } from "./repo-policy.ts";
 import { reflectOnFindings, verifyCitationsDeterministically } from "./verifier.ts";
 
@@ -425,4 +426,137 @@ test("verifyCitationsDeterministically ignores backticked API URL paths and unkn
   expect(res.droppedCount).toBe(1);
   expect(res.findings).toHaveLength(1);
   expect(res.findings[0]?.body).toContain("api/v1/users.json");
+});
+
+test("verifyCitationsDeterministically enforces EvidenceLedger coverage independent of verifyFindings", () => {
+  const ledger = new EvidenceLedger(snapshot.headSha);
+  ledger.recordDiffFiles(snapshot.files, snapshot.headSha);
+
+  const res = verifyCitationsDeterministically(
+    [
+      {
+        path: "src/a.ts",
+        line: 1,
+        severity: "high",
+        body: "Missing guard on changed line.",
+      },
+      {
+        path: "src/b.ts",
+        line: 10,
+        severity: "medium",
+        anchorScope: "file",
+        body: "Out-of-diff finding without delivered head read.",
+      },
+      {
+        path: "src/a.ts",
+        line: 1,
+        severity: "low",
+        body: "See caller in src/c.ts:5 which was never read.",
+      },
+    ],
+    {
+      ...snapshot,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+    },
+    ["src/b.ts listed by search_code"],
+    ledger,
+  );
+
+  expect(res.droppedCount).toBe(2);
+  expect(res.findings).toEqual([
+    {
+      path: "src/a.ts",
+      line: 1,
+      severity: "high",
+      body: "Missing guard on changed line.",
+    },
+  ]);
+});
+
+test("reflectOnFindings records verifier read_file outcomes into evidenceLedger", async () => {
+  const ledger = new EvidenceLedger("head-sha");
+  const readFile = vi.fn(async () => ({
+    ok: true as const,
+    path: "src/extra.ts",
+    ref: "head" as const,
+    refSha: "head-sha",
+    snapshotId: "head:head-sha",
+    totalLines: 10,
+    startLine: 7,
+    endLine: 7,
+    rows: [{ line: 7, text: "if (!ok) throw new Error('boom');" }],
+    truncated: true,
+  }));
+  const complete = vi
+    .fn()
+    .mockResolvedValueOnce(
+      assistant(
+        [
+          {
+            type: "toolCall",
+            id: "verify-read-1",
+            name: "read_file",
+            arguments: { path: "src/extra.ts", ref: "head", startLine: 7, endLine: 7 },
+          },
+        ],
+        "toolUse",
+      ),
+    )
+    .mockResolvedValueOnce(
+      assistant([
+        {
+          type: "text",
+          text: JSON.stringify({
+            decisions: [
+              {
+                index: 0,
+                keep: true,
+                evidence_status: "confirmed",
+                trigger_condition: "Throws on empty input",
+                confidence: "high",
+              },
+            ],
+          }),
+        },
+      ]),
+    );
+
+  const result = await reflectOnFindings({
+    findings: [{ path: "src/a.ts", line: 1, body: "Missing guard", severity: "medium" }],
+    snapshot: {
+      ...snapshot,
+      headSha: "head-sha",
+      repoTools: {
+        readFile,
+        searchCode: vi.fn(async () => ({
+          ok: true as const,
+          items: [],
+          completeness: {
+            status: "unknown" as const,
+            reason: "gateway_does_not_report_completeness",
+          },
+        })),
+        listDirectory: vi.fn(async () => ({
+          ok: true as const,
+          path: "",
+          ref: "head" as const,
+          refSha: "head-sha",
+          snapshotId: "head:head-sha",
+          entries: [],
+          completeness: {
+            status: "unknown" as const,
+            reason: "gateway_does_not_report_completeness",
+          },
+        })),
+      },
+    },
+    evidenceLedger: ledger,
+    model,
+    complete,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(result.status).toBe("applied");
+  expect(readFile).toHaveBeenCalledTimes(1);
+  expect(ledger.covers("src/extra.ts", 7)).toEqual({ ok: true });
 });

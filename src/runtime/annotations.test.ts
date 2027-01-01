@@ -179,12 +179,28 @@ test("generation publishes tool-verified out-of-diff findings as annotations", a
     trustedInstructions: "",
     impactSummary: "- `callBroken` (src/caller.ts) | callers: src/caller.ts",
     repoTools: {
-      readFile: vi.fn(async (): Promise<RepoReadResult> => ({
-        ok: false,
-        code: "not_found",
-        message: "missing",
-        retryable: false,
-      })),
+      readFile: vi.fn(async (path, ref): Promise<RepoReadResult> => {
+        if (path === "src/caller.ts" && ref === "head") {
+          return {
+            ok: true,
+            path: "src/caller.ts",
+            ref: "head",
+            refSha: "head",
+            snapshotId: "head:head",
+            totalLines: 10,
+            startLine: 1,
+            endLine: 10,
+            rows: [{ line: 7, text: "callBroken(input.value);" }],
+            truncated: false,
+          };
+        }
+        return {
+          ok: false,
+          code: "not_found",
+          message: "missing",
+          retryable: false,
+        };
+      }),
       searchCode: vi.fn(async (): Promise<RepoSearchResult> => ({
         ok: true,
         items: [],
@@ -204,8 +220,28 @@ test("generation publishes tool-verified out-of-diff findings as annotations", a
   let call = 0;
   const complete = vi.fn(async () => {
     call++;
+    if (call === 1) {
+      return {
+        role: "assistant",
+        api: "openai-completions",
+        provider: "custom",
+        model: "fixture-model",
+        responseModel: "fixture-model",
+        content: [
+          {
+            type: "toolCall",
+            id: "read-caller-1",
+            name: "read_file",
+            arguments: { path: "src/caller.ts", ref: "head", startLine: 1, endLine: 10 },
+          },
+        ],
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+        usage: undefined,
+      } as unknown as AssistantMessage;
+    }
     const text =
-      call === 1
+      call === 2
         ? JSON.stringify({
             summary: "Summary",
             findings: [

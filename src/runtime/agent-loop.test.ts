@@ -9,6 +9,7 @@ import type {
 } from "../execution/contracts.ts";
 import { runBoundedAgentLoop } from "./agent-loop.ts";
 import { measureContextBytes } from "./context-budget.ts";
+import { EvidenceLedger } from "./evidence-ledger.ts";
 import { createRunBudget } from "./tools/budget.ts";
 
 const model = {
@@ -404,6 +405,106 @@ test("invalid and failed attempts count toward the six-call budget", async () =>
     expect((r as { isError: boolean }).isError).toBe(true);
     expect(toolResultText(r)).toContain("budget_exhausted");
   }
+});
+
+test("evidenceLedger records delivered head read_file rows, excludes clamped lines, and ignores base or mismatched refSha", async () => {
+  const ledger = new EvidenceLedger("head-sha");
+  const gateway = makeGateway({
+    readFile: vi.fn(async (path, ref) => {
+      if (path === "src/head.ts") {
+        return {
+          ok: true as const,
+          path,
+          ref: "head" as const,
+          refSha: "head-sha",
+          snapshotId: "head:head-sha",
+          totalLines: 3,
+          startLine: 1,
+          endLine: 3,
+          rows: [
+            { line: 1, text: "const a = 1;" },
+            { line: 2, text: "x".repeat(2_000) },
+            { line: 3, text: "const c = 3;" },
+          ],
+          truncated: false,
+          clampedLines: [2],
+        };
+      }
+      if (path === "src/base.ts") {
+        return {
+          ok: true as const,
+          path,
+          ref: ref ?? "base",
+          refSha: "base-sha",
+          snapshotId: "base:base-sha",
+          totalLines: 2,
+          startLine: 1,
+          endLine: 2,
+          rows: [
+            { line: 1, text: "base 1" },
+            { line: 2, text: "base 2" },
+          ],
+          truncated: false,
+        };
+      }
+      return {
+        ok: true as const,
+        path,
+        ref: "head" as const,
+        refSha: "other-head-sha",
+        snapshotId: "head:other-head-sha",
+        totalLines: 2,
+        startLine: 1,
+        endLine: 2,
+        rows: [
+          { line: 1, text: "stale 1" },
+          { line: 2, text: "stale 2" },
+        ],
+        truncated: false,
+      };
+    }),
+  });
+
+  let turn = 0;
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return assistant(
+        [
+          { type: "toolCall", id: "tc-head", name: "read_file", arguments: { path: "src/head.ts", ref: "head" } },
+          { type: "toolCall", id: "tc-base", name: "read_file", arguments: { path: "src/base.ts", ref: "base" } },
+          { type: "toolCall", id: "tc-stale", name: "read_file", arguments: { path: "src/stale.ts", ref: "head" } },
+        ],
+        "toolUse",
+      );
+    }
+    return assistant([{ type: "text", text: "done" }], "stop");
+  });
+
+  await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: gateway,
+    evidenceLedger: ledger,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(ledger.covers("src/head.ts", 1)).toEqual({ ok: true });
+  expect(ledger.covers("src/head.ts", 2)).toEqual({
+    ok: false,
+    reason: "clamped_line",
+    missingRange: [2, 2],
+  });
+  expect(ledger.covers("src/head.ts", 3)).toEqual({ ok: true });
+  expect(ledger.covers("src/base.ts", 1)).toMatchObject({ ok: false, reason: "no_evidence" });
+  expect(ledger.covers("src/stale.ts", 1)).toMatchObject({ ok: false, reason: "no_evidence" });
 });
 
 test("tools disabled: a tool-use response is invalid output", async () => {
@@ -865,4 +966,104 @@ test("read_file calls run concurrently in batches of up to 3 while preserving or
     expect((r as { isError: boolean }).isError).toBe(true);
     expect(toolResultText(r)).toContain("budget_exhausted");
   }
+});
+
+test("evidenceLedger records delivered head read_file rows, excludes clamped lines, and ignores base or mismatched refSha", async () => {
+  const ledger = new EvidenceLedger("head-sha");
+  const gateway = makeGateway({
+    readFile: vi.fn(async (path, ref) => {
+      if (path === "src/head.ts") {
+        return {
+          ok: true as const,
+          path,
+          ref: "head" as const,
+          refSha: "head-sha",
+          snapshotId: "head:head-sha",
+          totalLines: 3,
+          startLine: 1,
+          endLine: 3,
+          rows: [
+            { line: 1, text: "const a = 1;" },
+            { line: 2, text: "x".repeat(2_000) },
+            { line: 3, text: "const c = 3;" },
+          ],
+          truncated: false,
+          clampedLines: [2],
+        };
+      }
+      if (path === "src/base.ts") {
+        return {
+          ok: true as const,
+          path,
+          ref: ref ?? "base",
+          refSha: "base-sha",
+          snapshotId: "base:base-sha",
+          totalLines: 2,
+          startLine: 1,
+          endLine: 2,
+          rows: [
+            { line: 1, text: "base 1" },
+            { line: 2, text: "base 2" },
+          ],
+          truncated: false,
+        };
+      }
+      return {
+        ok: true as const,
+        path,
+        ref: "head" as const,
+        refSha: "other-head-sha",
+        snapshotId: "head:other-head-sha",
+        totalLines: 2,
+        startLine: 1,
+        endLine: 2,
+        rows: [
+          { line: 1, text: "stale 1" },
+          { line: 2, text: "stale 2" },
+        ],
+        truncated: false,
+      };
+    }),
+  });
+
+  let turn = 0;
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return assistant(
+        [
+          { type: "toolCall", id: "tc-head", name: "read_file", arguments: { path: "src/head.ts", ref: "head" } },
+          { type: "toolCall", id: "tc-base", name: "read_file", arguments: { path: "src/base.ts", ref: "base" } },
+          { type: "toolCall", id: "tc-stale", name: "read_file", arguments: { path: "src/stale.ts", ref: "head" } },
+        ],
+        "toolUse",
+      );
+    }
+    return assistant([{ type: "text", text: "done" }], "stop");
+  });
+
+  await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: gateway,
+    evidenceLedger: ledger,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(ledger.covers("src/head.ts", 1)).toEqual({ ok: true });
+  expect(ledger.covers("src/head.ts", 2)).toEqual({
+    ok: false,
+    reason: "clamped_line",
+    missingRange: [2, 2],
+  });
+  expect(ledger.covers("src/head.ts", 3)).toEqual({ ok: true });
+  expect(ledger.covers("src/base.ts", 1)).toMatchObject({ ok: false, reason: "no_evidence" });
+  expect(ledger.covers("src/stale.ts", 1)).toMatchObject({ ok: false, reason: "no_evidence" });
 });

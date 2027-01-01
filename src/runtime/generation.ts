@@ -28,8 +28,10 @@ import { mergeUsage, runBoundedAgentLoop } from "./agent-loop.ts";
 import { endpoint, invalid, type ModelConfig } from "./config.ts";
 import { generatePrDiagram } from "./diagram/generator.ts";
 import { buildTestContextSummary, groupFilesForReview } from "./diff-context.ts";
+import { EvidenceLedger } from "./evidence-ledger.ts";
 import {
   cleanHtmlComments,
+  formatCommentableRanges,
   parseAndAnchorReview,
   partitionFindingsByAnchor,
 } from "./line-anchor.ts";
@@ -59,6 +61,7 @@ import {
   selectPublications,
   verifyCitationsDeterministically,
 } from "./verifier.ts";
+import { computeReviewVerdict } from "./verdict.ts";
 
 export type Completion = (
   model: Model<Api>,
@@ -453,6 +456,8 @@ async function generateReview(options: {
   const bundleSummaries: string[] = [];
   const rawFindings: Finding[] = [];
   const collectedEvidence: string[] = [];
+  const evidenceLedger = new EvidenceLedger(snapshot.headSha);
+  evidenceLedger.recordDiffFiles(snapshot.files, snapshot.headSha);
   let partial = snapshot.partial || omittedBundles;
   let totalUsage: ModelUsage | null = null;
 
@@ -490,6 +495,7 @@ async function generateReview(options: {
       maxTokens,
       compactionThresholdBytes,
       maxFindings: policy.maxFindings,
+      evidenceLedger,
       runBudget,
       signal,
     });
@@ -502,7 +508,12 @@ async function generateReview(options: {
 
   let { findings } = filterFindings(rawFindings, snapshot, policy);
   if (findings.length > 0) {
-    findings = verifyCitationsDeterministically(findings, snapshot, collectedEvidence).findings;
+    findings = verifyCitationsDeterministically(
+      findings,
+      snapshot,
+      collectedEvidence,
+      evidenceLedger,
+    ).findings;
   }
 
   let verificationStatus: GeneratedOutput["verificationStatus"];
@@ -518,6 +529,7 @@ async function generateReview(options: {
         ? { utilityModel: options.utility.model, utilityComplete: options.utility.complete }
         : {}),
       runBudget,
+      evidenceLedger,
       sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}:verify`,
       signal,
     });
@@ -564,6 +576,18 @@ async function generateReview(options: {
     renderOptions.describeMode = policy.describeMode;
   }
   const hygiene = evaluateHygieneGates(snapshot, policy);
+  const verdict = computeReviewVerdict({
+    findings: inlineCandidates,
+    annotationFindings,
+    priorFindings: snapshot.memory?.prFindings,
+    hygiene,
+    partial,
+    degradedVerification,
+    inventoryComplete: snapshot.memory?.inventoryComplete ?? true,
+    headSha: snapshot.headSha,
+    reviewedHeadSha: snapshot.headSha,
+    policy,
+  });
 
   return {
     body,
@@ -571,6 +595,7 @@ async function generateReview(options: {
     observations,
     partial,
     usage: totalUsage,
+    verdict,
     ...(verificationStatus ? { verificationStatus } : {}),
     ...(degradedVerification ? { degradedVerification: true } : {}),
     ...(annotationFindings.length ? { annotationFindings } : {}),
@@ -607,6 +632,7 @@ async function runAndAnchorBundle(options: {
   maxTokens: number;
   compactionThresholdBytes: number;
   maxFindings: number;
+  evidenceLedger: EvidenceLedger;
   runBudget: RunBudget;
   signal: AbortSignal;
 }): Promise<BundleRunResult> {
@@ -628,6 +654,7 @@ async function runAndAnchorBundle(options: {
     maxTokens,
     compactionThresholdBytes,
     maxFindings,
+    evidenceLedger,
     runBudget,
     signal,
   } = options;
@@ -675,6 +702,7 @@ async function runAndAnchorBundle(options: {
       repoPolicy: snapshot.repoPolicy,
     }),
     runBudget,
+    evidenceLedger,
     maxInputBytes: budget,
     trace: snapshot.trace,
     sessionId,
@@ -685,61 +713,72 @@ async function runAndAnchorBundle(options: {
   const anchorFiles = bundleFiles.length === 0 ? [] : packed.includedFiles;
   let usage = res.usage;
 
+  let parsed: { body: string; findings: Finding[] } | null = null;
+  let errorReason: string | null = null;
   try {
-    const parsed = validateAndAnchorReview(
+    parsed = validateAndAnchorReview(
       res.text,
       anchorFiles,
       maxFindings,
       false,
       allowOutOfDiff,
     );
-    return {
-      body: parsed.body,
-      findings: parsed.findings,
-      partial: packed.partial,
-      usage,
-      toolEvidence: res.toolEvidence,
-    };
   } catch (err) {
     if (!(err instanceof AppError) || err.code !== "invalid_model_output") {
       throw err;
     }
-
-    const repair = await runRepairTurn({
-      model,
-      complete,
-      systemPrompt,
-      initialUserPrompt: packed.text,
-      priorAssistantText: res.text,
-      errorReason: err.message,
-      anchorFiles,
-      toolEvidence: res.toolEvidence,
-      maxTokens,
-      provider: config.provider,
-      modelId: config.modelId,
-      sessionId,
-      cacheRetention: "short",
-      runBudget,
-      maxInputBytes: budget,
-      signal,
-    });
-    usage = addUsage(usage, repair.usage);
-
-    const parsed = validateAndAnchorReview(
-      repair.text,
-      anchorFiles,
-      maxFindings,
-      allowPartialDropOnRepair,
-      allowOutOfDiff,
-    );
-    return {
-      body: parsed.body,
-      findings: parsed.findings,
-      partial: packed.partial,
-      usage,
-      toolEvidence: res.toolEvidence,
-    };
+    errorReason = err.message;
   }
+
+  if (parsed) {
+    const evidenceCheck = evidenceLedger.assertFindingsHaveEvidence(parsed.findings);
+    if (evidenceCheck.rejected.length === 0) {
+      return {
+        body: parsed.body,
+        findings: evidenceCheck.verified,
+        partial: packed.partial,
+        usage,
+        toolEvidence: res.toolEvidence,
+      };
+    }
+    errorReason = formatEvidenceRejectionError(evidenceCheck.rejected, evidenceLedger);
+  }
+
+  const repair = await runRepairTurn({
+    model,
+    complete,
+    systemPrompt,
+    initialUserPrompt: packed.text,
+    priorAssistantText: res.text,
+    errorReason: errorReason ?? "model output failed validation",
+    anchorFiles,
+    toolEvidence: res.toolEvidence,
+    maxTokens,
+    provider: config.provider,
+    modelId: config.modelId,
+    sessionId,
+    cacheRetention: "short",
+    runBudget,
+    maxInputBytes: budget,
+    signal,
+  });
+  usage = addUsage(usage, repair.usage);
+
+  const repaired = validateAndAnchorReview(
+    repair.text,
+    anchorFiles,
+    maxFindings,
+    allowPartialDropOnRepair,
+    allowOutOfDiff,
+  );
+  const verified = evidenceLedger.assertFindingsHaveEvidence(repaired.findings).verified;
+  return {
+    body: repaired.body,
+    findings: verified,
+    partial: packed.partial,
+    usage,
+    toolEvidence: res.toolEvidence,
+  };
 }
 
 function validateAndAnchorReview(
@@ -761,19 +800,30 @@ function validateAndAnchorReview(
   });
 }
 
+function formatEvidenceRejectionError(
+  rejected: ReturnType<EvidenceLedger["assertFindingsHaveEvidence"]>["rejected"],
+  evidenceLedger: EvidenceLedger,
+): string {
+  const reasons = rejected
+    .map(
+      ({ finding, reason, detail }) =>
+        `- ${finding.path}:${finding.line} (${reason}): ${detail}`,
+    )
+    .join("\n");
+  return [
+    "One or more findings lacked delivered head-ref evidence:",
+    reasons,
+    "",
+    "Delivered head-ref line coverage:",
+    evidenceLedger.formatDeliveredSummary(),
+  ].join("\n");
+}
+
 function formatAnchorHints(files: readonly SnapshotFile[]): string {
   if (files.length === 0) {
     return "No diff files are available; return an empty `findings` array (`[]`) with a concise `summary`.";
   }
-  return files
-    .slice(0, 20)
-    .map((f) => {
-      const hunkLines = f.hunkRightLines?.length ? f.hunkRightLines : f.changedLines;
-      const preview = hunkLines.slice(0, 40).join(", ");
-      const suffix = hunkLines.length > 40 ? ", ..." : "";
-      return `- ${f.path}: [${preview}${suffix}]`;
-    })
-    .join("\n");
+  return formatCommentableRanges(files);
 }
 
 async function runRepairTurn(options: {

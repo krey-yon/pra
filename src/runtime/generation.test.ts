@@ -963,3 +963,249 @@ test("runRepairTurn retains bounded toolEvidence excerpt gathered before repair"
   expect(complete).toHaveBeenCalledTimes(3);
   expect(JSON.stringify(calls[2]!.messages)).toContain("sentinelToken");
 });
+
+test("unverified out-of-diff finding triggers 1 bounded repair pass and drops if still unverified when verifyFindings is false", async () => {
+  const calls: Array<{ messages: unknown[] }> = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m, ctx) => {
+    calls.push({ messages: (ctx as { messages: unknown[] }).messages });
+    turn++;
+    if (turn === 1) {
+      return response(
+        JSON.stringify({
+          summary: "Initial review",
+          findings: [
+            { path: "src/other.ts", line: 42, body: "Unverified claim", severity: "high" },
+          ],
+        }),
+      );
+    }
+    return response(
+      JSON.stringify({
+        summary: "Repaired review",
+        findings: [
+          { path: "src/a.ts", line: 1, body: "Verified diff bug", severity: "medium" },
+          { path: "src/other.ts", line: 42, body: "Still unverified", severity: "high" },
+        ],
+      }),
+    );
+  });
+
+  const toolsSnapshot: Snapshot = {
+    ...snapshot,
+    repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+    repoTools: {
+      readFile: async () => ({
+        ok: false as const,
+        code: "not_found" as const,
+        message: "missing",
+        retryable: false,
+      }),
+      searchCode: async () => ({
+        ok: true as const,
+        items: [],
+        completeness: {
+          status: "unknown" as const,
+          reason: "gateway_does_not_report_completeness",
+        },
+      }),
+      listDirectory: async () => ({
+        ok: true as const,
+        path: "",
+        ref: "head" as const,
+        refSha: "head",
+        snapshotId: "head:head",
+        entries: [],
+        completeness: {
+          status: "unknown" as const,
+          reason: "gateway_does_not_report_completeness",
+        },
+      }),
+    },
+  };
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    toolsSnapshot,
+    AbortSignal.timeout(2_000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(output.body).toBe("Repaired review");
+  expect(output.findings).toEqual([
+    { path: "src/a.ts", line: 1, body: "Verified diff bug", severity: "medium" },
+  ]);
+  const repairPrompt = JSON.stringify(calls[1]!.messages);
+  expect(repairPrompt).toContain("- src/other.ts:42 (no_evidence):");
+  expect(repairPrompt).toContain("Delivered head-ref line coverage:");
+  expect(repairPrompt).toContain("- src/a.ts: [1]");
+
+  // Invalid JSON on the evidence-repair turn must not trigger a second repair turn.
+  let brokenTurn = 0;
+  const brokenComplete = vi.fn(async () => {
+    brokenTurn++;
+    if (brokenTurn === 1) {
+      return response(
+        JSON.stringify({
+          summary: "Initial review",
+          findings: [{ path: "src/other.ts", line: 42, body: "Unverified", severity: "high" }],
+        }),
+      );
+    }
+    return response("{not-json");
+  });
+  await expect(
+    createGeneration(config, brokenComplete).generate(run, toolsSnapshot, AbortSignal.timeout(2_000)),
+  ).rejects.toMatchObject({ code: "invalid_model_output" });
+  expect(brokenComplete).toHaveBeenCalledTimes(2);
+});
+
+test("generate attaches canonical verdict for blocking, out-of-diff, partial, degraded, and incomplete inventory", async () => {
+  const highPolicy = parseRepoPolicyYaml("fail_on: high\nverify_findings: false");
+
+  // 1. Blocking finding in diff.
+  const blocking = await createGeneration(config, async () =>
+    response(
+      JSON.stringify({
+        summary: "Found bug",
+        findings: [{ path: "src/a.ts", line: 1, body: "Auth bypass", severity: "high" }],
+      }),
+    ),
+  ).generate(run, { ...snapshot, repoPolicy: highPolicy }, AbortSignal.timeout(1_000));
+  expect(blocking.verdict).toMatchObject({
+    decision: "request_changes",
+    checkConclusion: "failure",
+    exitCode: 1,
+    blockingCount: 1,
+    openPriorBlockingCount: 0,
+  });
+
+  // 2. Verified out-of-diff blocking finding is counted once (not double-counted).
+  let toolTurn = 0;
+  const outOfDiffBlocking = await createGeneration(config, async () => {
+    toolTurn++;
+    if (toolTurn === 1) {
+      return {
+        role: "assistant",
+        api: "openai-completions",
+        provider: "custom",
+        model: "fixture-model",
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+        usage: {
+          input: 10,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        content: [
+          { type: "toolCall", id: "t-ood", name: "read_file", arguments: { path: "src/other.ts", startLine: 5, endLine: 5 } },
+        ],
+      } as AssistantMessage;
+    }
+    return response(
+      JSON.stringify({
+        summary: "Out-of-diff bug",
+        findings: [{ path: "src/other.ts", line: 5, body: "Bad caller", severity: "high" }],
+      }),
+    );
+  }).generate(
+    run,
+    {
+      ...snapshot,
+      repoPolicy: highPolicy,
+      repoTools: {
+        readFile: async (path) => ({
+          ok: true as const,
+          path,
+          ref: "head" as const,
+          refSha: "head",
+          snapshotId: "head:head",
+          totalLines: 10,
+          startLine: 5,
+          endLine: 5,
+          rows: [{ line: 5, text: "callUnsafe();" }],
+          truncated: false,
+        }),
+        searchCode: async () => ({
+          ok: true as const,
+          items: [],
+          completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+        }),
+        listDirectory: async () => ({
+          ok: true as const,
+          path: "",
+          ref: "head" as const,
+          refSha: "head",
+          snapshotId: "head:head",
+          entries: [],
+          completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+        }),
+      },
+    },
+    AbortSignal.timeout(2_000),
+  );
+  expect(outOfDiffBlocking.verdict).toMatchObject({
+    decision: "request_changes",
+    checkConclusion: "failure",
+    exitCode: 1,
+    blockingCount: 1,
+  });
+
+  // 3. Partial review with no blocking findings.
+  const partialOut = await createGeneration(config, async () =>
+    response(JSON.stringify({ summary: "Partial clean", findings: [] })),
+  ).generate(run, { ...snapshot, partial: true, repoPolicy: highPolicy }, AbortSignal.timeout(1_000));
+  expect(partialOut.verdict).toMatchObject({
+    decision: "comment",
+    checkConclusion: "neutral",
+    exitCode: 0,
+  });
+
+  // 4. Degraded verification with no blocking findings.
+  const degradedOut = await createGeneration(
+    config,
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(
+          JSON.stringify({
+            summary: "Advisory",
+            findings: [{ path: "src/a.ts", line: 1, body: "Minor nit", severity: "low" }],
+          }),
+        ),
+      )
+      .mockResolvedValue(response("{bad-verifier-json")),
+  ).generate(
+    run,
+    { ...snapshot, repoPolicy: parseRepoPolicyYaml("fail_on: high\nverify_findings: true") },
+    AbortSignal.timeout(1_000),
+  );
+  expect(degradedOut.degradedVerification).toBe(true);
+  expect(degradedOut.verdict).toMatchObject({
+    decision: "comment",
+    checkConclusion: "neutral",
+    exitCode: 0,
+  });
+
+  // 5. Incomplete memory inventory.
+  const incompleteInventory = await createGeneration(config, async () =>
+    response(JSON.stringify({ summary: "Clean diff", findings: [] })),
+  ).generate(
+    run,
+    {
+      ...snapshot,
+      repoPolicy: highPolicy,
+      memory: { repoRules: [], prFindings: [], inventoryComplete: false },
+    },
+    AbortSignal.timeout(1_000),
+  );
+  expect(incompleteInventory.verdict).toMatchObject({
+    decision: "comment",
+    checkConclusion: "neutral",
+    exitCode: 0,
+  });
+  expect(incompleteInventory.verdict?.reasons).toContain("Prior finding inventory is incomplete.");
+});

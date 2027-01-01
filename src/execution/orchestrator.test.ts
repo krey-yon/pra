@@ -934,7 +934,7 @@ test("orchestrator calls recordReview before linkFindingThread and keeps resolve
   expect(order.indexOf("linkFindingThread")).toBeGreaterThan(order.indexOf("recordReview"));
 });
 
-test("executeRun recovers from malformed JSON via 1-turn repair and snaps off-by-2 line before publishing", async () => {
+test("executeRun rejects off-by-2 line under exact anchoring and repairs it via 1-turn repair", async () => {
   const { store, run } = makeStore({
     id: "run-repair",
     sourceHost: "github.com",
@@ -977,7 +977,19 @@ test("executeRun recovers from malformed JSON via 1-turn repair and snaps off-by
   const complete = vi.fn(async () => {
     turn++;
     if (turn === 1) {
-      return makeAssistant("Here is my review: {malformed");
+      return makeAssistant(
+        JSON.stringify({
+          summary: "Initial review",
+          findings: [
+            {
+              path: "src/a.ts",
+              line: 13,
+              body: "Token check skips signature validation",
+              severity: "high",
+            },
+          ],
+        }),
+      );
     }
     return makeAssistant(
       JSON.stringify({
@@ -985,7 +997,7 @@ test("executeRun recovers from malformed JSON via 1-turn repair and snaps off-by
         findings: [
           {
             path: "src/a.ts",
-            line: 13,
+            line: 11,
             body: "Token check skips signature validation",
             severity: "high",
           },
@@ -1805,4 +1817,349 @@ hygiene:
     policy,
   );
   expect(passingOutcome.conclusion).toBe("success");
+});
+
+test("orchestrator persists checkRunId and closes Check Run on failed, held, and superseded exits", async () => {
+  // 1. Permanent failure (model_auth) closes Check Run as failure
+  const failed = makeStore(testRun("run-cr-fail"));
+  const setCheckRunIdFail = vi.fn(async (_l: RunLease, id: string) => {
+    failed.run.checkRunId = id;
+  });
+  (failed.store as unknown as Record<string, unknown>).setCheckRunId = setCheckRunIdFail;
+  const publishCheckRunFail = vi.fn<NonNullable<RuntimeDependencies["scm"]["publishCheckRun"]>>(
+    async (_run, status) => (status === "in_progress" ? "cr-fail-1" : undefined),
+  );
+  await expect(
+    executeRun(failed.store, "run-cr-fail", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish: vi.fn(async () => "never"),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+        publishCheckRun: publishCheckRunFail,
+      },
+      generation: {
+        generate: vi.fn(async () => {
+          throw new AppError("model_auth", "bad key");
+        }),
+      },
+    }),
+  ).rejects.toMatchObject({ code: "model_auth" });
+  expect(setCheckRunIdFail).toHaveBeenCalledWith(expect.anything(), "cr-fail-1");
+  expect(publishCheckRunFail).toHaveBeenCalledTimes(2);
+  expect(publishCheckRunFail.mock.calls[1]?.[1]).toBe("completed");
+  expect(publishCheckRunFail.mock.calls[1]?.[2]).toMatchObject({ conclusion: "failure" });
+
+  // 2. Held exit (budget exceeded after in_progress) closes Check Run as neutral
+  const held = makeStore(testRun("run-cr-held"));
+  const setCheckRunIdHeld = vi.fn(async (_l: RunLease, id: string) => {
+    held.run.checkRunId = id;
+  });
+  (held.store as unknown as Record<string, unknown>).setCheckRunId = setCheckRunIdHeld;
+  (held.store as unknown as Record<string, unknown>).reserveBudget = vi.fn(async () => ({
+    allowed: false,
+    policy: "hold" as const,
+    reason: "monthly_budget_exceeded",
+  }));
+  const publishCheckRunHeld = vi.fn<NonNullable<RuntimeDependencies["scm"]["publishCheckRun"]>>(
+    async (_run, status) => (status === "in_progress" ? "cr-held-1" : undefined),
+  );
+  await executeRun(held.store, "run-cr-held", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish: vi.fn(async () => "never"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      publishCheckRun: publishCheckRunHeld,
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "unused",
+        findings: [],
+        partial: false,
+        usage: null,
+      })),
+    },
+  });
+  expect(held.statuses).toContain("held:monthly_budget_exceeded");
+  expect(setCheckRunIdHeld).toHaveBeenCalledWith(expect.anything(), "cr-held-1");
+  expect(publishCheckRunHeld).toHaveBeenCalledTimes(2);
+  expect(publishCheckRunHeld.mock.calls[1]?.[2]).toMatchObject({ conclusion: "neutral" });
+
+  // 3. Superseded exit (head moved before publish) closes Check Run as cancelled
+  const superseded = makeStore(testRun("run-cr-sup"));
+  const setCheckRunIdSup = vi.fn(async (_l: RunLease, id: string) => {
+    superseded.run.checkRunId = id;
+  });
+  (superseded.store as unknown as Record<string, unknown>).setCheckRunId = setCheckRunIdSup;
+  const publishCheckRunSup = vi.fn<NonNullable<RuntimeDependencies["scm"]["publishCheckRun"]>>(
+    async (_run, status) => (status === "in_progress" ? "cr-sup-1" : undefined),
+  );
+  await executeRun(superseded.store, "run-cr-sup", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h2-moved", open: true, isFork: false })),
+      publish: vi.fn(async () => "never"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      publishCheckRun: publishCheckRunSup,
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "Review",
+        findings: [],
+        partial: false,
+        usage: null,
+      })),
+    },
+  });
+  expect(superseded.statuses).toContain("superseded:publication_head_changed");
+  expect(setCheckRunIdSup).toHaveBeenCalledWith(expect.anything(), "cr-sup-1");
+  expect(publishCheckRunSup).toHaveBeenCalledTimes(2);
+  expect(publishCheckRunSup.mock.calls[1]?.[2]).toMatchObject({ conclusion: "cancelled" });
+
+  // 4. Definite publication rejection closes Check Run as failure
+  const rejected = makeStore(testRun("run-cr-rej"));
+  const setCheckRunIdRej = vi.fn(async (_l: RunLease, id: string) => {
+    rejected.run.checkRunId = id;
+  });
+  (rejected.store as unknown as Record<string, unknown>).setCheckRunId = setCheckRunIdRej;
+  const publishCheckRunRej = vi.fn<NonNullable<RuntimeDependencies["scm"]["publishCheckRun"]>>(
+    async (_run, status) => (status === "in_progress" ? "cr-rej-1" : undefined),
+  );
+  await expect(
+    executeRun(rejected.store, "run-cr-rej", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish: vi.fn(async () => {
+          throw new PublicationRejected({
+            operation: "review_post",
+            status: 422,
+            reason: "invalid_anchor",
+            retry: "never",
+            outcome: "invalid_payload",
+          });
+        }),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+        publishCheckRun: publishCheckRunRej,
+      },
+      generation: {
+        generate: vi.fn(async () => ({
+          body: "Review",
+          findings: [],
+          partial: false,
+          usage: null,
+        })),
+      },
+    }),
+  ).rejects.toBeDefined();
+  expect(setCheckRunIdRej).toHaveBeenCalledWith(expect.anything(), "cr-rej-1");
+  expect(publishCheckRunRej).toHaveBeenCalledTimes(2);
+  expect(publishCheckRunRej.mock.calls[1]?.[2]).toMatchObject({ conclusion: "failure" });
+});
+
+test("orchestrator reserves, settles, and releases budget atomically around generation", async () => {
+  // 1. Success settles with actual costUsd
+  const ok = makeStore(testRun("run-res-ok"));
+  const reserveOk = vi.fn(async () => ({
+    allowed: true,
+    policy: "hold" as const,
+    reservationId: "res-1",
+  }));
+  const settleOk = vi.fn(async () => {});
+  const releaseOk = vi.fn(async () => {});
+  Object.assign(ok.store, {
+    reserveBudget: reserveOk,
+    settleBudget: settleOk,
+    releaseBudget: releaseOk,
+  });
+  await executeRun(ok.store, "run-res-ok", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-1"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "Review",
+        findings: [],
+        partial: false,
+        usage: {
+          provider: "custom",
+          model: "m",
+          resolvedModel: "m",
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.12,
+        },
+      })),
+    },
+  });
+  expect(reserveOk).toHaveBeenCalledTimes(1);
+  expect(settleOk).toHaveBeenCalledWith("res-1", 0.12);
+  expect(releaseOk).not.toHaveBeenCalled();
+
+  // 2. Non-abort generation failure settles with null (keeps conservative reserve)
+  const failed = makeStore(testRun("run-res-fail"));
+  const settleFail = vi.fn(async () => {});
+  const releaseFail = vi.fn(async () => {});
+  Object.assign(failed.store, {
+    reserveBudget: vi.fn(async () => ({
+      allowed: true,
+      policy: "hold" as const,
+      reservationId: "res-2",
+    })),
+    settleBudget: settleFail,
+    releaseBudget: releaseFail,
+  });
+  await expect(
+    executeRun(failed.store, "run-res-fail", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish: vi.fn(async () => "never"),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: {
+        generate: vi.fn(async () => {
+          throw new AppError("model_request_failed", "upstream 500");
+        }),
+      },
+    }),
+  ).rejects.toMatchObject({ code: "model_request_failed" });
+  expect(settleFail).toHaveBeenCalledWith("res-2", null);
+  expect(releaseFail).not.toHaveBeenCalled();
+
+  // 3. model_aborted releases the reservation
+  const aborted = makeStore(testRun("run-res-abort"));
+  const settleAbort = vi.fn(async () => {});
+  const releaseAbort = vi.fn(async () => {});
+  Object.assign(aborted.store, {
+    reserveBudget: vi.fn(async () => ({
+      allowed: true,
+      policy: "hold" as const,
+      reservationId: "res-3",
+    })),
+    settleBudget: settleAbort,
+    releaseBudget: releaseAbort,
+  });
+  await expect(
+    executeRun(aborted.store, "run-res-abort", {
+      scm: {
+        snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+        canExecute: vi.fn(async () => true),
+        currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+        publish: vi.fn(async () => "never"),
+        reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      },
+      generation: {
+        generate: vi.fn(async () => {
+          throw new AppError("model_aborted", "cancelled");
+        }),
+      },
+    }),
+  ).rejects.toMatchObject({ code: "model_aborted" });
+  expect(releaseAbort).toHaveBeenCalledWith("res-3");
+  expect(settleAbort).not.toHaveBeenCalled();
+});
+
+test("memory loadContext failure sets inventoryComplete false and yields neutral Check Run conclusion", async () => {
+  const { store } = makeStore(testRun("run-mem-fail"));
+  const publishCheckRun = vi.fn<NonNullable<RuntimeDependencies["scm"]["publishCheckRun"]>>(
+    async () => {},
+  );
+  let capturedMemory: Snapshot["memory"];
+  await executeRun(store, "run-mem-fail", {
+    memory: {
+      loadContext: vi.fn(async () => {
+        throw new Error("memory db down");
+      }),
+      recordReview: vi.fn(async () => ({ resolvedCount: 0 })),
+      applyFeedback: vi.fn(async () => ({ handled: false })),
+    },
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-mem-fail"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      publishCheckRun,
+    },
+    generation: {
+      generate: vi.fn(async (_r, snapshot) => {
+        capturedMemory = snapshot.memory;
+        return {
+          body: "Clean",
+          findings: [],
+          partial: false,
+          usage: null,
+          verdict: {
+            decision: "approve" as const,
+            checkConclusion: "success" as const,
+            exitCode: 0 as const,
+            blockingCount: 0,
+            openPriorBlockingCount: 0,
+            reasons: ["No blocking findings."],
+          },
+        };
+      }),
+    },
+  });
+  expect(capturedMemory).toEqual({
+    prFindings: [],
+    repoRules: [],
+    inventoryComplete: false,
+  });
+  expect(publishCheckRun.mock.calls[1]?.[2]).toMatchObject({ conclusion: "neutral" });
+});
+
+test("orchestrator dismisses approval review when HEAD moves after APPROVE publish", async () => {
+  const moved = makeStore(testRun("run-approve-moved"));
+  const dismissReview = vi.fn(async () => {});
+  const currentHead = vi
+    .fn()
+    .mockResolvedValueOnce({ headSha: "h1", open: true, isFork: false })
+    .mockResolvedValueOnce({ headSha: "h2-moved", open: true, isFork: false });
+  await executeRun(moved.store, "run-approve-moved", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead,
+      publish: vi.fn(async () => "rev-approve-1"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      dismissReview,
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "LGTM",
+        findings: [],
+        partial: false,
+        usage: null,
+        verdict: {
+          decision: "approve" as const,
+          checkConclusion: "success" as const,
+          exitCode: 0 as const,
+          blockingCount: 0,
+          openPriorBlockingCount: 0,
+          reasons: ["No blocking findings."],
+        },
+      })),
+    },
+  });
+  expect(currentHead).toHaveBeenCalledTimes(2);
+  expect(dismissReview).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "run-approve-moved" }),
+    "rev-approve-1",
+    "HEAD moved or PR closed during approval; approval dismissed.",
+    expect.any(AbortSignal),
+  );
 });
