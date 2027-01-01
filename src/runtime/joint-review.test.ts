@@ -613,3 +613,83 @@ test("createGeneration end-to-end: 2 clean local bundles discover defect in enfo
   );
   expect(timeoutRun.output.findings).toHaveLength(0);
 });
+
+test("buildJointSourcePacket includes base-diff block B1 and preexisting confirmations are dropped", async () => {
+  const producerSrc = "export function getWindow(n: number) {\n  return n;\n}";
+  const consumerSrc = 'import { getWindow } from "../pkg/win";\nexport const v = getWindow(3);';
+  const files: SnapshotFile[] = [
+    {
+      path: "pkg/win.ts",
+      patch: "@@ -1,3 +1,3 @@\n export function getWindow(n: number) {\n-  return n + 1;\n+  return n;\n }",
+      changedLines: [2],
+    },
+    {
+      path: "app/use.ts",
+      patch: '@@ -1,2 +1,2 @@\n import { getWindow } from "../pkg/win";\n+export const v = getWindow(3);',
+      changedLines: [2],
+    },
+  ];
+  const index = await discoverReviewLinks({
+    headSha: "head-sha",
+    files,
+    fileToBundleKey: new Map([
+      ["pkg/win.ts", "b0"],
+      ["app/use.ts", "b1"],
+    ]),
+    repoTools: makeGateway({ "pkg/win.ts": producerSrc, "app/use.ts": consumerSrc }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  const link = index.eligibleLinks[0]!;
+  const snapshot: Snapshot = {
+    headSha: "head-sha",
+    baseSha: "base-sha",
+    title: "Window change",
+    body: "",
+    state: "open",
+    isFork: false,
+    draft: false,
+    files,
+    partial: false,
+    trustedInstructions: "",
+    repoTools: makeGateway({ "pkg/win.ts": producerSrc, "app/use.ts": consumerSrc }),
+  };
+
+  const packet = await buildJointSourcePacket({
+    link,
+    snapshot,
+    maxInputBytes: 24_000,
+    signal: AbortSignal.timeout(2_000),
+  });
+  expect(packet.ok).toBe(true);
+  if (!packet.ok) return;
+  expect(packet.blocks.some((b) => b.id === "B1" && b.role === "base-diff")).toBe(true);
+  expect(packet.sidecar.spans.every((s) => s.path !== "B1")).toBe(true);
+
+  const outcome = await runJointReview({
+    link,
+    snapshot,
+    model: modelObj,
+    complete: async () =>
+      assistantText(
+        JSON.stringify({
+          linkKey: link.key,
+          verdict: "confirmed",
+          preexisting: true,
+          trigger: "n = 3",
+          expected: "4",
+          observed: "3",
+          evidenceIds: [packet.producerId, packet.consumerId],
+          reason: "Same behavior existed before this PR",
+        }),
+      ),
+    provider: "custom",
+    modelId: "fixture-model",
+    runId: "r-pre",
+    attempt: 1,
+    maxInputBytes: 24_000,
+    signal: AbortSignal.timeout(2_000),
+  });
+  expect(outcome.status).toBe("dismissed");
+  expect(outcome.gateAction).toBe("drop-hypothesis");
+  expect(outcome.reason).toBe("preexisting_defect");
+});

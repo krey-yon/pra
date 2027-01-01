@@ -79,6 +79,7 @@ import {
   type JointSupportingContext,
 } from "./joint-review.ts";
 import { discoverReviewLinks, type LinkDropReason } from "./review-links.ts";
+import { areCausallyEquivalentFindings } from "./causal-dedupe.ts";
 import { buildInitialOpenQuestions, OpenQuestionRegistry } from "./open-questions.ts";
 import {
   buildAskSystemPrompt,
@@ -1388,13 +1389,21 @@ async function generateReview(options: {
               deliveredRunReceipts.push(jointOutcome.receipt);
               jointSupportingBlocks.push(...jointOutcome.supportingBlocks);
               const candidate = jointOutcome.finding;
+              const renameAliases = new Map<string, string>();
+              for (const f of snapshot.files) {
+                if (f.previousPath && f.previousPath !== f.path) {
+                  renameAliases.set(f.previousPath, f.path);
+                }
+              }
               const alreadyCovered = rawFindings.some(
                 (existing) =>
-                  existing.path === candidate.path &&
-                  Math.abs(existing.line - candidate.line) <= 2 &&
-                  existing.category === candidate.category,
+                  areCausallyEquivalentFindings(existing, candidate, {
+                    lineProximity: 2,
+                    renameAliases,
+                  }) === "equivalent",
               );
               if (!alreadyCovered) rawFindings.push(candidate);
+              else bumpJointDrop("duplicate");
             } else if (
               link.required &&
               (jointOutcome.status === "insufficient" || jointOutcome.status === "failed")
