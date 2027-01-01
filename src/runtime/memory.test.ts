@@ -7,6 +7,7 @@ import {
   computeFindingContentIdentity,
   findingRuleKey,
   fingerprintFinding,
+  NoopAgentMemory,
   parseLearningIntent,
   PostgresAgentMemory,
 } from "./memory.ts";
@@ -533,4 +534,67 @@ test("PostgresAgentMemory.recordReview preserves dismissed, false_positive, and 
   const insertQuery = queries.find((q) => q.sql.includes("INSERT INTO strivon.pr_finding_memory"));
   expect(insertQuery).toBeDefined();
   expect(insertQuery!.sql).toContain("'dismissed', 'false_positive', 'wontfix'");
+});
+
+test("PostgresAgentMemory.loadContext loads all open findings without LIMIT 40 and returns inventoryComplete", async () => {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const pool = {
+    query: vi.fn(async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      if (sql.includes("FROM strivon.pr_finding_memory")) {
+        return {
+          rows: [
+            {
+              fingerprint: "src/a.ts#1",
+              file_path: "src/a.ts",
+              line: 10,
+              severity: "high",
+              body: "Open bug",
+              status: "open",
+              head_sha: "head-1",
+              resolution_note: null,
+              code_line_hash: null,
+              rule_key: "security",
+              external_comment_id: null,
+              thread_node_id: null,
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    }),
+  } as unknown as Pool;
+
+  const memory = new PostgresAgentMemory(pool);
+  const context = await memory.loadContext(run, [{ path: "src/a.ts" }]);
+
+  expect(context.inventoryComplete).toBe(true);
+  expect(context.prFindings).toHaveLength(1);
+  const prQuery = queries.find((q) => q.sql.includes("FROM strivon.pr_finding_memory"));
+  expect(prQuery).toBeDefined();
+  const [openBranch, nonOpenBranch] = prQuery!.sql.split("UNION ALL");
+  expect(openBranch).toContain("status='open'");
+  expect(openBranch).not.toMatch(/\bLIMIT\b/i);
+  expect(nonOpenBranch).toContain("status<>'open'");
+  expect(nonOpenBranch).toContain("LIMIT 40");
+});
+
+test("PostgresAgentMemory.recordReview does not truncate existing findings with LIMIT 250", async () => {
+  const { pool, queries } = fakePool([]);
+  const memory = new PostgresAgentMemory(pool);
+  await memory.recordReview(run, "head-2", [], []);
+  const selectQuery = queries.find((q) => q.sql.includes("SELECT id,fingerprint"));
+  expect(selectQuery).toBeDefined();
+  expect(selectQuery!.sql).not.toMatch(/\bLIMIT\s+250\b/i);
+  expect(selectQuery!.sql).not.toMatch(/\bLIMIT\b/i);
+});
+
+test("NoopAgentMemory.loadContext reports inventoryComplete true", async () => {
+  const memory = new NoopAgentMemory();
+  expect(await memory.loadContext()).toEqual({
+    prFindings: [],
+    repoRules: [],
+    inventoryComplete: true,
+  });
 });

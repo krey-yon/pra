@@ -4,6 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { AppError } from "../errors/app-error.ts";
 import type {
+  ExpandedHunkContext,
   Finding,
   GeneratedOutput,
   Reconciliation,
@@ -18,6 +19,14 @@ import type {
   SnapshotFile,
 } from "../execution/contracts.ts";
 import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "../runtime/diff-context.ts";
+import {
+  DEFAULT_MAX_HUNK_AFTER,
+  DEFAULT_MAX_HUNK_BEFORE,
+  expandPatchHunks,
+  hasExpandableHunk,
+  isExpandableCodeFile,
+} from "../runtime/hunk-expansion.ts";
+import { createRunBudget } from "../runtime/tools/budget.ts";
 import { windowLines } from "../runtime/tools/lines.ts";
 import { TOOL_LIMITS } from "../runtime/tools/limits.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "../runtime/repo-policy.ts";
@@ -156,6 +165,19 @@ function safeLocalPath(value: string): boolean {
 }
 
 const maxRepoFileBytes = 256_000;
+const maxHunkExpansionFiles = 8;
+const maxHunkExpansionBytes = 24_000;
+
+function expandedHunkByteLength(hunk: ExpandedHunkContext): number {
+  let bytes = 0;
+  for (const entry of hunk.beforeLines) {
+    bytes += Buffer.byteLength(entry.text, "utf8") + 16;
+  }
+  for (const entry of hunk.afterLines ?? []) {
+    bytes += Buffer.byteLength(entry.text, "utf8") + 16;
+  }
+  return bytes;
+}
 
 /** Byte-bounded LRU: evicts least recently used entries when over capacity. */
 export class ByteBoundedLruCache {
@@ -465,6 +487,34 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
       });
     }
     const allFiles = prioritizeFiles(files);
+    const expansionCandidates = allFiles
+      .filter(
+        (file) =>
+          file.status !== "removed" &&
+          isExpandableCodeFile(file.path) &&
+          hasExpandableHunk(file.patch),
+      )
+      .slice(0, maxHunkExpansionFiles);
+    let expandedBytesUsed = 0;
+    for (const file of expansionCandidates) {
+      if (expandedBytesUsed >= maxHunkExpansionBytes) break;
+      const content = await textOrNull(readHeadFile(file.path));
+      if (!content) continue;
+      const hunks = expandPatchHunks(file.patch, content, {
+        maxBefore: DEFAULT_MAX_HUNK_BEFORE,
+        maxAfter: DEFAULT_MAX_HUNK_AFTER,
+      });
+      const accepted: ExpandedHunkContext[] = [];
+      for (const hunk of hunks) {
+        const hunkBytes = expandedHunkByteLength(hunk);
+        if (expandedBytesUsed + hunkBytes > maxHunkExpansionBytes) break;
+        expandedBytesUsed += hunkBytes;
+        accepted.push(hunk);
+      }
+      if (accepted.length > 0) {
+        file.expandedContext = accepted;
+      }
+    }
     let trustedInstructions = "";
     const pathsToRead = ["AGENTS.md", "CLAUDE.md", ".strivon/rules.md"];
     for (const path of pathsToRead) {
@@ -548,6 +598,7 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
             );
           }
           const refSha = ref === "base" ? baseSnapshotRef() : headSnapshotRef();
+          const clampedLines = (window as { clampedLines?: number[] }).clampedLines;
           return {
             ok: true,
             path,
@@ -559,6 +610,7 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
             endLine: window.endLine,
             rows: window.rows,
             truncated: window.truncated,
+            ...(clampedLines?.length ? { clampedLines } : {}),
           };
         },
         async searchCode(query, pathPrefix, signal): Promise<RepoSearchResult> {
@@ -727,49 +779,63 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
         files: snapshot.files,
         marker,
       });
-      const response = await fetchImpl(
-        `https://api.github.com/repos/${repoSlug}/pulls/${prNumber}/reviews`,
-        {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-          headers: {
-            authorization: `Bearer ${token}`,
-            accept: "application/vnd.github+json",
-            "content-type": "application/json",
-            "x-github-api-version": "2022-11-28",
-          },
-          body: JSON.stringify({
-            commit_id: snapshot.headSha,
-            body,
-            event: "COMMENT",
-            comments: output.findings.flatMap((finding) => {
-              if (
-                !safeLocalPath(finding.path) ||
-                !Number.isSafeInteger(finding.line) ||
-                finding.line < 1
-              ) {
-                return [];
-              }
-              return [
-                {
-                  path: finding.path,
-                  line: finding.line,
-                  side: "RIGHT",
-                  ...(typeof finding.startLine === "number" && finding.startLine < finding.line
-                    ? { start_line: finding.startLine, start_side: "RIGHT" }
-                    : {}),
-                  body: renderInlineFindingComment({
-                    run,
-                    finding,
-                    headBranch: snapshot.headBranch,
-                  }),
-                },
-              ];
-            }),
-          }),
-        },
-      );
+      const budget = createRunBudget({ deadlineMs: 15_000, maxHttpAttempts: 4 });
+      let response: Response;
+      try {
+        if (!budget.reserveHttpAttempt()) {
+          throw new AppError("scm_rate_limit", "Local publish HTTP budget exhausted");
+        }
+        const scoped = budget.scoped(15_000, signal);
+        try {
+          response = await fetchImpl(
+            `https://api.github.com/repos/${repoSlug}/pulls/${prNumber}/reviews`,
+            {
+              method: "POST",
+              redirect: "error",
+              signal: scoped.signal,
+              headers: {
+                authorization: `Bearer ${token}`,
+                accept: "application/vnd.github+json",
+                "content-type": "application/json",
+                "x-github-api-version": "2022-11-28",
+              },
+              body: JSON.stringify({
+                commit_id: snapshot.headSha,
+                body,
+                event: "COMMENT",
+                comments: output.findings.flatMap((finding) => {
+                  if (
+                    !safeLocalPath(finding.path) ||
+                    !Number.isSafeInteger(finding.line) ||
+                    finding.line < 1
+                  ) {
+                    return [];
+                  }
+                  return [
+                    {
+                      path: finding.path,
+                      line: finding.line,
+                      side: "RIGHT",
+                      ...(typeof finding.startLine === "number" && finding.startLine < finding.line
+                        ? { start_line: finding.startLine, start_side: "RIGHT" }
+                        : {}),
+                      body: renderInlineFindingComment({
+                        run,
+                        finding,
+                        headBranch: snapshot.headBranch,
+                      }),
+                    },
+                  ];
+                }),
+              }),
+            },
+          );
+        } finally {
+          scoped.dispose();
+        }
+      } finally {
+        budget.dispose();
+      }
       if (!response.ok) {
         await response.body?.cancel();
         throw new AppError("scm_request_failed", "GitHub request failed");

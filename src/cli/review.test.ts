@@ -6,7 +6,7 @@ import { test, expect } from "vitest";
 import { runLocalReview, parseCliArgs, determineExitCode } from "./review.ts";
 import { ByteBoundedLruCache, createLocalGitScmGateway } from "./local-scm.ts";
 import { runGatewayContractTests } from "../runtime/tools/gateway-contract.ts";
-import type { GeneratedOutput, Run } from "../execution/contracts.ts";
+import type { GeneratedOutput, MemoryGateway, Run } from "../execution/contracts.ts";
 
 const output: GeneratedOutput = {
   body: "Summary",
@@ -361,4 +361,161 @@ test("byte-bounded LRU cache evicts least recently used entries", () => {
   expect(cache.get("c")).toBe("12345");
   cache.set("huge", "x".repeat(11));
   expect(cache.get("huge")).toBeUndefined();
+});
+
+test("local snapshot runs expandPatchHunks to attach enclosing context", async ({
+  onTestFinished,
+}) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  const before = [
+    "export function authorize(user: { role?: string }) {",
+    "  if (!user.role) {",
+    '    throw new Error("missing role");',
+    "  }",
+    "  const a = 1;",
+    "  const b = 2;",
+    "  const c = 3;",
+    "  const d = 4;",
+    "  return a + b + c + d;",
+    "}",
+    "",
+  ].join("\n");
+  write("src/auth.ts", before);
+  git("add", ".");
+  commit("base");
+  write("src/auth.ts", before.replace("return a + b + c + d;", "return a + b + c + d + 1;"));
+  const { snapshot } = await runLocalReview({ cwd, generation });
+  const file = snapshot.files.find((candidate) => candidate.path === "src/auth.ts");
+  expect(file).toBeDefined();
+  expect(file?.expandedContext?.length).toBeGreaterThan(0);
+  const beforeText =
+    file?.expandedContext?.flatMap((ctx) => ctx.beforeLines.map((line) => line.text)).join("\n") ??
+    "";
+  expect(beforeText).toContain("export function authorize");
+});
+
+test("runLocalReview marks inventoryComplete false on memory failure and attaches neutral verdict", async ({
+  onTestFinished,
+}) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("src/app.ts", "export const value = 1;\n");
+  git("add", ".");
+  commit("base");
+  write("src/app.ts", "export const value = 2;\n");
+  const failingMemory: MemoryGateway = {
+    async loadContext() {
+      throw new Error("db unavailable");
+    },
+    async recordReview() {
+      return { resolvedCount: 0 };
+    },
+    async applyFeedback() {
+      return { handled: false };
+    },
+  };
+  const cleanGeneration = {
+    async generate(): Promise<GeneratedOutput> {
+      return { body: "Clean", findings: [], partial: false, usage: null };
+    },
+  };
+  const result = await runLocalReview({
+    cwd,
+    generation: cleanGeneration,
+    memory: failingMemory,
+    failOn: "high",
+  });
+  expect(result.snapshot.memory).toEqual({
+    prFindings: [],
+    repoRules: [],
+    inventoryComplete: false,
+  });
+  expect(result.output.verdict).toMatchObject({
+    decision: "comment",
+    checkConclusion: "neutral",
+    exitCode: 0,
+  });
+  expect(result.exitCode).toBe(0);
+});
+
+test("runLocalReview verdict and determineExitCode agree on blocking prior findings and hygiene", async ({
+  onTestFinished,
+}) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("src/app.ts", "export const value = 1;\n");
+  git("add", ".");
+  commit("base");
+  write("src/app.ts", "export const value = 2;\n");
+
+  const priorMemory: MemoryGateway = {
+    async loadContext() {
+      return {
+        prFindings: [
+          {
+            fingerprint: "src/app.ts#open1",
+            path: "src/app.ts",
+            line: 1,
+            severity: "high",
+            body: "Unresolved prior bug",
+            status: "open",
+            headSha: "prev",
+          },
+        ],
+        repoRules: [],
+        inventoryComplete: true,
+      };
+    },
+    async recordReview() {
+      return { resolvedCount: 0 };
+    },
+    async applyFeedback() {
+      return { handled: false };
+    },
+  };
+  const cleanGeneration = {
+    async generate(): Promise<GeneratedOutput> {
+      return { body: "Clean", findings: [], partial: false, usage: null };
+    },
+  };
+
+  const blocked = await runLocalReview({
+    cwd,
+    generation: cleanGeneration,
+    memory: priorMemory,
+    failOn: "high",
+  });
+  expect(blocked.output.verdict).toMatchObject({
+    decision: "request_changes",
+    checkConclusion: "failure",
+    exitCode: 1,
+    openPriorBlockingCount: 1,
+  });
+  expect(blocked.exitCode).toBe(1);
+
+  const ignored = await runLocalReview({
+    cwd,
+    generation: cleanGeneration,
+    memory: priorMemory,
+    failOn: "none",
+  });
+  expect(ignored.output.verdict).toMatchObject({
+    decision: "comment",
+    checkConclusion: "success",
+    exitCode: 0,
+  });
+  expect(ignored.exitCode).toBe(0);
+
+  const hygieneFail: GeneratedOutput = {
+    body: "Summary",
+    findings: [],
+    partial: false,
+    usage: null,
+    hygiene: {
+      checks: [{ id: "diff_lines", label: "Diff size", status: "fail", detail: "Too big" }],
+      failedCount: 1,
+      warnCount: 0,
+      bypassed: false,
+    },
+  };
+  expect(determineExitCode(hygieneFail, "none")).toBe(1);
+  expect(determineExitCode(output, "none")).toBe(0);
 });

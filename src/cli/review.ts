@@ -2,8 +2,16 @@
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { AppError } from "../errors/app-error.ts";
-import type { Finding, GeneratedOutput, Run, ScmGateway } from "../execution/contracts.ts";
-import { severityAtLeast } from "../runtime/repo-policy.ts";
+import type {
+  Finding,
+  GeneratedOutput,
+  RememberedFinding,
+  RepoPolicy,
+  Run,
+  ScmGateway,
+} from "../execution/contracts.ts";
+import { DEFAULT_REPO_POLICY } from "../runtime/repo-policy.ts";
+import { computeReviewVerdict } from "../runtime/verdict.ts";
 import { createGeneration } from "../runtime/generation.ts";
 import type { GenerationGateway, MemoryGateway } from "../execution/contracts.ts";
 import type { ModelConfig } from "../runtime/config.ts";
@@ -105,16 +113,35 @@ function modelConfigFromEnv(env: NodeJS.ProcessEnv): ModelConfig {
   };
 }
 
+export type VerdictContext = {
+  priorFindings?: readonly RememberedFinding[];
+  inventoryComplete?: boolean;
+  headSha?: string | null;
+  reviewedHeadSha?: string | null;
+  policy?: RepoPolicy;
+};
+
 export function determineExitCode(
   output: GeneratedOutput,
   failOn: Finding["severity"] | "none" = "none",
+  context?: VerdictContext,
 ): number {
-  if (failOn === "none") return 0;
-  const verdictFindings = output.observations ?? output.findings;
-  const blocking = [...verdictFindings, ...(output.annotationFindings ?? [])].filter((finding) =>
-    severityAtLeast(finding.severity, failOn),
-  );
-  return blocking.length > 0 ? 1 : 0;
+  const verdict = computeReviewVerdict({
+    findings: output.observations ?? output.findings,
+    annotationFindings: output.annotationFindings,
+    priorFindings: context?.priorFindings,
+    hygiene: output.hygiene,
+    partial: output.partial,
+    degradedVerification: output.degradedVerification,
+    inventoryComplete: context?.inventoryComplete ?? true,
+    headSha: context?.headSha,
+    reviewedHeadSha: context?.reviewedHeadSha,
+    policy: {
+      ...(context?.policy ?? DEFAULT_REPO_POLICY),
+      failOnSeverity: failOn,
+    },
+  });
+  return verdict.exitCode;
 }
 
 export async function runLocalReview(options: {
@@ -185,6 +212,7 @@ export async function runLocalReview(options: {
   snapshot.memory = await memory.loadContext(run, snapshot.files).catch(() => ({
     prFindings: [],
     repoRules: [],
+    inventoryComplete: false,
   }));
   const generation = options.generation ?? createGeneration(modelConfigFromEnv(env));
   const output = await generation.generate(run, snapshot, signal);
@@ -194,12 +222,39 @@ export async function runLocalReview(options: {
       .recordReview(run, snapshot.headSha, output.observations ?? output.findings, snapshot.files)
       .catch(() => {});
   }
-  if (options.post) await scm.publish(run, output, "<!-- strivon:cli -->", signal);
   const failOn = options.failOn ?? (env.STRIVON_FAIL_ON as LocalCliArgs["failOn"]) ?? "none";
+  const verdictContext: VerdictContext = {
+    priorFindings: snapshot.memory?.prFindings,
+    inventoryComplete: snapshot.memory?.inventoryComplete ?? true,
+    headSha: snapshot.headSha,
+    reviewedHeadSha: snapshot.headSha,
+    policy: snapshot.repoPolicy,
+  };
+  const resolvedOutput: GeneratedOutput = output.verdict
+    ? output
+    : {
+        ...output,
+        verdict: computeReviewVerdict({
+          findings: output.observations ?? output.findings,
+          annotationFindings: output.annotationFindings,
+          priorFindings: verdictContext.priorFindings,
+          hygiene: output.hygiene,
+          partial: output.partial,
+          degradedVerification: output.degradedVerification,
+          inventoryComplete: verdictContext.inventoryComplete,
+          headSha: verdictContext.headSha,
+          reviewedHeadSha: verdictContext.reviewedHeadSha,
+          policy: {
+            ...(verdictContext.policy ?? DEFAULT_REPO_POLICY),
+            failOnSeverity: failOn,
+          },
+        }),
+      };
+  if (options.post) await scm.publish(run, resolvedOutput, "<!-- strivon:cli -->", signal);
   return {
-    output,
-    exitCode: determineExitCode(output, failOn),
-    rendered: renderLocalOutput(output, { json: options.json }),
+    output: resolvedOutput,
+    exitCode: determineExitCode(resolvedOutput, failOn, verdictContext),
+    rendered: renderLocalOutput(resolvedOutput, { json: options.json }),
     snapshot,
   };
 }

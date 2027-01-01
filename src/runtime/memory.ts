@@ -168,7 +168,7 @@ export function parseLearningIntent(question: string | null | undefined): Learni
 
 export class NoopAgentMemory implements MemoryGateway {
   async loadContext(): Promise<PrMemoryContext> {
-    return { prFindings: [], repoRules: [] };
+    return { prFindings: [], repoRules: [], inventoryComplete: true };
   }
   async recordReview(): Promise<{ resolvedCount: number; resolvedFindings: RememberedFinding[] }> {
     return { resolvedCount: 0, resolvedFindings: [] };
@@ -204,10 +204,19 @@ export class PostgresAgentMemory implements MemoryGateway {
         external_comment_id: string | null;
         thread_node_id: string | null;
       }>(
-        `SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id
-         FROM strivon.pr_finding_memory
-         WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
-         ORDER BY updated_at DESC LIMIT 40`,
+        `SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id,updated_at
+         FROM (
+           (SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id,updated_at
+            FROM strivon.pr_finding_memory
+            WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5 AND status='open'
+            ORDER BY updated_at DESC)
+           UNION ALL
+           (SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id,updated_at
+            FROM strivon.pr_finding_memory
+            WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5 AND status<>'open'
+            ORDER BY updated_at DESC LIMIT 40)
+         ) findings
+         ORDER BY updated_at DESC`,
         [...scope, run.prNumber],
       ),
       this.pool.query<{
@@ -249,6 +258,7 @@ export class PostgresAgentMemory implements MemoryGateway {
         })),
         changedFiles?.map((file) => file.path) ?? [],
       ),
+      inventoryComplete: true,
     };
   }
 
@@ -279,7 +289,7 @@ export class PostgresAgentMemory implements MemoryGateway {
     }>(
       `SELECT id,fingerprint,file_path,line,severity,status,body,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id FROM strivon.pr_finding_memory
        WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
-       ORDER BY updated_at DESC LIMIT 250`,
+       ORDER BY updated_at DESC`,
       scope,
     );
     for (const f of findings) {
