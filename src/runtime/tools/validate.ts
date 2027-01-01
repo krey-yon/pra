@@ -1,6 +1,7 @@
 import type { TSchema } from "typebox";
 import { Check, Errors } from "typebox/value";
 import type {
+  FindReferencesArguments,
   ListDirectoryArguments,
   NormalizedArguments,
   ReadFileArguments,
@@ -10,6 +11,7 @@ import type {
 import { TOOL_LIMITS } from "./limits.ts";
 
 const RESERVED_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+const SYMBOL_RE = /^[A-Za-z_$][A-Za-z0-9_$]{1,79}$/;
 
 export type ArgumentValidation =
   | { ok: true; value: Record<string, unknown>; repairedFields: string[] }
@@ -249,12 +251,45 @@ function normalizeListDirectory(args: Record<string, unknown>): NormalizedArgume
   };
 }
 
+function normalizeFindReferences(args: Record<string, unknown>): NormalizedArguments {
+  const refs = args as FindReferencesArguments;
+  const symbol = refs.symbol.trim();
+  if (!SYMBOL_RE.test(symbol)) {
+    return {
+      ok: false,
+      field: "symbol",
+      message: "symbol must be a valid identifier (2-80 chars)",
+    };
+  }
+  let pathPrefix: string | undefined;
+  if (refs.pathPrefix !== undefined) {
+    const prefix = validateRepoPath(refs.pathPrefix, { allowEmpty: true });
+    if (!prefix.ok) return { ok: false, field: "pathPrefix", message: prefix.message };
+    pathPrefix = prefix.path || undefined;
+  }
+  let definedIn: string | undefined;
+  if (refs.definedIn !== undefined) {
+    const defined = validateRepoPath(refs.definedIn);
+    if (!defined.ok) return { ok: false, field: "definedIn", message: defined.message };
+    definedIn = defined.path;
+  }
+  return {
+    ok: true,
+    tool: "find_references",
+    symbol,
+    ...(pathPrefix ? { pathPrefix } : {}),
+    ...(definedIn ? { definedIn } : {}),
+    includeTests: refs.includeTests !== false,
+  };
+}
+
 const normalizers: {
   [K in ToolName]: (args: Record<string, unknown>) => NormalizedArguments;
 } = {
   read_file: normalizeReadFile,
   search_code: normalizeSearchCode,
   list_directory: normalizeListDirectory,
+  find_references: normalizeFindReferences,
 };
 
 /** Applies safe defaults and cross-field checks after schema validation. */

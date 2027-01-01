@@ -5,6 +5,7 @@ import { normalizeToolArguments, validateRepoPath, validateToolArguments } from 
 const readSchema = getToolDefinition("read_file")!.parameters;
 const searchSchema = getToolDefinition("search_code")!.parameters;
 const listSchema = getToolDefinition("list_directory")!.parameters;
+const findReferencesSchema = getToolDefinition("find_references")!.parameters;
 
 function raw(json: string): Record<string, unknown> {
   return JSON.parse(json) as Record<string, unknown>;
@@ -172,4 +173,66 @@ test("search and list arguments are trimmed and validated", () => {
 test("schemas reject a null required field for every tool", () => {
   expect(validateToolArguments(searchSchema, { query: null })).toMatchObject({ ok: false });
   expect(validateToolArguments(listSchema, { path: null })).toMatchObject({ ok: false });
+  expect(validateToolArguments(findReferencesSchema, { symbol: null })).toMatchObject({
+    ok: false,
+  });
+});
+
+test("find_references arguments validate symbol, paths, and includeTests defaults", () => {
+  expect(normalizeToolArguments("find_references", { symbol: "  checkAuth  " })).toEqual({
+    ok: true,
+    tool: "find_references",
+    symbol: "checkAuth",
+    includeTests: true,
+  });
+  expect(
+    normalizeToolArguments("find_references", {
+      symbol: "checkAuth",
+      pathPrefix: "src/",
+      definedIn: "src/auth.ts",
+      includeTests: false,
+    }),
+  ).toEqual({
+    ok: true,
+    tool: "find_references",
+    symbol: "checkAuth",
+    pathPrefix: "src",
+    definedIn: "src/auth.ts",
+    includeTests: false,
+  });
+  expect(
+    normalizeToolArguments("find_references", { symbol: "checkAuth", pathPrefix: "" }),
+  ).toEqual({
+    ok: true,
+    tool: "find_references",
+    symbol: "checkAuth",
+    includeTests: true,
+  });
+
+  for (const invalidSymbol of ["x", "", "   ", "1abc", "foo bar", "a".repeat(81)]) {
+    expect(
+      normalizeToolArguments("find_references", { symbol: invalidSymbol }),
+      invalidSymbol,
+    ).toMatchObject({ ok: false, field: "symbol" });
+  }
+  expect(
+    normalizeToolArguments("find_references", { symbol: "checkAuth", pathPrefix: "../outside" }),
+  ).toMatchObject({ ok: false, field: "pathPrefix" });
+  expect(
+    normalizeToolArguments("find_references", { symbol: "checkAuth", definedIn: "" }),
+  ).toMatchObject({ ok: false, field: "definedIn" });
+  expect(
+    normalizeToolArguments("find_references", { symbol: "checkAuth", definedIn: "/etc/passwd" }),
+  ).toMatchObject({ ok: false, field: "definedIn" });
+  expect(
+    validateToolArguments(findReferencesSchema, {
+      symbol: "checkAuth",
+      pathPrefix: null,
+      definedIn: null,
+      includeTests: null,
+    }),
+  ).toMatchObject({
+    ok: true,
+    repairedFields: ["pathPrefix", "definedIn", "includeTests"],
+  });
 });

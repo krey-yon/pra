@@ -7,9 +7,11 @@ import type {
   RepoToolErrorCode,
   RepoToolGateway,
 } from "../../execution/contracts.ts";
+import { findSymbolReferencesInSource } from "../code-graph.ts";
+import { runWithConcurrency } from "./budget.ts";
 import { TOOL_LIMITS } from "./limits.ts";
 
-export type ToolName = "read_file" | "search_code" | "list_directory";
+export type ToolName = "read_file" | "search_code" | "list_directory" | "find_references";
 export type ToolAbility = "read" | "search" | "list";
 export type ToolPhase = "investigation" | "verification" | "prefetch";
 export type ToolEvidencePolicy = "records" | "navigation-only";
@@ -70,9 +72,38 @@ const listDirectoryParameters = Type.Object(
   { additionalProperties: false },
 );
 
+const findReferencesParameters = Type.Object(
+  {
+    symbol: Type.String({
+      description: "Exact identifier/symbol name to find references for",
+      minLength: 1,
+      maxLength: 80,
+    }),
+    pathPrefix: Type.Optional(
+      Type.String({
+        description: "Optional directory prefix to narrow results",
+        maxLength: TOOL_LIMITS.maxPathChars,
+      }),
+    ),
+    definedIn: Type.Optional(
+      Type.String({
+        description: "Optional repository-relative path where the symbol is declared",
+        maxLength: TOOL_LIMITS.maxPathChars,
+      }),
+    ),
+    includeTests: Type.Optional(
+      Type.Boolean({
+        description: "Include test files in references (default: true)",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
 export type ReadFileArguments = Static<typeof readFileParameters>;
 export type SearchCodeArguments = Static<typeof searchCodeParameters>;
 export type ListDirectoryArguments = Static<typeof listDirectoryParameters>;
+export type FindReferencesArguments = Static<typeof findReferencesParameters>;
 
 export type ToolErrorCode = RepoToolErrorCode;
 
@@ -107,6 +138,18 @@ export type ToolData =
       refSha: string;
       snapshotId: string;
       entries: Array<{ name: string; path: string; type: "file" | "dir" }>;
+    }
+  | {
+      kind: "references";
+      symbol: string;
+      pathPrefix?: string;
+      references: Array<{
+        path: string;
+        line: number;
+        kind: "call" | "new" | "import" | "type_ref" | "reference";
+        callerSymbol?: string;
+        snippet: string;
+      }>;
     };
 
 export type ToolContinuation = { kind: "read"; nextLine: number };
@@ -154,10 +197,20 @@ export type NormalizedListDirectory = {
   ref: "head" | "base";
 };
 
+export type NormalizedFindReferences = {
+  ok: true;
+  tool: "find_references";
+  symbol: string;
+  pathPrefix?: string;
+  definedIn?: string;
+  includeTests: boolean;
+};
+
 export type AdmittedArguments =
   | NormalizedReadFile
   | NormalizedSearchCode
-  | NormalizedListDirectory;
+  | NormalizedListDirectory
+  | NormalizedFindReferences;
 
 export type NormalizedArguments =
   | AdmittedArguments
@@ -167,6 +220,25 @@ export type ToolExecuteContext = {
   gateway: RepoToolGateway;
   signal: AbortSignal;
 };
+
+const FIND_REF_MAX_CANDIDATES = 6;
+const FIND_REF_MAX_PAGES_PER_FILE = 6;
+const FIND_REF_MAX_REFS_PER_FILE = 5;
+const FIND_REF_MAX_TOTAL_REFS = 20;
+const FIND_REF_CONCURRENCY = 3;
+
+const TEST_EXT_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
+const TEST_SUFFIX_RE = /_test\.(go|py|rs)$/i;
+
+function isTestFilePath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/");
+  return (
+    TEST_EXT_RE.test(normalized) ||
+    TEST_SUFFIX_RE.test(normalized) ||
+    /(?:^|\/)__tests__\//.test(normalized) ||
+    /(?:^|\/)tests\//.test(normalized)
+  );
+}
 
 /**
  * One tool definition is the single source of truth: provider declarations,
@@ -296,6 +368,129 @@ export const REPO_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
       };
     },
   },
+  {
+    name: "find_references",
+    description:
+      "Find exact lexical/call-graph references to a symbol across repository source files, skipping comments, strings, and declaration lines.",
+    parameters: findReferencesParameters,
+    requiredAbility: "search",
+    timeoutMs: TOOL_LIMITS.perToolDeadlineMs,
+    maxOutputBytes: TOOL_LIMITS.maxSearchResultBytes,
+    executionMode: "parallel",
+    evidencePolicy: "navigation-only",
+    async execute(args, { gateway, signal }) {
+      if (args.tool !== "find_references") {
+        return toolFailure("internal", "Tool argument mismatch.", false);
+      }
+      const search = await gateway.searchCode(args.symbol, args.pathPrefix, signal);
+      if (!search.ok) return search;
+
+      const seen = new Set<string>();
+      const candidates: string[] = [];
+      for (const item of search.items) {
+        if (seen.has(item.path)) continue;
+        seen.add(item.path);
+        if (!args.includeTests && isTestFilePath(item.path)) continue;
+        candidates.push(item.path);
+      }
+
+      let capped = candidates.length > FIND_REF_MAX_CANDIDATES;
+      const toInspect = candidates.slice(0, FIND_REF_MAX_CANDIDATES);
+      let partialRead = false;
+
+      const perFile = await runWithConcurrency(
+        toInspect,
+        FIND_REF_CONCURRENCY,
+        async (filePath) => {
+          const lines: string[] = [];
+          let startLine = 1;
+          for (let pageIndex = 0; pageIndex < FIND_REF_MAX_PAGES_PER_FILE; pageIndex++) {
+            if (signal.aborted) {
+              partialRead = true;
+              break;
+            }
+            const endLine = startLine + TOOL_LIMITS.maxReadLines - 1;
+            const page = await gateway.readFile(filePath, "head", startLine, endLine, signal);
+            if (!page.ok) {
+              partialRead = true;
+              break;
+            }
+            for (const row of page.rows) {
+              if (row.line < 1) continue;
+              lines[row.line - 1] = row.text;
+            }
+            if (!page.truncated) break;
+            if (page.rows.length === 0 || page.endLine < startLine) {
+              partialRead = true;
+              break;
+            }
+            if (pageIndex === FIND_REF_MAX_PAGES_PER_FILE - 1) {
+              partialRead = true;
+              break;
+            }
+            startLine = page.endLine + 1;
+          }
+
+          if (lines.length === 0) return [];
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i] === undefined) lines[i] = "";
+          }
+          const content = lines.join("\n");
+          const found = findSymbolReferencesInSource(filePath, content, args.symbol, {
+            maxReferences: FIND_REF_MAX_REFS_PER_FILE,
+          });
+          if (filePath === args.definedIn && found.length === 0) return [];
+          return found.map((ref) => ({
+            path: filePath,
+            line: ref.line,
+            kind: ref.kind,
+            ...(ref.callerSymbol !== undefined ? { callerSymbol: ref.callerSymbol } : {}),
+            snippet: ref.snippet,
+          }));
+        },
+        () => signal.aborted,
+      );
+
+      if (signal.aborted) partialRead = true;
+
+      const references: Array<{
+        path: string;
+        line: number;
+        kind: "call" | "new" | "import" | "type_ref" | "reference";
+        callerSymbol?: string;
+        snippet: string;
+      }> = [];
+      for (const fileRefs of perFile) {
+        if (!fileRefs) continue;
+        for (const ref of fileRefs) {
+          if (references.length >= FIND_REF_MAX_TOTAL_REFS) {
+            capped = true;
+            break;
+          }
+          references.push(ref);
+        }
+        if (capped) break;
+      }
+
+      const completeness: ToolCompleteness =
+        capped || partialRead
+          ? { status: "partial", reason: capped ? "result_limit" : "source_unavailable" }
+          : search.completeness;
+
+      return {
+        ok: true,
+        tool: "find_references",
+        data: {
+          kind: "references",
+          symbol: args.symbol,
+          ...(args.pathPrefix ? { pathPrefix: args.pathPrefix } : {}),
+          references,
+        },
+        completeness,
+        repairedFields: [],
+      };
+    },
+  },
 ];
 
 /**
@@ -337,14 +532,14 @@ export function buildToolDeclarations(allowlist: ReadonlySet<string>): Tool[] {
 }
 
 /**
- * Defaults per phase. The explicit three-name list means a future tool is not
+ * Defaults per phase. The explicit tool list means a future tool is not
  * auto-exposed; its exposure must be decided. The phase parameter exists so a
  * later change can narrow a phase without touching callers.
  */
 const PHASE_DEFAULTS: Record<ToolPhase, readonly ToolName[]> = {
-  investigation: ["read_file", "search_code", "list_directory"],
-  verification: ["read_file", "search_code", "list_directory"],
-  prefetch: ["read_file", "search_code", "list_directory"],
+  investigation: ["read_file", "search_code", "list_directory", "find_references"],
+  verification: ["read_file", "search_code", "list_directory", "find_references"],
+  prefetch: ["read_file", "search_code", "list_directory", "find_references"],
 };
 
 /**

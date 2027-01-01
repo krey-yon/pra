@@ -70,6 +70,9 @@ function emptyPayload(data: ToolData): Record<string, unknown> {
   if (data.kind === "search") {
     return { kind: "search", query: data.query, matches: [] };
   }
+  if (data.kind === "references") {
+    return { kind: "references", symbol: data.symbol, references: [] };
+  }
   return { kind: "list", entries: [] };
 }
 
@@ -134,7 +137,13 @@ function renderSuccess(outcome: ToolSuccess, maxBytes: number): RenderedToolOutc
   const data = outcome.data;
   const basePayload = emptyPayload(data);
   const count =
-    data.kind === "read" ? data.rows.length : data.kind === "search" ? data.matches.length : data.entries.length;
+    data.kind === "read"
+      ? data.rows.length
+      : data.kind === "search"
+        ? data.matches.length
+        : data.kind === "references"
+          ? data.references.length
+          : data.entries.length;
 
   const packed = packItems(count, maxBytes, (delivered, truncated) => {
     if (data.kind === "read") {
@@ -162,6 +171,15 @@ function renderSuccess(outcome: ToolSuccess, maxBytes: number): RenderedToolOutc
         payload: { ...basePayload, matches: data.matches.slice(0, delivered) },
       };
     }
+    if (data.kind === "references") {
+      return {
+        ...record,
+        completeness: truncated
+          ? { status: "partial", reason: "result_byte_limit" }
+          : record.completeness,
+        payload: { ...basePayload, references: data.references.slice(0, delivered) },
+      };
+    }
     return {
       ...record,
       completeness: truncated
@@ -172,7 +190,10 @@ function renderSuccess(outcome: ToolSuccess, maxBytes: number): RenderedToolOutc
   });
 
   if (!packed || (count > 0 && packed.delivered === 0)) {
-    return tooLargeEnvelope(maxBytes, data.kind === "read" ? "startLine" : "query");
+    return tooLargeEnvelope(
+      maxBytes,
+      data.kind === "read" ? "startLine" : data.kind === "references" ? "symbol" : "query",
+    );
   }
 
   const truncated = packed.delivered < count;
@@ -236,6 +257,7 @@ const WRAPPER_TAG_NAMES = [
   "skipped_files",
   "prior_pr_findings",
   "prior_review_comments",
+  "static_analysis_alerts",
   "ci_checks",
   "ci_failures",
   "thread_context",
@@ -281,6 +303,7 @@ export function readableToolText(text: string): string {
       payload?: {
         lines?: unknown;
         matches?: unknown;
+        references?: unknown;
         entries?: unknown;
         summary?: unknown;
       };
@@ -292,6 +315,24 @@ export function readableToolText(text: string): string {
         .map((match) => {
           const item = match as { path?: unknown; fragment?: unknown };
           return `- ${String(item.path ?? "")}: ${String(item.fragment ?? "")}`;
+        })
+        .join("\n");
+    }
+    if (Array.isArray(payload?.references)) {
+      return payload.references
+        .map((ref) => {
+          const item = ref as {
+            path?: unknown;
+            line?: unknown;
+            kind?: unknown;
+            callerSymbol?: unknown;
+            snippet?: unknown;
+          };
+          const caller =
+            typeof item.callerSymbol === "string" && item.callerSymbol.length > 0
+              ? ` (${item.callerSymbol})`
+              : "";
+          return `- ${String(item.path ?? "")}:${String(item.line ?? "")} [${String(item.kind ?? "")}]${caller}: ${String(item.snippet ?? "")}`;
         })
         .join("\n");
     }
