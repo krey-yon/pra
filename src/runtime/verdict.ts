@@ -6,9 +6,11 @@ import type {
   ReviewVerdict,
 } from "../execution/contracts.ts";
 import { confidenceAtLeast, severityAtLeast } from "./repo-policy.ts";
+import { allObservations } from "./review-views.ts";
 
 export type ComputeReviewVerdictOptions = {
   findings: readonly Finding[];
+  observations?: readonly Finding[];
   annotationFindings?: readonly Finding[];
   priorFindings?: readonly RememberedFinding[];
   hygiene?: HygieneGateReport;
@@ -28,7 +30,11 @@ export function computeReviewVerdict(options: ComputeReviewVerdictOptions): Revi
   const failOn = options.policy?.failOnSeverity ?? "none";
   const minConfidence = options.policy?.minConfidence ?? "low";
 
-  const currentFindings = [...options.findings, ...(options.annotationFindings ?? [])];
+  const currentFindings = allObservations({
+    findings: options.findings as Finding[],
+    observations: options.observations as Finding[] | undefined,
+    annotationFindings: options.annotationFindings as Finding[] | undefined,
+  });
   const blockingCount =
     failOn === "none"
       ? 0

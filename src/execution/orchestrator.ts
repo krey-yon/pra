@@ -2,6 +2,11 @@ import { AppError } from "../errors/app-error.ts";
 import { logError, logInfo } from "../log/log.ts";
 import { evaluateHygieneGates, hasHygieneBypassKeyword } from "../runtime/hygiene-gates.ts";
 import { confidenceAtLeast, matchGlob, severityAtLeast } from "../runtime/repo-policy.ts";
+import {
+  allObservations,
+  findingMatchesPrior,
+  partitionCheckAnnotations,
+} from "../runtime/review-views.ts";
 import { computeReviewVerdict } from "../runtime/verdict.ts";
 import { PublicationNotSent, PublicationRejected } from "./publication-error.ts";
 import type {
@@ -576,13 +581,22 @@ export function buildCheckRunOutcome(
 ): CheckRunOutcome {
   const failOn = policy?.failOnSeverity ?? "none";
   const minConfidence = policy?.minConfidence ?? "low";
-  const outcomeFindings = output.observations ?? output.findings;
+  const outcomeFindings = allObservations(output);
   const blockingFindings =
     failOn === "none"
       ? []
       : outcomeFindings.filter(
           (f) =>
             severityAtLeast(f.severity, failOn) && confidenceAtLeast(f.confidence, minConfidence),
+        );
+  const priorOnlyBlocking =
+    failOn === "none"
+      ? []
+      : (memory?.prFindings ?? []).filter(
+          (prior) =>
+            prior.status === "open" &&
+            severityAtLeast(prior.severity, failOn) &&
+            !outcomeFindings.some((current) => findingMatchesPrior(current, prior)),
         );
   const hygieneFailures = output.hygiene?.checks.filter((c) => c.status === "fail") ?? [];
   const total = outcomeFindings.length;
@@ -593,14 +607,19 @@ export function buildCheckRunOutcome(
     hygieneFailures.length > 0 && total > 0
       ? ` · ${hygieneFailures.length} hygiene failure${hygieneFailures.length === 1 ? "" : "s"}`
       : "";
+  const combinedBlockingTotal = blockingFindings.length + priorOnlyBlocking.length;
   const baseTitle =
-    blockingFindings.length > 0
-      ? `${blockingFindings.length} blocking finding${blockingFindings.length === 1 ? "" : "s"} (${total} total)`
-      : total > 0
-        ? `${total} advisory finding${total === 1 ? "" : "s"}`
-        : hygieneFailures.length > 0
-          ? `${hygieneFailures.length} hygiene gate failure${hygieneFailures.length === 1 ? "" : "s"}`
-          : "No findings";
+    blockingFindings.length > 0 && priorOnlyBlocking.length > 0
+      ? `${blockingFindings.length} new + ${priorOnlyBlocking.length} unresolved prior blocking finding${combinedBlockingTotal === 1 ? "" : "s"} (${total} current)`
+      : blockingFindings.length > 0
+        ? `${blockingFindings.length} blocking finding${blockingFindings.length === 1 ? "" : "s"} (${total} total)`
+        : priorOnlyBlocking.length > 0
+          ? `${priorOnlyBlocking.length} unresolved issue${priorOnlyBlocking.length === 1 ? "" : "s"} from an earlier push`
+          : total > 0
+            ? `${total} advisory finding${total === 1 ? "" : "s"}`
+            : hygieneFailures.length > 0
+              ? `${hygieneFailures.length} hygiene gate failure${hygieneFailures.length === 1 ? "" : "s"}`
+              : "No findings";
   const title = `${baseTitle}${hygieneTag}${signalTag}`;
 
   const inventoryComplete = memory?.inventoryComplete ?? true;
@@ -608,7 +627,7 @@ export function buildCheckRunOutcome(
     ? undefined
     : computeReviewVerdict({
         findings: outcomeFindings,
-        annotationFindings: output.annotationFindings,
+        observations: outcomeFindings,
         priorFindings: memory?.prFindings,
         hygiene: output.hygiene,
         partial: output.partial,
@@ -628,17 +647,22 @@ export function buildCheckRunOutcome(
   const lines = outcomeFindings
     .slice(0, 12)
     .map((f) => `- **${f.severity}** \`${f.path}:${f.line}\` — ${f.body}`);
+  const priorLines = priorOnlyBlocking.slice(0, 12).map((p) => {
+    const headTag = p.headSha ? ` (last verified head \`${p.headSha.slice(0, 7)}\`)` : "";
+    const commentTag = p.externalCommentId ? ` [comment #${p.externalCommentId}]` : "";
+    return `- **${p.severity}** \`${p.path}:${p.line}\`${headTag}${commentTag} — ${p.body}`;
+  });
   const summaryParts = [
     output.partial
       ? "Partial review completed under diff budget limits."
       : "Strivon review completed.",
     ...(hygieneLines.length ? ["", ...hygieneLines] : []),
     ...(lines.length ? ["", ...lines] : []),
+    ...(priorLines.length
+      ? ["", "### Unresolved issues from earlier pushes", "", ...priorLines]
+      : []),
   ];
-  const annotationSources: Finding[] = [
-    ...(output.annotationFindings ?? []),
-    ...outcomeFindings,
-  ].slice(0, 50);
+  const annotationSources: Finding[] = partitionCheckAnnotations(output);
   const annotations: CheckAnnotation[] = annotationSources.map((finding) => ({
     path: finding.path,
     start_line: finding.line,

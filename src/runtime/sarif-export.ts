@@ -1,4 +1,5 @@
 import type { Finding, GeneratedOutput } from "../execution/contracts.ts";
+import { allObservations } from "./review-views.ts";
 
 export type SarifLevel = "error" | "warning" | "note";
 
@@ -67,7 +68,7 @@ export function buildSarifLog(
   output: Pick<GeneratedOutput, "findings" | "observations" | "annotationFindings">,
   options: { toolVersion?: string } = {},
 ): SarifLog {
-  const combined = [...(output.observations ?? output.findings), ...(output.annotationFindings ?? [])];
+  const combined = allObservations(output);
   const seen = new Set<string>();
   const rules = new Map<
     string,

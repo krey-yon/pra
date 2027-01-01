@@ -20,6 +20,7 @@ import type {
   SnapshotFile,
 } from "../execution/contracts.ts";
 import { classifyIgnoredPath, parsePatchHunks, prioritizeFiles } from "../runtime/diff-context.ts";
+import { allObservations } from "../runtime/review-views.ts";
 import {
   DEFAULT_MAX_HUNK_AFTER,
   DEFAULT_MAX_HUNK_BEFORE,
@@ -936,6 +937,11 @@ export function renderLocalOutput(
         body: output.body,
         findings: output.findings,
         annotationFindings: output.annotationFindings ?? [],
+        ...(output.observations !== undefined ? { observations: output.observations } : {}),
+        ...(output.verdict !== undefined ? { verdict: output.verdict } : {}),
+        ...(output.executionOutcome !== undefined
+          ? { executionOutcome: output.executionOutcome }
+          : {}),
         partial: output.partial,
         usage: output.usage,
       },
@@ -944,7 +950,7 @@ export function renderLocalOutput(
     );
   }
   const lines: string[] = ["Strivon review", "", output.body.trim(), ""];
-  const allFindings: Finding[] = [...output.findings, ...(output.annotationFindings ?? [])];
+  const allFindings: Finding[] = allObservations(output);
   if (allFindings.length === 0) {
     lines.push("No findings.");
   } else {

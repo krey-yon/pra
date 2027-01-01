@@ -1349,7 +1349,7 @@ async function generateReview(options: {
   const inlineCandidates = partitioned.inlineFindings;
   const annotationFindings = partitioned.annotationFindings;
   // Observations feed memory/verdict; publications are what may create a new inline notice.
-  const observations = findings;
+  const observations = [...inlineCandidates, ...annotationFindings];
   const selection = selectPublications(inlineCandidates, snapshot, policy);
   findings = selection.publications;
 
@@ -1387,8 +1387,8 @@ async function generateReview(options: {
     ? adjudicateSarifAlerts(snapshot.externalAlerts, observations)
     : undefined;
   const verdict = computeReviewVerdict({
-    findings: inlineCandidates,
-    annotationFindings,
+    findings: observations,
+    observations,
     priorFindings: snapshot.memory?.prFindings,
     hygiene,
     partial,

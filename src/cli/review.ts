@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { AppError } from "../errors/app-error.ts";
 import type {
   ExternalStaticAlert,
+  FailOnOrigin,
   Finding,
   GeneratedOutput,
   GenerationGateway,
@@ -16,6 +17,7 @@ import type {
   ScmGateway,
 } from "../execution/contracts.ts";
 import { DEFAULT_REPO_POLICY } from "../runtime/repo-policy.ts";
+import { allObservations } from "../runtime/review-views.ts";
 import {
   MAX_SARIF_BYTES,
   adjudicateSarifAlerts,
@@ -30,6 +32,10 @@ import { NoopAgentMemory } from "../runtime/memory.ts";
 import { createLocalGitScmGateway, renderLocalOutput } from "./local-scm.ts";
 
 export type LocalReviewCommand = "review" | "ci";
+export type EffectiveFailOn = {
+  value: Finding["severity"] | "none";
+  origin: FailOnOrigin;
+};
 export type LocalCliArgs = {
   command: LocalReviewCommand;
   post?: boolean;
@@ -38,6 +44,7 @@ export type LocalCliArgs = {
   staged: boolean;
   baseRef?: string;
   failOn?: Finding["severity"] | "none";
+  failOnExplicit?: boolean;
   sarifPaths?: string[];
   sarifOut?: string;
   maxCostUsd?: number;
@@ -81,7 +88,7 @@ export function parseCliArgs(argv: readonly string[], fallbackCwd = process.cwd(
     staged: false,
     json: false,
     cwd: fallbackCwd,
-    ...(commandRaw === "ci" ? { failOn: "high" as const } : {}),
+    ...(commandRaw === "ci" ? { failOn: "high" as const, failOnExplicit: false } : {}),
   };
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index]!;
@@ -99,12 +106,14 @@ export function parseCliArgs(argv: readonly string[], fallbackCwd = process.cwd(
         throw new AppError("invalid_cli_args", "--fail-on must be none, low, medium, or high");
       }
       args.failOn = value as LocalCliArgs["failOn"];
+      args.failOnExplicit = true;
     } else if (token.startsWith("--fail-on=")) {
       const value = token.slice("--fail-on=".length).toLowerCase();
       if (!["none", "low", "medium", "high"].includes(value)) {
         throw new AppError("invalid_cli_args", "--fail-on must be none, low, medium, or high");
       }
       args.failOn = value as LocalCliArgs["failOn"];
+      args.failOnExplicit = true;
     } else if (token === "--cwd") {
       const value = argv[++index];
       if (!value) throw new AppError("invalid_cli_args", "--cwd requires a path");
@@ -182,14 +191,53 @@ export type VerdictContext = {
   policy?: RepoPolicy;
 };
 
+function parseFailOnValue(raw: string, source: string): Finding["severity"] | "none" {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "none" || lower === "low" || lower === "medium" || lower === "high") {
+    return lower;
+  }
+  throw new AppError("invalid_cli_args", `${source} must be none, low, medium, or high`);
+}
+
+/**
+ * Resolves the effective fail threshold once before generation.
+ * Order: explicit CLI flag > STRIVON_FAIL_ON env > repository policy > command default.
+ */
+export function resolveEffectiveFailOn(options: {
+  command?: LocalReviewCommand;
+  failOn?: Finding["severity"] | "none";
+  failOnExplicit?: boolean;
+  env?: NodeJS.ProcessEnv;
+  repoPolicy?: RepoPolicy;
+}): EffectiveFailOn {
+  if (options.failOn !== undefined && options.failOnExplicit !== false) {
+    return { value: options.failOn, origin: "cli" };
+  }
+  const envRaw = options.env?.STRIVON_FAIL_ON?.trim();
+  if (envRaw) {
+    return { value: parseFailOnValue(envRaw, "STRIVON_FAIL_ON"), origin: "env" };
+  }
+  if (options.repoPolicy?.failOnSeverityExplicit && options.repoPolicy.failOnSeverity) {
+    return { value: options.repoPolicy.failOnSeverity, origin: "repo_policy" };
+  }
+  if (options.repoPolicy?.failOnSeverity && options.repoPolicy.failOnSeverity !== "none") {
+    return { value: options.repoPolicy.failOnSeverity, origin: "repo_policy" };
+  }
+  return {
+    value: options.command === "ci" ? "high" : "none",
+    origin: "command_default",
+  };
+}
+
 export function determineExitCode(
   output: GeneratedOutput,
   failOn: Finding["severity"] | "none" = "none",
   context?: VerdictContext,
 ): number {
+  const observations = allObservations(output);
   const verdict = computeReviewVerdict({
-    findings: output.observations ?? output.findings,
-    annotationFindings: output.annotationFindings,
+    findings: observations,
+    observations,
     priorFindings: context?.priorFindings,
     hygiene: output.hygiene,
     partial: output.partial,
@@ -211,7 +259,7 @@ function findingCounts(output: GeneratedOutput): {
   medium: number;
   low: number;
 } {
-  const all = [...(output.observations ?? output.findings), ...(output.annotationFindings ?? [])];
+  const all = allObservations(output);
   let high = 0;
   let medium = 0;
   let low = 0;
@@ -230,9 +278,14 @@ function sanitizeOutputValue(value: string): string {
 export function formatActionOutputs(
   output: GeneratedOutput,
   sarifPath?: string,
+  options: { costExceeded?: boolean } = {},
 ): Record<string, string> {
   const counts = findingCounts(output);
   const cost = output.incrementalCostUsd ?? output.usage?.costUsd ?? null;
+  const executionOutcome =
+    options.costExceeded || output.executionOutcome === "cost_limit_exceeded"
+      ? "cost_limit_exceeded"
+      : "ok";
   return {
     "findings-count": String(counts.total),
     "high-count": String(counts.high),
@@ -243,6 +296,8 @@ export function formatActionOutputs(
     partial: String(Boolean(output.partial)),
     "cost-usd": typeof cost === "number" && Number.isFinite(cost) ? cost.toFixed(6) : "",
     "sarif-path": sanitizeOutputValue(sarifPath ?? ""),
+    "execution-outcome": executionOutcome,
+    "policy-origin": sanitizeOutputValue(output.policyOrigin ?? ""),
   };
 }
 
@@ -275,7 +330,7 @@ export function formatStepSummary(
   if (output.body.trim()) {
     lines.push("", output.body.trim());
   }
-  const allFindings = [...(output.observations ?? output.findings), ...(output.annotationFindings ?? [])];
+  const allFindings = allObservations(output);
   if (allFindings.length > 0) {
     lines.push(
       "",
@@ -300,7 +355,9 @@ async function writeGithubActionFiles(
 ): Promise<void> {
   const outputPath = env.GITHUB_OUTPUT?.trim();
   if (outputPath) {
-    const entries = formatActionOutputs(output, options.sarifPath);
+    const entries = formatActionOutputs(output, options.sarifPath, {
+      costExceeded: options.costExceeded,
+    });
     const payload = `${Object.entries(entries)
       .map(([key, value]) => `${key}=${value}`)
       .join("\n")}\n`;
@@ -347,10 +404,12 @@ async function loadSarifAlerts(
 
 export async function runLocalReview(options: {
   cwd: string;
+  command?: LocalReviewCommand;
   post?: boolean;
   staged?: boolean;
   baseRef?: string;
   failOn?: Finding["severity"] | "none";
+  failOnExplicit?: boolean;
   sarifPaths?: string[];
   sarifOut?: string;
   maxCostUsd?: number;
@@ -409,15 +468,43 @@ export async function runLocalReview(options: {
   const snapshot = await scm.snapshot(run, signal);
   run.headSha = snapshot.headSha;
   run.requestedHead = snapshot.headSha;
+  const effectiveFailOn = resolveEffectiveFailOn({
+    command: options.command,
+    failOn: options.failOn,
+    failOnExplicit: options.failOnExplicit,
+    env,
+    repoPolicy: snapshot.repoPolicy,
+  });
+  const effectivePolicy: RepoPolicy = {
+    ...(snapshot.repoPolicy ?? DEFAULT_REPO_POLICY),
+    failOnSeverity: effectiveFailOn.value,
+    failOnSeverityExplicit: true,
+  };
+  snapshot.repoPolicy = effectivePolicy;
   const loadedAlerts = options.sarifPaths?.length
     ? await loadSarifAlerts(options.cwd, options.sarifPaths)
     : [];
+  const memory: MemoryGateway = options.memory ?? new NoopAgentMemory();
   if (!snapshot.files.length) {
+    const emptyPartial = Boolean(snapshot.skippedFiles?.length);
+    const emptyVerdict = computeReviewVerdict({
+      findings: [],
+      observations: [],
+      partial: emptyPartial,
+      inventoryComplete: true,
+      headSha: snapshot.headSha,
+      reviewedHeadSha: snapshot.headSha,
+      policy: effectivePolicy,
+    });
     const output: GeneratedOutput = {
       body: "No reviewable changes.",
       findings: [],
-      partial: Boolean(snapshot.skippedFiles?.length),
+      observations: [],
+      partial: emptyPartial,
       usage: null,
+      verdict: emptyVerdict,
+      executionOutcome: "ok",
+      policyOrigin: effectiveFailOn.origin,
     };
     let sarifPath: string | undefined;
     if (options.sarifOut) {
@@ -429,7 +516,7 @@ export async function runLocalReview(options: {
     return {
       output,
       snapshot,
-      exitCode: 0,
+      exitCode: emptyVerdict.exitCode,
       rendered: renderLocalOutput(output, { json: options.json }),
       ...(sarifPath ? { sarifPath } : {}),
     };
@@ -438,7 +525,6 @@ export async function runLocalReview(options: {
     const filteredAlerts = filterSarifAlertsForDiff(loadedAlerts, snapshot.files);
     if (filteredAlerts.length > 0) snapshot.externalAlerts = filteredAlerts;
   }
-  const memory: MemoryGateway = options.memory ?? new NoopAgentMemory();
   snapshot.memory = await memory.loadContext(run, snapshot.files).catch(() => ({
     prFindings: [],
     repoRules: [],
@@ -446,56 +532,56 @@ export async function runLocalReview(options: {
   }));
   const generation = options.generation ?? createGeneration(modelConfigFromEnv(env));
   const output = await generation.generate(run, snapshot, signal);
+  const canonicalObservations = allObservations(output);
   const outputWithSarif: GeneratedOutput =
     snapshot.externalAlerts?.length && !output.sarifAdjudication
       ? {
           ...output,
           sarifAdjudication: adjudicateSarifAlerts(
             snapshot.externalAlerts,
-            output.observations ?? output.findings,
+            canonicalObservations,
           ),
         }
       : output;
   // Memory is only mutated when this invocation actually posts; a dry local review stays read-only.
   if (options.post) {
     await memory
-      .recordReview(run, snapshot.headSha, outputWithSarif.observations ?? outputWithSarif.findings, snapshot.files)
+      .recordReview(run, snapshot.headSha, canonicalObservations, snapshot.files)
       .catch(() => {});
   }
-  const failOn = options.failOn ?? (env.STRIVON_FAIL_ON as LocalCliArgs["failOn"]) ?? "none";
   const verdictContext: VerdictContext = {
     priorFindings: snapshot.memory?.prFindings,
     inventoryComplete: snapshot.memory?.inventoryComplete ?? true,
     headSha: snapshot.headSha,
     reviewedHeadSha: snapshot.headSha,
-    policy: snapshot.repoPolicy,
+    policy: effectivePolicy,
   };
-  const resolvedOutput: GeneratedOutput = outputWithSarif.verdict
-    ? outputWithSarif
-    : {
-        ...outputWithSarif,
-        verdict: computeReviewVerdict({
-          findings: outputWithSarif.observations ?? outputWithSarif.findings,
-          annotationFindings: outputWithSarif.annotationFindings,
-          priorFindings: verdictContext.priorFindings,
-          hygiene: outputWithSarif.hygiene,
-          partial: outputWithSarif.partial,
-          degradedVerification: outputWithSarif.degradedVerification,
-          inventoryComplete: verdictContext.inventoryComplete,
-          headSha: verdictContext.headSha,
-          reviewedHeadSha: verdictContext.reviewedHeadSha,
-          policy: {
-            ...(verdictContext.policy ?? DEFAULT_REPO_POLICY),
-            failOnSeverity: failOn,
-          },
-        }),
-      };
-  const observedCost = resolvedOutput.incrementalCostUsd ?? resolvedOutput.usage?.costUsd ?? null;
+  // Always compute the verdict against the single resolved effective policy so CLI, Action,
+  // summary, and stored output agree even if a generation stub returned a different verdict.
+  const effectiveVerdict = computeReviewVerdict({
+    findings: canonicalObservations,
+    observations: canonicalObservations,
+    priorFindings: verdictContext.priorFindings,
+    hygiene: outputWithSarif.hygiene,
+    partial: outputWithSarif.partial,
+    degradedVerification: outputWithSarif.degradedVerification,
+    inventoryComplete: verdictContext.inventoryComplete,
+    headSha: verdictContext.headSha,
+    reviewedHeadSha: verdictContext.reviewedHeadSha,
+    policy: effectivePolicy,
+  });
+  const observedCost = outputWithSarif.incrementalCostUsd ?? outputWithSarif.usage?.costUsd ?? null;
   const costExceeded =
     maxCostUsd !== undefined &&
     typeof observedCost === "number" &&
     Number.isFinite(observedCost) &&
     observedCost > maxCostUsd;
+  const resolvedOutput: GeneratedOutput = {
+    ...outputWithSarif,
+    verdict: effectiveVerdict,
+    executionOutcome: costExceeded ? "cost_limit_exceeded" : "ok",
+    policyOrigin: effectiveFailOn.origin,
+  };
   let sarifPath: string | undefined;
   if (options.sarifOut) {
     sarifPath = resolve(options.cwd, options.sarifOut);
@@ -504,7 +590,7 @@ export async function runLocalReview(options: {
   }
   if (options.post) await scm.publish(run, resolvedOutput, "<!-- strivon:cli -->", signal);
   await writeGithubActionFiles(env, resolvedOutput, { sarifPath, costExceeded, maxCostUsd });
-  const verdictExitCode = determineExitCode(resolvedOutput, failOn, verdictContext);
+  const verdictExitCode = effectiveVerdict.exitCode;
   return {
     output: resolvedOutput,
     exitCode: costExceeded ? 1 : verdictExitCode,
@@ -523,9 +609,11 @@ export async function main(
     const args = parseCliArgs(argv, env.INIT_CWD ?? process.cwd());
     const result = await runLocalReview({
       cwd: args.cwd,
+      command: args.command,
       staged: args.staged,
       ...(args.baseRef ? { baseRef: args.baseRef } : {}),
       ...(args.failOn ? { failOn: args.failOn } : {}),
+      failOnExplicit: Boolean(args.failOnExplicit),
       ...(args.sarifPaths?.length ? { sarifPaths: args.sarifPaths } : {}),
       ...(args.sarifOut ? { sarifOut: args.sarifOut } : {}),
       ...(args.maxCostUsd !== undefined ? { maxCostUsd: args.maxCostUsd } : {}),

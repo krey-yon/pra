@@ -28,8 +28,10 @@ export type RunInput = {
   commentLine?: number | null;
   reviewMode?: "review" | "improve" | "full" | "cancel" | null;
 };
+export type FailOnOrigin = "cli" | "env" | "repo_policy" | "command_default";
 export type FindingConfidence = "low" | "medium" | "high";
 export type Finding = {
+  issueId?: string;
   path: string;
   line: number;
   body: string;
@@ -165,6 +167,8 @@ export type GeneratedOutput = {
   dryRun?: boolean;
   hygiene?: HygieneGateReport;
   verdict?: ReviewVerdict;
+  executionOutcome?: "ok" | "cost_limit_exceeded";
+  policyOrigin?: FailOnOrigin;
   sarifAdjudication?: SarifAdjudicationSummary;
 };
 export type RepoApprovalMode = "forks" | "none" | "all";
@@ -244,6 +248,7 @@ export type RepoPolicy = {
   maxFindings: number;
   minSeverity: Finding["severity"];
   failOnSeverity?: "none" | Finding["severity"];
+  failOnSeverityExplicit?: boolean;
   verifyFindings: boolean;
   enableSuggestions: boolean;
   minConfidence?: FindingConfidence;

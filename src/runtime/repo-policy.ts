@@ -261,9 +261,13 @@ export function parseRepoPolicyYaml(
       if (lower === "low" || lower === "medium" || lower === "high") policy.minSeverity = lower;
     } else if (key === "fail_on" || key === "fail_on_severity") {
       const lower = unquote(val).toLowerCase();
-      if (lower === "none" || lower === "off") policy.failOnSeverity = "none";
-      else if (lower === "low" || lower === "medium" || lower === "high")
+      if (lower === "none" || lower === "off") {
+        policy.failOnSeverity = "none";
+        policy.failOnSeverityExplicit = true;
+      } else if (lower === "low" || lower === "medium" || lower === "high") {
         policy.failOnSeverity = lower;
+        policy.failOnSeverityExplicit = true;
+      }
     } else if (key === "min_confidence") {
       const lower = unquote(val).toLowerCase();
       if (lower === "low" || lower === "medium" || lower === "high") policy.minConfidence = lower;
@@ -285,7 +289,12 @@ export function parseRepoPolicyYaml(
   }
 
   const resolved: RepoPolicy = { ...base };
-  for (const preset of policy.extends ?? []) Object.assign(resolved, presets[preset]);
+  for (const preset of policy.extends ?? []) {
+    Object.assign(resolved, presets[preset]);
+    if (presets[preset].failOnSeverity !== undefined) {
+      resolved.failOnSeverityExplicit = true;
+    }
+  }
   if (policy.strictness) Object.assign(resolved, strictnessPresets[policy.strictness]);
   if (policy.extraInstructions !== undefined) {
     policy.extraInstructions = instructionLines.join("\n").trim().slice(0, 6_000);
