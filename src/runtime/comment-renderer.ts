@@ -325,6 +325,13 @@ export function renderPrComment(ctx: RenderCommentContext): string {
   const hygieneTable = renderHygieneTable(output.hygiene);
   if (hygieneTable) sections.push(hygieneTable);
 
+  if (output.sarifAdjudication && output.sarifAdjudication.totalAlerts > 0) {
+    const { confirmedCount, uncorroboratedCount, totalAlerts } = output.sarifAdjudication;
+    sections.push(
+      `Static analysis adjudication: **${confirmedCount}** confirmed, **${uncorroboratedCount}** uncorroborated of **${totalAlerts}** external alerts.`,
+    );
+  }
+
   if (decision.plan.includeVerificationCheck && files.length > 0) {
     const checkItems: CheckLine[] = [
       { label: "diff lines anchored", done: true },

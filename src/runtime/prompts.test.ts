@@ -436,3 +436,57 @@ test("review, security risk, and verify prompts include compact bug-hunting rule
   expect(reviewPrompt).toContain("submit_review");
 });
 
+test("buildReviewSystemPrompt includes <static_analysis_alerts> boundary and find_references tool guidance", () => {
+  const withTools = buildReviewSystemPrompt({
+    mode: "review",
+    enableSuggestions: false,
+    hasTools: true,
+  });
+  expect(withTools).toContain("<static_analysis_alerts>");
+  expect(withTools).toContain("untrusted hints");
+  expect(withTools).toContain("`find_references`");
+  expect(withTools).toContain("cross-file callers");
+
+  const withoutTools = buildReviewSystemPrompt({
+    mode: "review",
+    enableSuggestions: false,
+    hasTools: false,
+  });
+  expect(withoutTools).toContain("<static_analysis_alerts>");
+  expect(withoutTools).not.toContain("`find_references`");
+});
+
+test("formatContextPrompt embeds <static_analysis_alerts> when externalAlerts are present and omits when empty", () => {
+  const snapshotWithAlerts: Snapshot = {
+    ...makeRichSnapshot(),
+    externalAlerts: [
+      {
+        tool: "semgrep",
+        ruleId: "ts.sql-injection",
+        path: "src/auth.ts",
+        line: 10,
+        severity: "high",
+        message: "Potential SQL injection near query builder",
+      },
+    ],
+  };
+
+  const packed = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot: snapshotWithAlerts,
+    files: snapshotWithAlerts.files,
+    budgetBytes: 50_000,
+  });
+  expect(packed.text).toContain("<static_analysis_alerts>");
+  expect(packed.text).toContain("[high/semgrep/ts.sql-injection] src/auth.ts:10");
+  expect(packed.text).toContain("Potential SQL injection near query builder");
+
+  const packedEmpty = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot: { ...makeRichSnapshot(), externalAlerts: [] },
+    files: makeRichSnapshot().files,
+    budgetBytes: 50_000,
+  });
+  expect(packedEmpty.text).not.toContain("<static_analysis_alerts>");
+});
+

@@ -203,3 +203,74 @@ test("renderPrComment uses observations when findings is empty on follow-up push
     "> [!WARNING]\n> **2 open findings** remain active from earlier review comments.",
   );
 });
+
+test("renderPrComment renders concise static analysis adjudication summary when alerts exist and omits when zero", () => {
+  const withAdjudication = renderPrComment({
+    run: baseRun,
+    headSha: "abcdef1",
+    marker,
+    output: {
+      body: "Summary body.",
+      findings: [],
+      partial: false,
+      usage: null,
+      sarifAdjudication: {
+        totalAlerts: 3,
+        confirmedCount: 1,
+        uncorroboratedCount: 2,
+        items: [
+          {
+            tool: "semgrep",
+            ruleId: "rule.a",
+            path: "src/a.ts",
+            line: 10,
+            severity: "high",
+            status: "confirmed",
+            matchedFindingLine: 10,
+          },
+          {
+            tool: "codeql",
+            ruleId: "rule.b",
+            path: "src/b.ts",
+            line: 20,
+            severity: "medium",
+            status: "uncorroborated",
+          },
+          {
+            tool: "codeql",
+            ruleId: "rule.c",
+            path: "src/c.ts",
+            line: 30,
+            severity: "low",
+            status: "uncorroborated",
+          },
+        ],
+      },
+    },
+  });
+
+  expect(withAdjudication).toContain(
+    "Static analysis adjudication: **1** confirmed, **2** uncorroborated of **3** external alerts.",
+  );
+  expect(withAdjudication).not.toContain("rule.a");
+  expect(withAdjudication).not.toContain("rule.b");
+
+  const withZero = renderPrComment({
+    run: baseRun,
+    headSha: "abcdef1",
+    marker,
+    output: {
+      body: "Summary body.",
+      findings: [],
+      partial: false,
+      usage: null,
+      sarifAdjudication: {
+        totalAlerts: 0,
+        confirmedCount: 0,
+        uncorroboratedCount: 0,
+        items: [],
+      },
+    },
+  });
+  expect(withZero).not.toContain("Static analysis adjudication:");
+});

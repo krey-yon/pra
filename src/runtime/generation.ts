@@ -53,6 +53,7 @@ import { resolveModelCost, roundCostUsd } from "./pricing.ts";
 import { evaluateHygieneGates } from "./hygiene-gates.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
+import { adjudicateSarifAlerts } from "./sarif.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
 import { createRunBudget, type RunBudget } from "./tools/budget.ts";
 import { TOOL_LIMITS } from "./tools/limits.ts";
@@ -718,6 +719,9 @@ async function generateReview(options: {
     renderOptions.describeMode = policy.describeMode;
   }
   const hygiene = evaluateHygieneGates(snapshot, policy);
+  const sarifAdjudication = snapshot.externalAlerts?.length
+    ? adjudicateSarifAlerts(snapshot.externalAlerts, observations)
+    : undefined;
   const verdict = computeReviewVerdict({
     findings: inlineCandidates,
     annotationFindings,
@@ -741,6 +745,7 @@ async function generateReview(options: {
     ...(verificationStatus ? { verificationStatus } : {}),
     ...(degradedVerification ? { degradedVerification: true } : {}),
     ...(annotationFindings.length ? { annotationFindings } : {}),
+    ...(sarifAdjudication ? { sarifAdjudication } : {}),
     mergeSignal,
     riskCategories: riskProfile.categories,
     ...(hygiene.checks.length > 0 ? { hygiene } : {}),

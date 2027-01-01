@@ -1568,3 +1568,87 @@ test("per-bundle checkpoint resumes matching bundle, re-runs invalidated bundleK
   expect(resumed.body).toContain("Initial bundle 1");
   expect(resumed.body).toContain("Refreshed bundle 2");
 });
+
+test("generateReview includes <static_analysis_alerts> in user prompt and adjudicates alerts against observations", async () => {
+  const capturedPrompts: string[] = [];
+  const complete = vi.fn(async (_m, ctx) => {
+    const prompt = String(
+      (ctx as { messages: Array<{ content: unknown }> }).messages[0]?.content ?? "",
+    );
+    capturedPrompts.push(prompt);
+    return response(
+      JSON.stringify({
+        summary: "Found real validation bug.",
+        findings: [
+          {
+            path: "src/a.ts",
+            line: 2,
+            severity: "high",
+            body: "Missing input validation on changed line.",
+          },
+        ],
+      }),
+    );
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        {
+          path: "src/a.ts",
+          patch: "@@ -1,2 +1,3 @@\n before\n+const x = input();\n+use(x);",
+          changedLines: [2, 3],
+        },
+      ],
+      externalAlerts: [
+        {
+          tool: "semgrep",
+          ruleId: "rule.confirmed",
+          path: "src/a.ts",
+          line: 3,
+          severity: "high",
+          message: "Untrusted input reaches sink",
+        },
+        {
+          tool: "codeql",
+          ruleId: "rule.unmatched",
+          path: "src/other.ts",
+          line: 42,
+          severity: "medium",
+          message: "Scanner warning without matching finding",
+        },
+      ],
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+    },
+    AbortSignal.timeout(1000),
+  );
+
+  expect(capturedPrompts[0]).toContain("<static_analysis_alerts>");
+  expect(capturedPrompts[0]).toContain("Untrusted input reaches sink");
+  expect(output.sarifAdjudication).toEqual({
+    totalAlerts: 2,
+    confirmedCount: 1,
+    uncorroboratedCount: 1,
+    items: [
+      {
+        tool: "semgrep",
+        ruleId: "rule.confirmed",
+        path: "src/a.ts",
+        line: 3,
+        severity: "high",
+        status: "confirmed",
+        matchedFindingLine: 2,
+      },
+      {
+        tool: "codeql",
+        ruleId: "rule.unmatched",
+        path: "src/other.ts",
+        line: 42,
+        severity: "medium",
+        status: "uncorroborated",
+      },
+    ],
+  });
+});
