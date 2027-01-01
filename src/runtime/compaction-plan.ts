@@ -934,19 +934,47 @@ export function evaluateCompactionBreakEven(input: {
   cachedInputRatePerMillion: number | null;
   outputRatePerMillion: number | null;
   expectedRereadTokens?: number;
+  summaryReinsertionTokens?: number;
+  turnSurvivalProbability?: number;
   cacheHitExpected?: boolean;
 }): {
   profitable: boolean;
   reason: string;
   estimatedSavingsUsd: number | null;
   estimatedCostUsd: number | null;
+  expectedRemainingCalls: number;
+  estimatedSavingsMicros: number | null;
+  estimatedCostMicros: number | null;
+  netSavingsMicros: number | null;
 } {
-  if (input.removedTokens <= 0 || input.remainingPrimaryCalls <= 0) {
+  const computeExpectedRemainingCalls = (turns: number, p?: number): number => {
+    if (turns <= 0) return 0;
+    if (p === undefined) return turns;
+    if (!Number.isFinite(p) || p <= 0) return 0;
+    const clamped = Math.min(1, p);
+    if (clamped === 1) return turns;
+    let total = 0;
+    let power = clamped;
+    for (let k = 0; k < turns; k++) {
+      total += power;
+      power *= clamped;
+    }
+    return total;
+  };
+  const expectedRemainingCalls = computeExpectedRemainingCalls(
+    input.remainingPrimaryCalls,
+    input.turnSurvivalProbability,
+  );
+  if (input.removedTokens <= 0 || expectedRemainingCalls <= 0) {
     return {
       profitable: false,
       reason: "no_remaining_savings",
       estimatedSavingsUsd: 0,
       estimatedCostUsd: 0,
+      expectedRemainingCalls: 0,
+      estimatedSavingsMicros: 0,
+      estimatedCostMicros: 0,
+      netSavingsMicros: 0,
     };
   }
   if (
@@ -960,10 +988,13 @@ export function evaluateCompactionBreakEven(input: {
       reason: "unknown_rates",
       estimatedSavingsUsd: null,
       estimatedCostUsd: null,
+      expectedRemainingCalls,
+      estimatedSavingsMicros: null,
+      estimatedCostMicros: null,
+      netSavingsMicros: null,
     };
   }
 
-  const perMillion = 1_000_000;
   const effectiveSavingRate = input.cacheHitExpected
     ? input.cachedInputRatePerMillion
     : input.inputRatePerMillion;
@@ -973,24 +1004,37 @@ export function evaluateCompactionBreakEven(input: {
       reason: "unknown_cached_rate",
       estimatedSavingsUsd: null,
       estimatedCostUsd: null,
+      expectedRemainingCalls,
+      estimatedSavingsMicros: null,
+      estimatedCostMicros: null,
+      netSavingsMicros: null,
     };
   }
 
+  const perMillion = 1_000_000;
   const rereadTokens = Math.max(0, input.expectedRereadTokens ?? 0);
-  const estimatedSavingsUsd =
-    (input.removedTokens * input.remainingPrimaryCalls * effectiveSavingRate) / perMillion;
-  const estimatedCostUsd =
-    (input.summaryInputTokens * input.inputRatePerMillion +
-      input.summaryOutputTokens * input.outputRatePerMillion +
-      rereadTokens * input.inputRatePerMillion) /
-    perMillion;
+  const reinsertionTokens = Math.max(0, input.summaryReinsertionTokens ?? 0);
+  const savingsMicrosRaw =
+    input.removedTokens * expectedRemainingCalls * effectiveSavingRate;
+  const costMicrosRaw =
+    input.summaryInputTokens * input.inputRatePerMillion +
+    input.summaryOutputTokens * input.outputRatePerMillion +
+    reinsertionTokens * expectedRemainingCalls * input.inputRatePerMillion +
+    rereadTokens * input.inputRatePerMillion;
 
-  const profitable = estimatedSavingsUsd > estimatedCostUsd;
+  const estimatedSavingsMicros = Math.round(savingsMicrosRaw);
+  const estimatedCostMicros = Math.round(costMicrosRaw);
+  const netSavingsMicros = estimatedSavingsMicros - estimatedCostMicros;
+  const profitable = savingsMicrosRaw > costMicrosRaw;
   return {
     profitable,
     reason: profitable ? "profitable" : "unprofitable",
-    estimatedSavingsUsd: Math.round(estimatedSavingsUsd * 1_000_000) / 1_000_000,
-    estimatedCostUsd: Math.round(estimatedCostUsd * 1_000_000) / 1_000_000,
+    estimatedSavingsUsd: estimatedSavingsMicros / perMillion,
+    estimatedCostUsd: estimatedCostMicros / perMillion,
+    expectedRemainingCalls,
+    estimatedSavingsMicros,
+    estimatedCostMicros,
+    netSavingsMicros,
   };
 }
 
@@ -1006,7 +1050,8 @@ export function evaluateSemanticCompactionEligibility(input: {
   priorSummaryAttempted: boolean;
   summaryRequestFitsWithoutRecursion: boolean;
   hasPrefixBoundThinkingBlocks: boolean;
-  breakEven: ReturnType<typeof evaluateCompactionBreakEven>;
+  breakEven: Pick<ReturnType<typeof evaluateCompactionBreakEven>, "profitable" | "reason"> &
+    Partial<Omit<ReturnType<typeof evaluateCompactionBreakEven>, "profitable" | "reason">>;
 }): { eligible: boolean; reason: string } {
   if (input.mode !== "hybrid") return { eligible: false, reason: "mode_disabled" };
   if (input.hasPrefixBoundThinkingBlocks) return { eligible: false, reason: "prefix_bound_thinking" };

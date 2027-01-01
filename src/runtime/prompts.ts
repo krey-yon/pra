@@ -45,6 +45,8 @@ export function buildReviewSystemPrompt(options: {
     ? [
         "TOOL USAGE:",
         "- Diff hunks are abbreviated. Before claiming a bug about missing checks, wrong types, or broken callers, call `read_file`, `search_code`, or `find_references` to inspect surrounding code and cross-file callers.",
+        "- Evaluate local arithmetic and boundary conditions visible in the diff first. When a return type or contract changes with unknown callers, resolve direct consumers and read the narrowest affected symbol; stop once no callers exist or every relevant use is protected.",
+        "- When a caller goes through a wrapper or adapter, read the conversion and its test together; stop once the conversion settles or disproves the claim. Before another broad pass on competing claims, reread the exact omitted line range.",
         "- Stop calling tools once you have sufficient verified evidence. Finalize by calling `submit_review` (or returning the final JSON object directly).",
       ].join("\n")
     : "Do not invent tools or cite code outside the supplied snapshot.";

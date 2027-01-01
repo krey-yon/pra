@@ -11,7 +11,8 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { AppError } from "../errors/app-error.ts";
-import { logError } from "../log/log.ts";
+import { logError, logInfo } from "../log/log.ts";
+import { computeConservativeAttemptBoundMicros, type RunBudgetLedger } from "./run-budget-ledger.ts";
 import { enforceContextBudget, measureContextBytes } from "./context-budget.ts";
 import {
   applySemanticSummaryToMessages,
@@ -422,6 +423,10 @@ export async function runBoundedAgentLoop(options: {
   openQuestionRegistry?: OpenQuestionRegistry;
   /** Optional scheduler/budget gate checked before an optional semantic summary call. */
   semanticSummaryGuard?: () => boolean;
+  /** Optional shared in-run ledger used to reserve and settle optional compact calls. */
+  runBudgetLedger?: RunBudgetLedger;
+  /** Optional probability of reaching each subsequent primary turn for break-even math. */
+  turnSurvivalProbability?: number;
   /** Optional hint whether provider prompt cache hits are expected for break-even math. */
   cacheHitExpected?: boolean;
   trace?: Snapshot["trace"];
@@ -432,6 +437,7 @@ export async function runBoundedAgentLoop(options: {
   text: string;
   resolvedModel: string;
   usage: ModelUsage | null;
+  compactUsage: ModelUsage | null;
   toolEvidence: string[];
   receipts: EvidenceReceipt[];
   deliveredReadBlocks: Array<{ text: string; sidecar: ToolOutcomeSidecar }>;
@@ -458,6 +464,8 @@ export async function runBoundedAgentLoop(options: {
     pendingQuestions,
     openQuestionRegistry,
     semanticSummaryGuard,
+    runBudgetLedger,
+    turnSurvivalProbability,
     cacheHitExpected = false,
     reservedTerminalTool,
     trace,
@@ -494,6 +502,7 @@ export async function runBoundedAgentLoop(options: {
     attempt: 0,
   };
   let usage: ModelUsage | null = null;
+  let compactUsage: ModelUsage | null = null;
   let lastResolvedModel = modelId;
   const toolEvidence: string[] = [];
   const receipts: EvidenceReceipt[] = [];
@@ -611,6 +620,7 @@ export async function runBoundedAgentLoop(options: {
             remainingPrimaryCalls: Math.max(0, effectiveMaxTurns - turn - 1),
             summaryInputTokens: approxSummaryInputTokens,
             summaryOutputTokens: 256,
+            summaryReinsertionTokens: 256,
             inputRatePerMillion: hasRates ? rates.input : null,
             cachedInputRatePerMillion:
               hasRates && typeof rates.cacheRead === "number" && rates.cacheRead > 0
@@ -618,6 +628,7 @@ export async function runBoundedAgentLoop(options: {
                 : null,
             outputRatePerMillion: hasRates ? rates.output : null,
             expectedRereadTokens: Math.floor(approxRemovedTokens * 0.25),
+            ...(turnSurvivalProbability !== undefined ? { turnSurvivalProbability } : {}),
             cacheHitExpected,
           });
           const eligibility = evaluateSemanticCompactionEligibility({
@@ -634,81 +645,127 @@ export async function runBoundedAgentLoop(options: {
             breakEven,
           });
           if (eligibility.eligible) {
-            semanticSummaryAttempted = true;
-            const summaryScope = runBudget.scoped(15_000, signal);
-            try {
-              const summaryCallId = randomUUID();
-              const summaryResult = await withCallUsageContext(
-                {
-                  runId: effectiveScope.runId,
-                  callId: summaryCallId,
-                  logicalStepId: `${effectiveScope.bundleKey || effectiveScope.role}:compact:${turn}`,
+            const summaryCallId = randomUUID();
+            const summaryMaxOutputTokens = Math.min(512, maxTokens);
+            const summaryBoundMicros = computeConservativeAttemptBoundMicros({
+              maxInputBytes: summaryPrompt.requestBytes,
+              maxOutputTokens: summaryMaxOutputTokens,
+              rates: model.cost,
+            });
+            const admission = runBudgetLedger
+              ? runBudgetLedger.admitAttempt({
+                  attemptId: summaryCallId,
                   phase: "compact",
-                  trace,
-                },
-                () =>
-                  complete(
-                    model,
-                    {
-                      systemPrompt: summaryPrompt.systemPrompt,
-                      messages: [
-                        { role: "user", content: summaryPrompt.userPrompt, timestamp: Date.now() },
-                      ],
-                    },
-                    {
-                      signal: summaryScope.signal,
-                      maxTokens: Math.min(512, maxTokens),
-                      timeoutMs: 15_000,
-                      maxRetries: 0,
-                      cacheRetention: "none",
-                      ...(sessionId ? { sessionId } : {}),
-                      toolChoice: "none",
-                    },
-                  ),
-              );
-              // Always bill the attempted summary call through Plan 02 even if discarded.
-              usage = mergeUsage(usage, summaryResult, provider, modelId, model);
-              if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
-              if (summaryResult.stopReason === "stop") {
-                const rawSummary = summaryResult.content
-                  .filter((c) => c.type === "text")
-                  .map((c) => c.text)
-                  .join("\n");
-                const validatedSummary = validateSemanticSummaryOutput(
-                  rawSummary,
-                  plan.knownRefs,
+                  optional: true,
+                  nextBoundMicros: summaryBoundMicros,
+                  remainingMs: runBudget.remainingMs(),
+                  estimatedMs: 15_000,
+                })
+              : ({ allowed: true, reservedMicros: summaryBoundMicros ?? 0n } as const);
+            if (!admission.allowed) {
+              semanticSummaryStatus = `skipped:ledger_${admission.reason}`;
+              logInfo(`compact_skipped:${semanticSummaryStatus}:turn=${turn}`);
+            } else {
+              semanticSummaryAttempted = true;
+              const summaryScope = runBudget.scoped(15_000, signal);
+              try {
+                const summaryResult = await withCallUsageContext(
+                  {
+                    runId: effectiveScope.runId,
+                    callId: summaryCallId,
+                    logicalStepId: `${effectiveScope.bundleKey || effectiveScope.role}:compact:${turn}`,
+                    phase: "compact",
+                    trace,
+                  },
+                  () =>
+                    complete(
+                      model,
+                      {
+                        systemPrompt: summaryPrompt.systemPrompt,
+                        messages: [
+                          { role: "user", content: summaryPrompt.userPrompt, timestamp: Date.now() },
+                        ],
+                      },
+                      {
+                        signal: summaryScope.signal,
+                        maxTokens: summaryMaxOutputTokens,
+                        timeoutMs: 15_000,
+                        maxRetries: 0,
+                        cacheRetention: "none",
+                        ...(sessionId ? { sessionId } : {}),
+                        toolChoice: "none",
+                      },
+                    ),
                 );
-                if (validatedSummary.ok) {
-                  const applied = applySemanticSummaryToMessages({
-                    deterministicPlan: plan,
-                    summary: validatedSummary.value,
-                    pendingQuestions: deterministicPendingQuestions,
-                    removableGroupIds: new Set(removableGroups.map((g) => g.id)),
-                    maxInputBytes: currentMaxInputBytes,
-                    systemPrompt,
-                    ...(toolsEnabled ? { tools: toolDeclarations } : {}),
-                  });
-                  if (applied.applied) {
-                    messages = applied.messages;
-                    semanticSummaryStatus = "applied";
-                    compactionApplied = true;
+                // Always bill the attempted summary call through Plan 02 even if discarded.
+                usage = mergeUsage(usage, summaryResult, provider, modelId, model);
+                compactUsage = mergeUsage(compactUsage, summaryResult, provider, modelId, model);
+                const summaryCostUsd = computeUsageCostUsd(summaryResult, model);
+                const actualMicros =
+                  summaryCostUsd !== null && Number.isFinite(summaryCostUsd) && summaryCostUsd >= 0
+                    ? BigInt(Math.round(summaryCostUsd * 1_000_000))
+                    : null;
+                runBudgetLedger?.recordSettledAttempt(summaryCallId, {
+                  phase: "compact",
+                  optional: true,
+                  status: actualMicros !== null ? "known" : "uncertain",
+                  actualMicros,
+                  reservedMicros: admission.reservedMicros,
+                });
+                if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+                if (summaryResult.stopReason === "stop") {
+                  const rawSummary = summaryResult.content
+                    .filter((c) => c.type === "text")
+                    .map((c) => c.text)
+                    .join("\n");
+                  const validatedSummary = validateSemanticSummaryOutput(
+                    rawSummary,
+                    plan.knownRefs,
+                  );
+                  if (validatedSummary.ok) {
+                    const applied = applySemanticSummaryToMessages({
+                      deterministicPlan: plan,
+                      summary: validatedSummary.value,
+                      pendingQuestions: deterministicPendingQuestions,
+                      removableGroupIds: new Set(removableGroups.map((g) => g.id)),
+                      maxInputBytes: currentMaxInputBytes,
+                      systemPrompt,
+                      ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+                    });
+                    if (applied.applied) {
+                      messages = applied.messages;
+                      semanticSummaryStatus = "applied";
+                      compactionApplied = true;
+                    } else {
+                      semanticSummaryStatus = `discarded:${applied.reason}`;
+                      logInfo(`compact_fallback:${semanticSummaryStatus}:turn=${turn}`);
+                    }
                   } else {
-                    semanticSummaryStatus = `discarded:${applied.reason}`;
+                    semanticSummaryStatus = `invalid:${validatedSummary.reason}`;
+                    logInfo(`compact_fallback:${semanticSummaryStatus}:turn=${turn}`);
                   }
                 } else {
-                  semanticSummaryStatus = `invalid:${validatedSummary.reason}`;
+                  semanticSummaryStatus = `stop:${summaryResult.stopReason}`;
+                  logInfo(`compact_fallback:${semanticSummaryStatus}:turn=${turn}`);
                 }
-              } else {
-                semanticSummaryStatus = `stop:${summaryResult.stopReason}`;
+              } catch (err) {
+                runBudgetLedger?.recordSettledAttempt(summaryCallId, {
+                  phase: "compact",
+                  optional: true,
+                  status: "uncertain",
+                  actualMicros: null,
+                  reservedMicros: admission.reservedMicros,
+                });
+                if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+                semanticSummaryStatus = err instanceof AppError ? err.code : "failed";
+                logInfo(`compact_fallback:${semanticSummaryStatus}:turn=${turn}`);
+              } finally {
+                summaryScope.dispose();
               }
-            } catch (err) {
-              if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
-              semanticSummaryStatus = err instanceof AppError ? err.code : "failed";
-            } finally {
-              summaryScope.dispose();
             }
           } else {
             semanticSummaryStatus = `skipped:${eligibility.reason}`;
+            logInfo(`compact_skipped:${semanticSummaryStatus}:turn=${turn}`);
           }
         }
       }
@@ -1208,6 +1265,7 @@ export async function runBoundedAgentLoop(options: {
               text: accepted.text,
               resolvedModel: lastResolvedModel,
               usage,
+              compactUsage,
               toolEvidence,
               receipts,
               deliveredReadBlocks,
@@ -1295,6 +1353,7 @@ export async function runBoundedAgentLoop(options: {
       text,
       resolvedModel: lastResolvedModel,
       usage,
+      compactUsage,
       toolEvidence,
       receipts,
       deliveredReadBlocks,

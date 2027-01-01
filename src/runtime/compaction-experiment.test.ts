@@ -12,6 +12,7 @@ import {
   planDeterministicCompaction,
 } from "./compaction-plan.ts";
 import { createLedgerFromReceipt, type ToolOutcomeSidecar } from "./evidence-receipts.ts";
+import { RunBudgetLedger } from "./run-budget-ledger.ts";
 import { renderToolOutcome } from "./tools/render.ts";
 import type { ToolSuccess } from "./tools/registry.ts";
 import { observeCompletion } from "./usage-observer.ts";
@@ -562,4 +563,244 @@ test("semantic summary failure modes (oversized, invalid JSON, timeout) never re
 
   // Overflow retry cap (1 retry per turn => 2 total attempts on that turn) is preserved.
   expect(overflowCount).toBeLessThanOrEqual(2);
+});
+
+test("evaluateCompactionBreakEven matches Guide 04 worked microdollar example and survival weighting", () => {
+  const noCache = evaluateCompactionBreakEven({
+    removedTokens: 4_000,
+    remainingPrimaryCalls: 2,
+    summaryInputTokens: 3_000,
+    summaryOutputTokens: 200,
+    summaryReinsertionTokens: 200,
+    expectedRereadTokens: 1_000,
+    inputRatePerMillion: 1,
+    outputRatePerMillion: 4,
+    cachedInputRatePerMillion: 0.1,
+    cacheHitExpected: false,
+  });
+  expect(noCache.estimatedSavingsMicros).toBe(8_000);
+  expect(noCache.estimatedCostMicros).toBe(5_200);
+  expect(noCache.netSavingsMicros).toBe(2_800);
+  expect(noCache.profitable).toBe(true);
+  expect(noCache.expectedRemainingCalls).toBe(2);
+
+  const withCache = evaluateCompactionBreakEven({
+    removedTokens: 4_000,
+    remainingPrimaryCalls: 2,
+    summaryInputTokens: 3_000,
+    summaryOutputTokens: 200,
+    summaryReinsertionTokens: 200,
+    expectedRereadTokens: 1_000,
+    inputRatePerMillion: 1,
+    outputRatePerMillion: 4,
+    cachedInputRatePerMillion: 0.1,
+    cacheHitExpected: true,
+  });
+  expect(withCache.estimatedSavingsMicros).toBe(800);
+  expect(withCache.estimatedCostMicros).toBe(5_200);
+  expect(withCache.netSavingsMicros).toBe(-4_400);
+  expect(withCache.profitable).toBe(false);
+
+  const discounted = evaluateCompactionBreakEven({
+    removedTokens: 4_000,
+    remainingPrimaryCalls: 2,
+    summaryInputTokens: 3_000,
+    summaryOutputTokens: 200,
+    summaryReinsertionTokens: 200,
+    expectedRereadTokens: 1_000,
+    inputRatePerMillion: 1,
+    outputRatePerMillion: 4,
+    cachedInputRatePerMillion: 0.1,
+    turnSurvivalProbability: 0.5,
+    cacheHitExpected: false,
+  });
+  // p + p^2 = 0.5 + 0.25 = 0.75 expected future turns -> savings 3,000 < cost 4,950.
+  expect(discounted.expectedRemainingCalls).toBeCloseTo(0.75, 5);
+  expect(discounted.estimatedSavingsMicros).toBe(3_000);
+  expect(discounted.estimatedCostMicros).toBe(4_950);
+  expect(discounted.profitable).toBe(false);
+});
+
+test("shared RunBudgetLedger gates compact calls, prevents double-counting, and blocks subsequent join", async () => {
+  const makeBigFile = (path: string, tag: string): Extract<RepoReadResult, { ok: true }> => ({
+    ok: true,
+    path,
+    ref: "head",
+    refSha: "head-sha",
+    snapshotId: "head:head-sha",
+    totalLines: 120,
+    startLine: 1,
+    endLine: 120,
+    rows: Array.from({ length: 120 }, (_, i) => ({
+      line: i + 1,
+      text: `export const ${tag}_${i + 1} = "${"v".repeat(120)}";`,
+    })),
+    truncated: false,
+  });
+  const gateway = makeGateway({
+    "src/a.ts": makeBigFile("src/a.ts", "alpha"),
+    "src/b.ts": makeBigFile("src/b.ts", "beta"),
+    "src/c.ts": makeBigFile("src/c.ts", "gamma"),
+    "src/d.ts": makeBigFile("src/d.ts", "delta"),
+  });
+  const pinnedRefs = [
+    { path: "src/a.ts", line: 10, priority: 5, questionId: "qa" },
+    { path: "src/a.ts", line: 30, priority: 5, questionId: "qa" },
+    { path: "src/a.ts", line: 50, priority: 5, questionId: "qa" },
+    { path: "src/b.ts", line: 10, priority: 5, questionId: "qb" },
+    { path: "src/b.ts", line: 30, priority: 5, questionId: "qb" },
+    { path: "src/b.ts", line: 50, priority: 5, questionId: "qb" },
+  ];
+
+  const runWithLedger = async (options: {
+    ledger: RunBudgetLedger;
+    maxTurns?: number;
+    summaryReply?: string;
+    compactionMode?: "deterministic" | "hybrid";
+  }) => {
+    const traces: Array<{ event: string; payload: Record<string, unknown> }> = [];
+    let summaryCalls = 0;
+    let mainTurn = 0;
+    const out = await runBoundedAgentLoop({
+      model: pricedModel,
+      complete: async (_m, ctx, opts) => {
+        if (opts.toolChoice === "none" || (ctx.systemPrompt ?? "").includes("Summarize unresolved questions")) {
+          summaryCalls++;
+          return assistant(
+            [
+              {
+                type: "text",
+                text:
+                  options.summaryReply ??
+                  JSON.stringify({
+                    version: 1,
+                    open: [{ question: "Is end exclusive?", refs: ["r1"] }],
+                    next: [],
+                    uncertain: [],
+                  }),
+              },
+            ],
+            "stop",
+            { input: 100, output: 50 },
+          );
+        }
+        mainTurn++;
+        if (mainTurn <= 3) {
+          const paths = ["src/a.ts", "src/b.ts", "src/c.ts"];
+          return assistant([readCall(`tc-${mainTurn}`, paths[mainTurn - 1]!)], "toolUse");
+        }
+        if (mainTurn === 4 && (options.maxTurns ?? 9) > 5) {
+          return assistant([readCall("tc-4", "src/d.ts")], "toolUse");
+        }
+        return assistant([{ type: "text", text: "done" }], "stop");
+      },
+      systemPrompt: "sys",
+      userPrompt: `diff ${"u".repeat(200)}`,
+      maxTokens: 1024,
+      compactionThresholdBytes: 12_000,
+      maxTurns: options.maxTurns ?? 9,
+      provider: "custom",
+      modelId: "fixture-model",
+      repoTools: gateway,
+      compactionMode: options.compactionMode ?? "hybrid",
+      pinnedRefs,
+      pendingQuestions: ["Verify last-day exclusive end"],
+      runBudgetLedger: options.ledger,
+      trace: (event, payload) => traces.push({ event, payload }),
+      signal: AbortSignal.timeout(2_000),
+    });
+    const statuses = traces
+      .filter((e) => e.event === "agent_turn" && typeof e.payload.semanticSummaryStatus === "string")
+      .map((e) => e.payload.semanticSummaryStatus);
+    return { out, summaryCalls, statuses };
+  };
+
+  // 1. Optional limit 0 denies compact call before dispatch.
+  const deniedSlotLedger = new RunBudgetLedger({
+    capMicros: 500_000n,
+    finalReserveMicros: 10_000n,
+    finalReserveMs: 0,
+    maxOptionalCalls: 0,
+  });
+  const deniedSlot = await runWithLedger({ ledger: deniedSlotLedger });
+  expect(deniedSlot.summaryCalls).toBe(0);
+  expect(deniedSlot.statuses).toContain("skipped:ledger_optional_limit");
+  expect(deniedSlotLedger.optionalCallsUsed()).toBe(0);
+
+  // 2. Tight spend cap denies compact call before dispatch.
+  const deniedBudgetLedger = new RunBudgetLedger({
+    capMicros: 10_000n,
+    finalReserveMicros: 5_000n,
+    finalReserveMs: 0,
+    maxOptionalCalls: 2,
+  });
+  const deniedBudget = await runWithLedger({ ledger: deniedBudgetLedger });
+  expect(deniedBudget.summaryCalls).toBe(0);
+  expect(deniedBudget.statuses).toContain("skipped:ledger_budget");
+
+  // 3. One turn left (maxTurns=6, triggers compaction on turn 4 -> 1 turn remaining).
+  const oneTurnLedger = new RunBudgetLedger({
+    capMicros: 500_000n,
+    finalReserveMicros: 10_000n,
+    finalReserveMs: 0,
+    maxOptionalCalls: 2,
+  });
+  const oneTurnLeft = await runWithLedger({ ledger: oneTurnLedger, maxTurns: 6 });
+  expect(oneTurnLeft.summaryCalls).toBe(0);
+  expect(oneTurnLeft.statuses).toContain("skipped:insufficient_turns");
+
+  // 4. Shared allowance: compact consumes the 1 optional call -> jointReview is blocked by optional_limit.
+  const sharedLedger = new RunBudgetLedger({
+    capMicros: 500_000n,
+    finalReserveMicros: 10_000n,
+    finalReserveMs: 0,
+    maxOptionalCalls: 1,
+  });
+  const hybridRun = await runWithLedger({ ledger: sharedLedger });
+  expect(hybridRun.summaryCalls).toBe(1);
+  expect(hybridRun.out.compactUsage?.costUsd).toBeGreaterThan(0);
+  expect(sharedLedger.optionalCallsUsed()).toBe(1);
+  const joinAdmission = sharedLedger.admitAttempt({
+    attemptId: "join:link-1",
+    phase: "join",
+    optional: true,
+    nextBoundMicros: 10_000n,
+    remainingMs: 60_000,
+    estimatedMs: 5_000,
+  });
+  expect(joinAdmission).toEqual({ allowed: false, reason: "optional_limit" });
+
+  // 5. Invalid summary JSON falls back to deterministic plan while still charging ledger and compactUsage.
+  const invalidLedger = new RunBudgetLedger({
+    capMicros: 500_000n,
+    finalReserveMicros: 10_000n,
+    finalReserveMs: 0,
+    maxOptionalCalls: 1,
+  });
+  const invalidRun = await runWithLedger({
+    ledger: invalidLedger,
+    summaryReply: '{"version":1,"open":[{"question":"bad","refs":["nonexistent_ref"]}],"next":[],"uncertain":[]}',
+  });
+  expect(invalidRun.summaryCalls).toBe(1);
+  expect(invalidRun.statuses.some((s) => typeof s === "string" && s.startsWith("invalid:"))).toBe(true);
+  expect(invalidRun.out.compactUsage?.costUsd).toBeGreaterThan(0);
+  expect(invalidLedger.optionalCallsUsed()).toBe(1);
+
+  // 6. Provenance guarantees: fallback invalid hybrid matches deterministic exactly,
+  // and applied hybrid drops receipts for summarized exchanges (never promotes summary notes).
+  const detLedger = new RunBudgetLedger({
+    capMicros: 500_000n,
+    finalReserveMicros: 10_000n,
+    finalReserveMs: 0,
+    maxOptionalCalls: 1,
+  });
+  const detRun = await runWithLedger({ ledger: detLedger, compactionMode: "deterministic" });
+  expect(detRun.out.compactUsage).toBeNull();
+  const receiptPaths = (r: typeof detRun.out) =>
+    [...new Set((r.receipts.at(-1)?.spans ?? []).map((s) => s.path))].sort();
+  expect(receiptPaths(invalidRun.out)).toEqual(receiptPaths(detRun.out));
+  expect(receiptPaths(hybridRun.out)).toEqual(["src/d.ts"]);
+  expect(
+    hybridRun.out.receipts.flatMap((r) => r.spans).every((s) => !s.path.includes("task_notes")),
+  ).toBe(true);
 });

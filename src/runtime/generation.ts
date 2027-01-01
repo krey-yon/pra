@@ -856,6 +856,7 @@ async function generateReview(options: {
       usageCalibrationMode: options.usageCalibrationMode,
       compactionMode: options.compactionMode,
       ...(semanticSummaryGuard ? { semanticSummaryGuard } : {}),
+      runBudgetLedger,
       runBudget,
       signal,
     };
@@ -1033,12 +1034,21 @@ async function generateReview(options: {
           semanticSummaryGuard,
         );
         completedByIndex.set(nextIndex, { result, fromCheckpoint: false });
-        const actualMicros = usdToMicros(result.usage?.costUsd);
+        const actualMicrosStr = usdToMicros(result.usage?.costUsd);
+        const actualMicros = actualMicrosStr !== null ? BigInt(actualMicrosStr) : null;
+        const compactMicrosStr = usdToMicros(result.compactUsage?.costUsd);
+        const compactMicros = compactMicrosStr !== null ? BigInt(compactMicrosStr) : 0n;
+        const primaryActualMicros =
+          actualMicros !== null
+            ? actualMicros > compactMicros
+              ? actualMicros - compactMicros
+              : 0n
+            : null;
         runBudgetLedger.recordSettledAttempt(`bundle:${candidate.planIndex}:${candidate.key}`, {
           phase: "review",
           optional: false,
-          status: actualMicros !== null ? "known" : "uncertain",
-          actualMicros: actualMicros !== null ? BigInt(actualMicros) : null,
+          status: primaryActualMicros !== null ? "known" : "uncertain",
+          actualMicros: primaryActualMicros,
           reservedMicros: candidate.reserveMicros ?? 0n,
         });
       } catch (err) {
@@ -1181,13 +1191,22 @@ async function generateReview(options: {
         shadowAttemptedIds.push(String(spec.planIndex));
         result = await runAndPersistBundle(spec, bundleKey, snapshotContentId);
         fromCheckpoint = false;
-        const incMicros = usdToMicros(result.usage?.costUsd);
-        if (incMicros !== null) shadowSpentMicros += BigInt(incMicros);
+        const incMicrosStr = usdToMicros(result.usage?.costUsd);
+        const incMicros = incMicrosStr !== null ? BigInt(incMicrosStr) : null;
+        const compactMicrosStr = usdToMicros(result.compactUsage?.costUsd);
+        const compactMicros = compactMicrosStr !== null ? BigInt(compactMicrosStr) : 0n;
+        if (incMicros !== null) shadowSpentMicros += incMicros;
+        const primaryActualMicros =
+          incMicros !== null
+            ? incMicros > compactMicros
+              ? incMicros - compactMicros
+              : 0n
+            : null;
         runBudgetLedger.recordSettledAttempt(`bundle:${spec.planIndex}:${bundleKey}`, {
           phase: "review",
           optional: false,
-          status: incMicros !== null ? "known" : "uncertain",
-          actualMicros: incMicros !== null ? BigInt(incMicros) : null,
+          status: primaryActualMicros !== null ? "known" : "uncertain",
+          actualMicros: primaryActualMicros,
           reservedMicros: bundlePlan.candidates[spec.planIndex]?.reserveMicros ?? 0n,
         });
       }
@@ -1558,6 +1577,7 @@ type BundleRunResult = {
   findings: Finding[];
   partial: boolean;
   usage: ModelUsage | null;
+  compactUsage?: ModelUsage | null;
   toolEvidence: string[];
   receipts: EvidenceReceipt[];
   candidateProvenance: CandidateProvenance[];
@@ -1630,6 +1650,7 @@ async function runAndAnchorBundle(options: {
   usageCalibrationMode?: UsageCalibrationMode;
   compactionMode?: CompactionMode;
   semanticSummaryGuard?: () => boolean;
+  runBudgetLedger?: RunBudgetLedger;
   scheduler?: Partial<SchedulerConfig>;
   runBudget: RunBudget;
   signal: AbortSignal;
@@ -1749,6 +1770,7 @@ async function runAndAnchorBundle(options: {
     compactionMode: options.compactionMode,
     ...(openQuestionRegistry ? { openQuestionRegistry } : {}),
     ...(options.semanticSummaryGuard ? { semanticSummaryGuard: options.semanticSummaryGuard } : {}),
+    ...(options.runBudgetLedger ? { runBudgetLedger: options.runBudgetLedger } : {}),
     ...(reservedTerminalTool ? { reservedTerminalTool } : {}),
     maxInputBytes: budget,
     trace: snapshot.trace,
@@ -1806,6 +1828,7 @@ async function runAndAnchorBundle(options: {
           findings: legacyCheck.verified,
           partial: packed.partial,
           usage,
+          compactUsage: res.compactUsage,
           toolEvidence: res.toolEvidence,
           receipts: res.receipts,
           candidateProvenance: buildProvenance(
@@ -1832,6 +1855,7 @@ async function runAndAnchorBundle(options: {
         findings: scopedCheck.verified,
         partial: packed.partial,
         usage,
+        compactUsage: res.compactUsage,
         toolEvidence: res.toolEvidence,
         receipts: res.receipts,
         candidateProvenance: buildProvenance(
@@ -1915,6 +1939,7 @@ async function runAndAnchorBundle(options: {
       findings: legacyRepaired.verified,
       partial: packed.partial,
       usage,
+      compactUsage: res.compactUsage,
       toolEvidence: res.toolEvidence,
       receipts: allReceipts,
       candidateProvenance: buildProvenance(
@@ -1940,6 +1965,7 @@ async function runAndAnchorBundle(options: {
     findings: repairedCheck.verified,
     partial: packed.partial,
     usage,
+    compactUsage: res.compactUsage,
     toolEvidence: res.toolEvidence,
     receipts: allReceipts,
     candidateProvenance: buildProvenance(
