@@ -315,3 +315,96 @@ test("bounds enforce MAX_LINKS_PER_PRODUCER and MAX_CANDIDATE_LINKS_PER_RUN with
     );
   }
 });
+
+test("progression telemetry tracks unchanged consumers, Python imports, unsupported languages, and drop reasons", async () => {
+  const files: SnapshotFile[] = [
+    makeFile(
+      "services/pricing.py",
+      "@@ -1,3 +1,3 @@\n def calc_total(seconds: int):\n-    return seconds * 1000\n+    return seconds",
+      [2],
+    ),
+    makeFile(
+      "legacy/billing.rb",
+      "@@ -1,2 +1,2 @@\n+def charge(amount)\n+  amount\n+end",
+      [1],
+    ),
+    makeFile(
+      "packages/core/orphan.ts",
+      "@@ -1,2 +1,2 @@\n+export function unusedHelper(x: number) { return x === 0 ? 1 : x; }",
+      [1],
+    ),
+  ];
+
+  const gateway: RepoToolGateway = {
+    readFile: vi.fn(async (filePath): Promise<RepoReadResult> => {
+      const map: Record<string, string> = {
+        "services/pricing.py": "def calc_total(seconds: int):\n    return seconds\n",
+        "apps/worker.py":
+          "from services.pricing import calc_total as compute_fee\n\ndef run(s: int):\n    return compute_fee(s)\n",
+        "packages/core/orphan.ts":
+          "export function unusedHelper(x: number) { return x === 0 ? 1 : x; }\n",
+      };
+      const text = map[filePath];
+      if (!text) return { ok: false, code: "not_found", message: "missing", retryable: false };
+      const rows = text.split("\n").map((t, i) => ({ line: i + 1, text: t }));
+      return {
+        ok: true,
+        path: filePath,
+        ref: "head",
+        refSha: "h5",
+        snapshotId: "head:h5",
+        totalLines: rows.length,
+        startLine: 1,
+        endLine: rows.length,
+        rows,
+        truncated: false,
+      };
+    }),
+    searchCode: vi.fn(async (query): Promise<RepoSearchResult> => {
+      if (query === "calc_total") {
+        return {
+          ok: true,
+          items: [{ path: "apps/worker.py", fragment: "compute_fee(s)" }],
+          completeness: { status: "complete" },
+        };
+      }
+      return { ok: true, items: [], completeness: { status: "complete" } };
+    }),
+    listDirectory: vi.fn(async (): Promise<RepoListResult> => ({
+      ok: true,
+      path: "",
+      ref: "head",
+      refSha: "h5",
+      snapshotId: "head:h5",
+      entries: [],
+      completeness: { status: "complete" },
+    })),
+  };
+
+  const index = await discoverReviewLinks({
+    headSha: "h5",
+    files,
+    fileToBundleKey: new Map([
+      ["services/pricing.py", "b0"],
+      ["packages/core/orphan.ts", "b1"],
+    ]),
+    impactSummary: "- `calc_total` (services/pricing.py) | callers: apps/missing_caller.py:12 (run)",
+    repoTools: gateway,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(index.eligibleChangedSymbols).toBeGreaterThanOrEqual(2);
+  expect(index.resolvedConsumers).toBe(1);
+  expect(index.unchangedConsumersResolved).toBe(1);
+  expect(index.droppedByReason.unsupported_language).toBe(1);
+  expect(index.droppedByReason.no_relevant_edge).toBeGreaterThanOrEqual(1);
+  expect(index.droppedByReason.missing_source).toBe(1);
+
+  const pyLink = index.links.find((l) => l.producerPath === "services/pricing.py")!;
+  expect(pyLink).toBeDefined();
+  expect(pyLink.consumerPath).toBe("apps/worker.py");
+  expect(pyLink.consumerChanged).toBe(false);
+  expect(pyLink.language).toBe("python");
+  expect(pyLink.anchorPath).toBe("services/pricing.py");
+  expect(pyLink.ambiguity).toBe("resolved");
+});

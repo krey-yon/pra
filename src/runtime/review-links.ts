@@ -11,6 +11,32 @@ export type LinkAmbiguity =
   | "dynamic_dispatch"
   | "missing_intermediate";
 
+export type LinkDropReason =
+  | "discovery_error"
+  | "unsupported_language"
+  | "no_relevant_edge"
+  | "ambiguity"
+  | "truncation"
+  | "same_bundle"
+  | "missing_source"
+  | "spend"
+  | "timeout"
+  | "refutation"
+  | "duplicate";
+
+export type LinkProgressionTelemetry = Readonly<{
+  eligibleChangedSymbols: number;
+  resolvedConsumers: number;
+  unchangedConsumersResolved: number;
+  sameBundleSkipped: number;
+  completeSourcePackets: number;
+  admittedCalls: number;
+  confirmedCandidates: number;
+  verifiedIssues: number;
+  newUsefulNotices: number;
+  droppedByReason: Readonly<Partial<Record<LinkDropReason, number>>>;
+}>;
+
 export type ReviewLink = Readonly<{
   key: string;
   headSha: string;
@@ -35,6 +61,8 @@ export type ReviewLink = Readonly<{
   ambiguity: LinkAmbiguity;
   required: boolean;
   reason: string;
+  consumerChanged?: boolean;
+  language?: "typescript" | "javascript" | "python";
 }>;
 
 export type ReviewLinkIndex = Readonly<{
@@ -45,6 +73,10 @@ export type ReviewLinkIndex = Readonly<{
   truncated: boolean;
   skippedSameBundle: number;
   rejectedNameOnly: number;
+  eligibleChangedSymbols: number;
+  resolvedConsumers: number;
+  unchangedConsumersResolved: number;
+  droppedByReason: Readonly<Partial<Record<LinkDropReason, number>>>;
 }>;
 
 export const DEFAULT_JOINT_SCORE_THRESHOLD = 7;
@@ -53,6 +85,30 @@ export const MAX_CANDIDATE_LINKS_PER_RUN = 64;
 export const MAX_INTERMEDIATE_HOPS = 1;
 
 const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const PYTHON_EXTENSION = ".py";
+const SUPPORTED_SOURCE_EXTENSIONS = new Set([...RESOLVE_EXTENSIONS, PYTHON_EXTENSION]);
+const UNSUPPORTED_CODE_EXTENSIONS = new Set([
+  ".go",
+  ".rs",
+  ".java",
+  ".kt",
+  ".kts",
+  ".cs",
+  ".rb",
+  ".php",
+  ".swift",
+  ".c",
+  ".cc",
+  ".cpp",
+  ".h",
+  ".hpp",
+  ".scala",
+]);
+const IMPACT_CALLER_TOKEN_RE = /([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)(?::\d+)?(?:\s*\([^)]+\))?/g;
+const IMPACT_SIMPLE_CALLER_RE =
+  /\b([A-Za-z_$][A-Za-z0-9_$]*)\s+called\s+by\s+([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)/i;
+const MAX_EXTERNAL_CONSUMERS_PER_RUN = 24;
+const MAX_EXTERNAL_SEARCH_SYMBOLS = 6;
 const CONTRACT_CHANGE_RE =
   /\breturn\b|<=|>=|===|!==|[<>]|\b(?:ms|millis|milliseconds|sec|secs|seconds|sort|order|status|default|retry|continue|continuation|cursor|first|last|end|start|exclusive|inclusive|length|count|total)\b|export\s+(?:type|interface|function|class|const)\b|\w+\s*:/i;
 const REEXPORT_NAMED_RE =
@@ -184,6 +240,90 @@ function stripExtension(filePath: string): string {
   return filePath;
 }
 
+function linkLanguageForPath(filePath: string): "typescript" | "javascript" | "python" | undefined {
+  const ext = path.posix.extname(filePath).toLowerCase();
+  if (ext === ".py") return "python";
+  if ([".ts", ".tsx", ".mts", ".cts"].includes(ext)) return "typescript";
+  if ([".js", ".jsx", ".mjs", ".cjs"].includes(ext)) return "javascript";
+  return undefined;
+}
+
+function isSupportedSourcePath(filePath: string): boolean {
+  return SUPPORTED_SOURCE_EXTENSIONS.has(path.posix.extname(filePath).toLowerCase());
+}
+
+function isUnsupportedCodePath(filePath: string): boolean {
+  return UNSUPPORTED_CODE_EXTENSIONS.has(path.posix.extname(filePath).toLowerCase());
+}
+
+function resolvePythonImportTarget(
+  fromFile: string,
+  specifier: string,
+  knownPaths: ReadonlySet<string>,
+): { resolved: string | null; ambiguous: boolean; rawRelativeGuess: string | null } {
+  const spec = specifier.trim();
+  if (!spec) return { resolved: null, ambiguous: false, rawRelativeGuess: null };
+
+  const dotMatch = /^(\.+)(.*)$/.exec(spec);
+  if (dotMatch) {
+    const dots = dotMatch[1]!.length;
+    const modPart = dotMatch[2]!.replace(/\./g, "/");
+    let dir = path.posix.dirname(normalizeEvidencePath(fromFile));
+    for (let i = 1; i < dots; i++) dir = path.posix.dirname(dir);
+    const base = normalizeEvidencePath(modPart ? path.posix.join(dir, modPart) : dir);
+    const candidates = [`${base}.py`, `${base}/__init__.py`].map(normalizeEvidencePath);
+    const hits = candidates.filter((c) => knownPaths.has(c));
+    if (hits.length === 1) return { resolved: hits[0]!, ambiguous: false, rawRelativeGuess: null };
+    if (hits.length > 1) return { resolved: null, ambiguous: true, rawRelativeGuess: null };
+    return { resolved: null, ambiguous: false, rawRelativeGuess: candidates[0] ?? null };
+  }
+
+  const modPath = normalizeEvidencePath(spec.replace(/\./g, "/"));
+  if (!modPath) return { resolved: null, ambiguous: false, rawRelativeGuess: null };
+  const exactHits = [`${modPath}.py`, `${modPath}/__init__.py`].filter((c) => knownPaths.has(c));
+  if (exactHits.length === 1) return { resolved: exactHits[0]!, ambiguous: false, rawRelativeGuess: null };
+  if (exactHits.length > 1) return { resolved: null, ambiguous: true, rawRelativeGuess: null };
+
+  const suffixHits: string[] = [];
+  for (const candidate of knownPaths) {
+    if (!candidate.endsWith(".py")) continue;
+    if (candidate.endsWith(`/${modPath}.py`) || candidate.endsWith(`/${modPath}/__init__.py`)) {
+      suffixHits.push(candidate);
+    }
+  }
+  if (suffixHits.length === 1) return { resolved: suffixHits[0]!, ambiguous: false, rawRelativeGuess: null };
+  if (suffixHits.length > 1) return { resolved: null, ambiguous: true, rawRelativeGuess: null };
+  return { resolved: null, ambiguous: false, rawRelativeGuess: null };
+}
+
+function parseImpactCallerPaths(impactSummary: string | undefined): string[] {
+  if (!impactSummary) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string) => {
+    const norm = normalizeEvidencePath(raw);
+    if (!norm || isTestFilePath(norm) || seen.has(norm)) return;
+    seen.add(norm);
+    out.push(norm);
+  };
+  for (const rawLine of impactSummary.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const callersIdx = line.toLowerCase().indexOf("callers:");
+    if (callersIdx >= 0) {
+      const seg = line.slice(callersIdx + "callers:".length).split("|")[0] ?? "";
+      IMPACT_CALLER_TOKEN_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = IMPACT_CALLER_TOKEN_RE.exec(seg)) !== null) {
+        if (match[1]) add(match[1]);
+      }
+      continue;
+    }
+    const simple = IMPACT_SIMPLE_CALLER_RE.exec(line);
+    if (simple?.[2]) add(simple[2]);
+  }
+  return out;
+}
+
 function buildRelativeCandidates(fromFile: string, specifier: string): string[] {
   const dir = path.posix.dirname(normalizeEvidencePath(fromFile));
   const raw = path.posix.normalize(path.posix.join(dir, specifier));
@@ -204,6 +344,9 @@ function resolveImportTarget(
 ): { resolved: string | null; ambiguous: boolean; rawRelativeGuess: string | null } {
   const spec = specifier.trim();
   if (!spec) return { resolved: null, ambiguous: false, rawRelativeGuess: null };
+  if (fromFile.toLowerCase().endsWith(PYTHON_EXTENSION)) {
+    return resolvePythonImportTarget(fromFile, spec, knownPaths);
+  }
 
   if (spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/")) {
     const candidates = buildRelativeCandidates(fromFile, spec);
@@ -379,10 +522,22 @@ export async function discoverReviewLinks(options: {
   const canRead = Boolean(
     repoTools && (options.allowedTools ? options.allowedTools.has("read_file") : true),
   );
+  const canSearch = Boolean(
+    repoTools && (options.allowedTools ? options.allowedTools.has("search_code") : true),
+  );
+  const droppedByReason: Partial<Record<LinkDropReason, number>> = {};
+  const recordDrop = (reason: LinkDropReason, count = 1) => {
+    if (count <= 0) return;
+    droppedByReason[reason] = (droppedByReason[reason] ?? 0) + count;
+  };
 
   const fileByPath = new Map<string, SnapshotFile>();
   for (const file of files) {
-    fileByPath.set(normalizeEvidencePath(file.path), file);
+    const norm = normalizeEvidencePath(file.path);
+    fileByPath.set(norm, file);
+    if (!isTestFilePath(norm) && isUnsupportedCodePath(norm)) {
+      recordDrop("unsupported_language");
+    }
   }
   const knownPaths = new Set<string>(fileByPath.keys());
 
@@ -404,6 +559,7 @@ export async function discoverReviewLinks(options: {
         }
       } catch {
         unreadablePaths.add(norm);
+        recordDrop("discovery_error");
       }
     }
 
@@ -448,7 +604,7 @@ export async function discoverReviewLinks(options: {
     const norm = normalizeEvidencePath(sym.filePath);
     const snapFile = fileByPath.get(norm);
     const parsed = parsedCache.get(norm);
-    if (!snapFile || !parsed || isTestFilePath(norm)) continue;
+    if (!snapFile || !parsed || isTestFilePath(norm) || !isSupportedSourcePath(norm)) continue;
     const decl = findExportingDeclaration(parsed.graph, sym.name, snapFile);
     if (!decl) continue;
     const list = producersByFile.get(norm) ?? [];
@@ -458,7 +614,7 @@ export async function discoverReviewLinks(options: {
 
   // Also index exported declarations in parsed changed files if extractChangedSymbols missed a re-export/type.
   for (const [norm, parsed] of parsedCache.entries()) {
-    if (!parsed || isTestFilePath(norm)) continue;
+    if (!parsed || isTestFilePath(norm) || !isSupportedSourcePath(norm)) continue;
     const snapFile = fileByPath.get(norm);
     if (!snapFile) continue;
     for (const decl of parsed.graph.symbols) {
@@ -480,9 +636,53 @@ export async function discoverReviewLinks(options: {
     }
   }
 
+  // Discover unchanged external consumers from impactSummary and bounded symbol search.
+  const externalCandidatePaths = new Set<string>();
+  for (const extPath of parseImpactCallerPaths(impactSummary)) {
+    if (externalCandidatePaths.size >= MAX_EXTERNAL_CONSUMERS_PER_RUN) break;
+    if (!fileByPath.has(extPath) && !isTestFilePath(extPath) && isSupportedSourcePath(extPath)) {
+      externalCandidatePaths.add(extPath);
+    }
+  }
+  if (canSearch && canRead && repoTools && !signal.aborted && externalCandidatePaths.size < MAX_EXTERNAL_CONSUMERS_PER_RUN) {
+    let searched = 0;
+    for (const [producerPath, decls] of producersByFile.entries()) {
+      for (const decl of decls) {
+        if (searched >= MAX_EXTERNAL_SEARCH_SYMBOLS || signal.aborted) break;
+        if (externalCandidatePaths.size >= MAX_EXTERNAL_CONSUMERS_PER_RUN) break;
+        searched++;
+        try {
+          const searchRes = await repoTools.searchCode(decl.name, undefined, signal);
+          if (!searchRes.ok) continue;
+          for (const item of searchRes.items) {
+            const norm = normalizeEvidencePath(item.path);
+            if (norm === producerPath || fileByPath.has(norm) || isTestFilePath(norm)) continue;
+            if (!isSupportedSourcePath(norm)) continue;
+            externalCandidatePaths.add(norm);
+            if (externalCandidatePaths.size >= MAX_EXTERNAL_CONSUMERS_PER_RUN) break;
+          }
+        } catch {
+          recordDrop("discovery_error");
+        }
+      }
+    }
+  }
+  for (const extPath of externalCandidatePaths) {
+    if (signal.aborted) break;
+    const loaded = await loadParsed(extPath);
+    if (!loaded) {
+      recordDrop("missing_source");
+    } else {
+      reexportsByFile.set(extPath, parseReexports(loaded.source));
+    }
+  }
+
   const dedupedLinks = new Map<string, ReviewLink>();
   const linksPerProducer = new Map<string, number>();
   let producersScanned = 0;
+  let eligibleChangedSymbols = 0;
+  let resolvedConsumers = 0;
+  let unchangedConsumersResolved = 0;
   let skippedSameBundle = 0;
   let rejectedNameOnly = 0;
   let truncated = false;
@@ -499,6 +699,8 @@ export async function discoverReviewLinks(options: {
 
     for (const decl of decls) {
       producersScanned++;
+      eligibleChangedSymbols++;
+      let matchedAnyEdgeForProducer = false;
       const producerId = buildDeclarationId(
         headSha,
         producerPath,
@@ -590,14 +792,15 @@ export async function discoverReviewLinks(options: {
         }
       }
 
-      // Inspect every other parsed non-test file for direct, aliased, or 1-hop consumers.
+      // Inspect every other parsed non-test file (changed or unchanged external) for direct, aliased, or 1-hop consumers.
       for (const [consumerPath, consumerParsed] of parsedCache.entries()) {
         if (!consumerParsed || consumerPath === producerPath || isTestFilePath(consumerPath)) {
           continue;
         }
         const consumerFile = fileByPath.get(consumerPath);
-        if (!consumerFile) continue;
-        const consumerBundleKey = fileToBundleKey.get(consumerPath) ?? "";
+        const consumerChanged = consumerFile !== undefined;
+        const consumerBundleKey =
+          fileToBundleKey.get(consumerPath) ?? (consumerChanged ? "" : `external:${consumerPath}`);
 
         let matchedLocalName: string | null = null;
         let relation: Relation = decl.kind === "type" || decl.kind === "interface" ? "schema-consumer" : "caller";
@@ -677,11 +880,16 @@ export async function discoverReviewLinks(options: {
           ambiguity = "dynamic_dispatch";
         }
 
-        // Restrict automatic candidates to cross-bundle links.
-        if (isSameBundle(producerPath, consumerPath)) {
+        // Restrict automatic candidates to cross-bundle links (unchanged externals are always cross-bundle).
+        if (consumerChanged && isSameBundle(producerPath, consumerPath)) {
           skippedSameBundle++;
+          recordDrop("same_bundle");
           continue;
         }
+
+        matchedAnyEdgeForProducer = true;
+        resolvedConsumers++;
+        if (!consumerChanged) unchangedConsumersResolved++;
 
         const consumerLine = nonImportRef.line;
         const consumerId = buildDeclarationId(
@@ -691,23 +899,29 @@ export async function discoverReviewLinks(options: {
           consumerLine,
           consumerLine,
         );
-        const anchorPath = consumerFile.changedLines.length > 0 ? consumerPath : producerPath;
+        const anchorPath =
+          consumerFile && consumerFile.changedLines.length > 0 ? consumerPath : producerPath;
         const anchorLine =
-          consumerFile.changedLines.length > 0
+          consumerFile && consumerFile.changedLines.length > 0
             ? firstChangedLineInRange(consumerFile, consumerLine, consumerLine - 2, consumerLine + 2)
             : producerAnchorLine;
         const anchorId = buildDeclarationId(headSha, anchorPath, decl.name, anchorLine, anchorLine);
 
         const linkKey = `${headSha}:${producerId}->${consumerId}:${relation}`;
-        if (dedupedLinks.has(linkKey)) continue;
+        if (dedupedLinks.has(linkKey)) {
+          recordDrop("duplicate");
+          continue;
+        }
 
         const producerCount = linksPerProducer.get(producerId) ?? 0;
         if (producerCount >= maxPerProducer) {
           truncated = true;
+          recordDrop("truncation");
           continue;
         }
         if (dedupedLinks.size >= maxCandidates) {
           truncated = true;
+          recordDrop("truncation");
           continue;
         }
 
@@ -735,11 +949,18 @@ export async function discoverReviewLinks(options: {
             ? `1-hop ${relation} via ${adapterPaths.join(", ")}`
             : `direct import of ${decl.name}`,
           contractChange ? "contract change" : "no contract keyword",
-          crossBundle ? "cross-bundle" : "same-bundle",
+          crossBundle ? (consumerChanged ? "cross-bundle" : "unchanged external consumer") : "same-bundle",
           hasTest ? "test contract present" : "no test",
           ...(ambiguity !== "resolved" ? [`ambiguity=${ambiguity}`] : []),
         ];
 
+        if (ambiguity === "missing_intermediate") {
+          recordDrop("missing_source");
+        } else if (ambiguity !== "resolved" && score < threshold) {
+          recordDrop("ambiguity");
+        }
+
+        const linkLanguage = linkLanguageForPath(producerPath);
         dedupedLinks.set(linkKey, {
           key: linkKey,
           headSha,
@@ -764,15 +985,24 @@ export async function discoverReviewLinks(options: {
           ambiguity,
           required: false,
           reason: reasons.join("; "),
+          consumerChanged,
+          ...(linkLanguage ? { language: linkLanguage } : {}),
         });
         linksPerProducer.set(producerId, producerCount + 1);
+      }
+      if (!matchedAnyEdgeForProducer) {
+        recordDrop("no_relevant_edge");
       }
     }
   }
 
-  const links = [...dedupedLinks.values()].sort(
-    (a, b) => b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
-  );
+  // Rank complete resolved evidence paths before ambiguous/missing intermediates, then score.
+  const links = [...dedupedLinks.values()].sort((a, b) => {
+    const aComplete = a.ambiguity === "resolved" ? 1 : 0;
+    const bComplete = b.ambiguity === "resolved" ? 1 : 0;
+    if (aComplete !== bComplete) return bComplete - aComplete;
+    return b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  });
   const eligibleLinks = links.filter((link) => link.score >= threshold);
 
   return {
@@ -783,5 +1013,9 @@ export async function discoverReviewLinks(options: {
     truncated,
     skippedSameBundle,
     rejectedNameOnly,
+    eligibleChangedSymbols,
+    resolvedConsumers,
+    unchangedConsumersResolved,
+    droppedByReason,
   };
 }

@@ -78,7 +78,7 @@ import {
   type JointReviewMode,
   type JointSupportingContext,
 } from "./joint-review.ts";
-import { discoverReviewLinks } from "./review-links.ts";
+import { discoverReviewLinks, type LinkDropReason } from "./review-links.ts";
 import { buildInitialOpenQuestions, OpenQuestionRegistry } from "./open-questions.ts";
 import {
   buildAskSystemPrompt,
@@ -1279,14 +1279,24 @@ async function generateReview(options: {
       signal,
     }).catch(() => null);
     if (linkIndex) {
+      const jointDroppedByReason: Partial<Record<LinkDropReason, number>> = {
+        ...linkIndex.droppedByReason,
+      };
+      const bumpJointDrop = (reason: LinkDropReason) => {
+        jointDroppedByReason[reason] = (jointDroppedByReason[reason] ?? 0) + 1;
+      };
       emitTrace(snapshot.trace, "stage_completed", {
         stage: "joint_links",
         mode: jointReviewMode,
         totalLinks: linkIndex.links.length,
         eligibleLinks: linkIndex.eligibleLinks.length,
+        eligibleChangedSymbols: linkIndex.eligibleChangedSymbols,
+        resolvedConsumers: linkIndex.resolvedConsumers,
+        unchangedConsumersResolved: linkIndex.unchangedConsumersResolved,
         producersScanned: linkIndex.producersScanned,
         truncated: linkIndex.truncated,
         rejectedNameOnly: linkIndex.rejectedNameOnly,
+        droppedByReason: jointDroppedByReason,
       });
       if (
         (jointReviewMode === "shadow" || jointReviewMode === "enforce") &&
@@ -1316,6 +1326,7 @@ async function generateReview(options: {
             estimatedMs: 5_000,
           });
           if (!admission.allowed) {
+            bumpJointDrop(admission.reason === "time" ? "timeout" : "spend");
             emitTrace(snapshot.trace, "stage_completed", {
               stage: "joint_review",
               mode: jointReviewMode,
@@ -1328,6 +1339,7 @@ async function generateReview(options: {
                   : admission.reason === "budget"
                     ? "spend_reserve"
                     : admission.reason,
+              droppedByReason: jointDroppedByReason,
             });
             if (link.required) anyBundleDegradedEvidence = true;
             continue;
@@ -1360,6 +1372,8 @@ async function generateReview(options: {
           });
           totalUsage = addUsage(totalUsage, jointOutcome.usage);
           incrementalUsage = addUsage(incrementalUsage, jointOutcome.usage);
+          if (jointOutcome.status === "dismissed") bumpJointDrop("refutation");
+          else if (jointOutcome.reason === "missing_required_source") bumpJointDrop("missing_source");
           emitTrace(snapshot.trace, "stage_completed", {
             stage: "joint_review",
             mode: jointReviewMode,
@@ -1367,6 +1381,7 @@ async function generateReview(options: {
             status: jointOutcome.status,
             gateAction: jointOutcome.gateAction,
             reason: jointOutcome.reason.slice(0, 160),
+            droppedByReason: jointDroppedByReason,
           });
           if (jointReviewMode === "enforce") {
             if (jointOutcome.status === "confirmed" && jointOutcome.finding && jointOutcome.receipt) {
