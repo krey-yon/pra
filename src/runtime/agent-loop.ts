@@ -54,8 +54,9 @@ import { resolveToolAllowlist } from "./tools/registry.ts";
 import { buildToolDeclarations, getToolDefinition, type ToolOutcome } from "./tools/registry.ts";
 import type { ReservedTerminalTool } from "./tools/submit-review.ts";
 import {
-  buildRouteKey,
+  buildRequestDescriptor,
   checkCalibratedInputFit,
+  computeToolSchemaHash,
   withCallUsageContext,
   type UsageCalibrationMode,
   type UsageCalibrator,
@@ -702,6 +703,8 @@ export async function runBoundedAgentLoop(options: {
     let compactedCount = watermarkCompacted;
     let droppedGroups = 0;
     let overflowRecoveredThisTurn = false;
+    let fitDecision: "fit" | "compacted_fit" | undefined;
+    let predictedInput: number | undefined;
     let attemptCallId = "";
     let pendingSpans: EvidenceSpan[] = [];
     let pendingClamped: ClampedLineGroup[] = [];
@@ -736,14 +739,18 @@ export async function runBoundedAgentLoop(options: {
         ...(toolsEnabled ? { tools: toolDeclarations } : {}),
       });
 
+      const toolSchemaHash = computeToolSchemaHash(toolsEnabled ? toolDeclarations : undefined);
+      const requestClass = options.reviewScope
+        ? mapRoleToUsagePhase(effectiveScope.role)
+        : undefined;
+      const { descriptor, requestedRouteKey } = buildRequestDescriptor({
+        model,
+        tools: toolsEnabled ? toolDeclarations : undefined,
+        toolSchemaHash,
+        requestClass,
+      });
       const routeKey = calibrator
-        ? buildRouteKey({
-            provider: model.provider,
-            modelId: model.id,
-            api: model.api,
-            baseUrl: model.baseUrl,
-            toolSchemaHash: toolsEnabled ? "tools" : "none",
-          })
+        ? calibrator.resolvePredictionRoute(requestedRouteKey, descriptor).effectiveRouteKey
         : "";
       if (calibrator && usageCalibrationMode === "enforce") {
         const fit = checkCalibratedInputFit({
@@ -753,6 +760,8 @@ export async function runBoundedAgentLoop(options: {
           calibrator,
           routeKey,
         });
+        predictedInput = fit.predictedInput;
+        fitDecision = "fit";
         if (!fit.ok) {
           currentMaxInputBytes = Math.min(currentMaxInputBytes, fit.suggestedMaxBytes);
           enforced = enforceContextBudget({
@@ -788,6 +797,8 @@ export async function runBoundedAgentLoop(options: {
             calibrator,
             routeKey,
           });
+          predictedInput = recheck.predictedInput;
+          fitDecision = "compacted_fit";
           if (!recheck.ok) {
             throw new AppError("model_context_limit", "review context exceeds calibrated model budget");
           }
@@ -818,7 +829,8 @@ export async function runBoundedAgentLoop(options: {
             callId: attemptCallId,
             logicalStepId: `${effectiveScope.bundleKey || effectiveScope.role}:turn:${turn}`,
             phase: mapRoleToUsagePhase(effectiveScope.role),
-            ...(toolsEnabled ? { toolSchemaHash: "tools" } : {}),
+            ...(toolsEnabled ? { toolSchemaHash } : {}),
+            ...(requestClass ? { requestClass } : {}),
             trace,
           },
           () =>
@@ -922,6 +934,7 @@ export async function runBoundedAgentLoop(options: {
           }
         : {}),
       ...(overflowRecoveredThisTurn ? { overflowRecovered: true } : {}),
+      ...(fitDecision ? { fitDecision, predictedInput } : {}),
     };
 
     if (result.stopReason === "toolUse" && toolsEnabled && !finalTurn) {

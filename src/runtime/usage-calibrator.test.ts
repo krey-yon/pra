@@ -3,8 +3,12 @@ import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { AppError } from "../errors/app-error.ts";
 import { runBoundedAgentLoop } from "./agent-loop.ts";
 import {
+  buildRequestDescriptor,
   buildRouteKey,
   checkCalibratedInputFit,
+  computeToolSchemaHash,
+  isCompatibleRevision,
+  observeCompletion,
   predictInputTokens,
   signedPredictionError,
   UsageCalibrator,
@@ -247,7 +251,14 @@ describe("UsageCalibrator chronological replay and fit gate", () => {
       modelId: model.id,
       api: model.api,
       baseUrl: model.baseUrl,
-      toolSchemaHash: "tools",
+      toolSchemaHash: computeToolSchemaHash(
+        // Use the actual tool declaration hash built by agent-loop when tools are enabled.
+        (await import("./tools/registry.ts")).buildToolDeclarations(
+          (await import("./tools/registry.ts")).resolveToolAllowlist({
+            phase: "investigation",
+          }),
+        ),
+      ),
     });
     for (let i = 0; i < 40; i++) {
       calibrator.recordSample(toolRouteKey, 20_000, 5_700);
@@ -308,5 +319,99 @@ describe("UsageCalibrator chronological replay and fit gate", () => {
     expect(out.text).toBe("ok");
     expect(calls).toBe(3);
     expect(calibrator.isQuarantined(toolRouteKey)).toBe(true);
+  });
+
+  test("distinct tool schemas isolate cohorts, aliases resolve per route, and incompatible fallbacks never pollute primary history", async () => {
+    const schemaA = [{ name: "read_file", parameters: { path: "string" } }];
+    const schemaB = [{ name: "read_file", parameters: { path: "string", ref: "string" } }];
+    const descA = buildRequestDescriptor({ model, tools: schemaA });
+    const descB = buildRequestDescriptor({ model, tools: schemaB });
+    const descAWithLegacyLabel = buildRequestDescriptor({
+      model,
+      tools: schemaA,
+      toolSchemaHash: "tools",
+    });
+    expect(descA.descriptor.toolSchemaHash).not.toBe(descB.descriptor.toolSchemaHash);
+    expect(descA.routeKey).not.toBe(descB.routeKey);
+    expect(descAWithLegacyLabel.routeKey).toBe(descA.routeKey);
+
+    const calibrator = new UsageCalibrator();
+    const rev1 = buildRouteKey({
+      provider: model.provider,
+      modelId: model.id,
+      resolvedModel: "fixture-model-2026-01",
+      api: model.api,
+      baseUrl: model.baseUrl,
+      toolSchemaHash: descA.descriptor.toolSchemaHash,
+    });
+    const rev2 = buildRouteKey({
+      provider: model.provider,
+      modelId: model.id,
+      resolvedModel: "fixture-model-2026-06",
+      api: model.api,
+      baseUrl: model.baseUrl,
+      toolSchemaHash: descA.descriptor.toolSchemaHash,
+    });
+
+    const obs = observeCompletion(
+      async (_m, _ctx, _opts) =>
+        ({
+          ...okResponse(3_500, 50),
+          responseModel: currentRevision,
+          provider: currentProvider,
+        }) as AssistantMessage,
+      { calibrator },
+    );
+
+    let currentRevision = "fixture-model-2026-01";
+    let currentProvider = model.provider;
+    const reqCtx = {
+      systemPrompt: "sys",
+      messages: [{ role: "user" as const, content: "x".repeat(12_000), timestamp: 0 }],
+      tools: schemaA as never,
+    };
+
+    for (let i = 0; i < 34; i++) {
+      await obs(model, reqCtx, { maxTokens: 512 });
+    }
+    const resolvedWarm = calibrator.resolvePredictionRoute(descA.requestedRouteKey, descA.descriptor);
+    expect(resolvedWarm.effectiveRouteKey).toBe(rev1);
+    expect(resolvedWarm.variableAlias).toBe(false);
+    expect(calibrator.predict(resolvedWarm.effectiveRouteKey, 12_000).calibrated).toBe(true);
+
+    // Incompatible fallback response from another provider/model must not pollute rev1 or flip alias.
+    currentProvider = "other-provider";
+    currentRevision = "gpt-5-mini";
+    await obs(model, reqCtx, { maxTokens: 512 });
+    expect(isCompatibleRevision("fixture-model", "gpt-5-mini", "custom", "other-provider", "openai-completions", "openai-completions")).toBe(false);
+    expect(calibrator.sampleCount(rev1)).toBe(34);
+    expect(
+      calibrator.resolvePredictionRoute(descA.requestedRouteKey, descA.descriptor).effectiveRouteKey,
+    ).toBe(rev1);
+
+    // Compatible revision shift starts a fresh conservative cohort on rev2.
+    currentProvider = model.provider;
+    currentRevision = "fixture-model-2026-06";
+    await obs(model, reqCtx, { maxTokens: 512 });
+    const shifted = calibrator.resolvePredictionRoute(descA.requestedRouteKey, descA.descriptor);
+    expect(shifted.effectiveRouteKey).toBe(rev2);
+    expect(calibrator.predict(shifted.effectiveRouteKey, 12_000).calibrated).toBe(false);
+    expect(calibrator.sampleCount(rev2)).toBe(1);
+
+    // A second revision flip marks the alias variable and forces conservative fallback.
+    currentRevision = "fixture-model-2026-09";
+    await obs(model, reqCtx, { maxTokens: 512 });
+    const variable = calibrator.resolvePredictionRoute(descA.requestedRouteKey, descA.descriptor);
+    expect(variable.variableAlias).toBe(true);
+    expect(calibrator.predict(variable.effectiveRouteKey, 12_000, { variableAlias: true })).toMatchObject({
+      calibrated: false,
+      fallbackReason: "variable_alias",
+    });
+
+    const stats = calibrator.getStats();
+    expect(stats.warmRoutes).toBe(1);
+    expect(stats.totalRoutes).toBe(2);
+    expect(stats.warmFraction).toBe(0.5);
+    expect(stats.variableAliases).toBe(1);
   });
 });

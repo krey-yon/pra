@@ -45,6 +45,7 @@ export type CallUsageContext = Readonly<{
   phase: UsagePhase;
   reservationId?: string;
   toolSchemaHash?: string;
+  requestClass?: string;
   allowCalibration?: boolean;
   trace?: Snapshot["trace"];
 }>;
@@ -265,6 +266,136 @@ function safeEndpointId(baseUrl: string | undefined): string {
   }
 }
 
+export type RequestRouteDescriptor = Readonly<{
+  provider: string;
+  modelId: string;
+  resolvedRevision?: string;
+  api?: string;
+  baseUrl?: string;
+  toolSchemaHash: string;
+  requestClass?: string;
+}>;
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (value && typeof value === "object") {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) sorted[key] = canonicalizeValue(entry);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/** Deterministic 12-char SHA-256 digest of tool declarations, or `"none"` when empty. */
+export function computeToolSchemaHash(tools: readonly unknown[] | undefined): string {
+  if (!tools || tools.length === 0) return "none";
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalizeValue(tools)), "utf8")
+    .digest("hex")
+    .slice(0, 12);
+}
+
+/**
+ * Builds one shared request descriptor for both pre-call prediction and post-call observation.
+ * Prefers a real tool declaration digest over the legacy generic `"tools"` marker.
+ */
+export function buildRequestDescriptor(input: {
+  model: Pick<Model<Api>, "provider" | "id" | "api" | "baseUrl">;
+  tools?: readonly unknown[];
+  toolSchemaHash?: string;
+  requestClass?: string;
+  resolvedRevision?: string;
+}): {
+  descriptor: RequestRouteDescriptor;
+  requestedRouteKey: string;
+  routeKey: string;
+} {
+  const realToolsHash = computeToolSchemaHash(input.tools);
+  const toolSchemaHash =
+    input.toolSchemaHash && input.toolSchemaHash !== "tools"
+      ? input.toolSchemaHash
+      : realToolsHash !== "none"
+        ? realToolsHash
+        : (input.toolSchemaHash ?? "none");
+  const descriptor: RequestRouteDescriptor = {
+    provider: input.model.provider,
+    modelId: input.model.id,
+    ...(input.resolvedRevision ? { resolvedRevision: input.resolvedRevision } : {}),
+    ...(input.model.api ? { api: input.model.api } : {}),
+    ...(input.model.baseUrl ? { baseUrl: input.model.baseUrl } : {}),
+    toolSchemaHash,
+    ...(input.requestClass ? { requestClass: input.requestClass } : {}),
+  };
+  const requestedRouteKey = buildRouteKey({
+    provider: descriptor.provider,
+    modelId: descriptor.modelId,
+    api: descriptor.api,
+    baseUrl: descriptor.baseUrl,
+    toolSchemaHash: descriptor.toolSchemaHash,
+    requestShape: descriptor.requestClass,
+  });
+  const routeKey = descriptor.resolvedRevision
+    ? buildRouteKey({
+        provider: descriptor.provider,
+        modelId: descriptor.modelId,
+        resolvedModel: descriptor.resolvedRevision,
+        api: descriptor.api,
+        baseUrl: descriptor.baseUrl,
+        toolSchemaHash: descriptor.toolSchemaHash,
+        requestShape: descriptor.requestClass,
+      })
+    : requestedRouteKey;
+  return { descriptor, requestedRouteKey, routeKey };
+}
+
+function modelBaseFamily(name: string): string {
+  const normalized = name.trim().toLowerCase();
+  const match = /^([a-z]+(?:-[a-z]+)?)/.exec(normalized);
+  return match?.[1] ?? normalized;
+}
+
+/**
+ * Checks whether an observed provider/model/api response is compatible with the
+ * requested route. Rejects unexpected fallback responses so they never pollute
+ * the primary route's calibration history.
+ */
+export function isCompatibleRevision(
+  requestedModel: string,
+  observedModel: string | undefined,
+  requestedProvider: string,
+  observedProvider: string | undefined,
+  requestedApi: string | undefined,
+  observedApi: string | undefined,
+): boolean {
+  if (
+    observedProvider &&
+    observedProvider.trim().toLowerCase() !== requestedProvider.trim().toLowerCase()
+  ) {
+    return false;
+  }
+  if (observedApi && requestedApi && observedApi.trim().toLowerCase() !== requestedApi.trim().toLowerCase()) {
+    return false;
+  }
+  if (!observedModel || !observedModel.trim()) return true;
+  const req = requestedModel.trim().toLowerCase();
+  const obs = observedModel.trim().toLowerCase();
+  if (obs === req) return true;
+  if (
+    obs.startsWith(`${req}-`) ||
+    obs.startsWith(`${req}:`) ||
+    obs.startsWith(`${req}@`) ||
+    obs.startsWith(`${req}/`)
+  ) {
+    return true;
+  }
+  const reqFamily = modelBaseFamily(req);
+  const obsFamily = modelBaseFamily(obs);
+  return reqFamily.length >= 3 && reqFamily === obsFamily && obs.includes(req.split(/[-:@/]/)[0]!);
+}
+
 /**
  * Builds an opaque, secret-free route key scoped to provider, model revision,
  * API adapter, endpoint host hash, tool schema hash, and request shape.
@@ -346,9 +477,18 @@ type RouteCalibrationState = {
   recoveryCount: number;
 };
 
+type AliasObservationState = {
+  revision: string;
+  flips: number;
+  variable: boolean;
+};
+
+export type PredictionFallbackReason = "quarantined" | "variable_alias" | "cold_start";
+
 /** In-memory per-route token estimator calibration with overflow quarantine. */
 export class UsageCalibrator {
   private readonly routes = new Map<string, RouteCalibrationState>();
+  private readonly aliasRevisions = new Map<string, AliasObservationState>();
 
   private state(routeKey: string): RouteCalibrationState {
     let entry = this.routes.get(routeKey);
@@ -359,15 +499,117 @@ export class UsageCalibrator {
     return entry;
   }
 
+  /**
+   * Resolves a requested route key to a known revision cohort within the same route.
+   * Variable aliases (observed flipping across >1 revision) stay conservative.
+   */
+  resolvePredictionRoute(
+    requestedRouteKey: string,
+    descriptor: RequestRouteDescriptor,
+  ): { effectiveRouteKey: string; variableAlias: boolean } {
+    if (descriptor.resolvedRevision) {
+      return {
+        effectiveRouteKey: buildRouteKey({
+          provider: descriptor.provider,
+          modelId: descriptor.modelId,
+          resolvedModel: descriptor.resolvedRevision,
+          api: descriptor.api,
+          baseUrl: descriptor.baseUrl,
+          toolSchemaHash: descriptor.toolSchemaHash,
+          requestShape: descriptor.requestClass,
+        }),
+        variableAlias: false,
+      };
+    }
+    const alias = this.aliasRevisions.get(requestedRouteKey);
+    if (!alias) {
+      return { effectiveRouteKey: requestedRouteKey, variableAlias: false };
+    }
+    if (alias.variable) {
+      return { effectiveRouteKey: requestedRouteKey, variableAlias: true };
+    }
+    return {
+      effectiveRouteKey: buildRouteKey({
+        provider: descriptor.provider,
+        modelId: descriptor.modelId,
+        resolvedModel: alias.revision,
+        api: descriptor.api,
+        baseUrl: descriptor.baseUrl,
+        toolSchemaHash: descriptor.toolSchemaHash,
+        requestShape: descriptor.requestClass,
+      }),
+      variableAlias: false,
+    };
+  }
+
+  /** Tracks alias-to-revision observations strictly within one requested route key. */
+  recordAliasObservation(
+    requestedRouteKey: string,
+    requestedModel: string,
+    observedRevision: string | undefined,
+  ): { changed: boolean; variable: boolean } {
+    const trimmed = observedRevision?.trim();
+    if (!trimmed || trimmed.toLowerCase() === requestedModel.trim().toLowerCase()) {
+      return { changed: false, variable: this.aliasRevisions.get(requestedRouteKey)?.variable ?? false };
+    }
+    const existing = this.aliasRevisions.get(requestedRouteKey);
+    if (!existing) {
+      this.aliasRevisions.set(requestedRouteKey, {
+        revision: trimmed,
+        flips: 0,
+        variable: false,
+      });
+      return { changed: false, variable: false };
+    }
+    if (existing.revision !== trimmed) {
+      existing.flips++;
+      existing.revision = trimmed;
+      existing.variable = existing.flips > 1;
+      return { changed: true, variable: existing.variable };
+    }
+    return { changed: false, variable: existing.variable };
+  }
+
   predict(
     routeKey: string,
     requestBytes: number,
-  ): { predicted: number; calibrated: boolean; multiplier: number; sampleCount: number; quarantined: boolean } {
+    options?: { variableAlias?: boolean },
+  ): {
+    predicted: number;
+    calibrated: boolean;
+    multiplier: number;
+    sampleCount: number;
+    quarantined: boolean;
+    fallbackReason?: PredictionFallbackReason;
+  } {
     const entry = this.routes.get(routeKey);
     const ratios = entry?.ratios ?? [];
     const quarantined = entry?.quarantined ?? false;
-    const res = predictInputTokens(requestBytes, ratios, { quarantined });
-    return { ...res, sampleCount: ratios.length, quarantined };
+    if (quarantined) {
+      const res = predictInputTokens(requestBytes, ratios, { quarantined: true });
+      return {
+        ...res,
+        sampleCount: ratios.length,
+        quarantined: true,
+        fallbackReason: "quarantined",
+      };
+    }
+    if (options?.variableAlias) {
+      const res = predictInputTokens(requestBytes, []);
+      return {
+        ...res,
+        sampleCount: ratios.length,
+        quarantined: false,
+        fallbackReason: "variable_alias",
+      };
+    }
+    const res = predictInputTokens(requestBytes, ratios, { quarantined: false });
+    return {
+      ...res,
+      sampleCount: ratios.length,
+      quarantined: false,
+      ...(!res.calibrated ? { fallbackReason: "cold_start" as const } : {}),
+    };
   }
 
   recordSample(routeKey: string, requestBytes: number, measuredInput: number): boolean {
@@ -412,6 +654,33 @@ export class UsageCalibrator {
 
   sampleCount(routeKey: string): number {
     return this.routes.get(routeKey)?.ratios.length ?? 0;
+  }
+
+  getStats(): {
+    totalRoutes: number;
+    warmRoutes: number;
+    warmFraction: number;
+    quarantinedRoutes: number;
+    variableAliases: number;
+  } {
+    let warmRoutes = 0;
+    let quarantinedRoutes = 0;
+    for (const entry of this.routes.values()) {
+      if (entry.quarantined) quarantinedRoutes++;
+      else if (entry.ratios.length >= MIN_CALIBRATION_SAMPLES) warmRoutes++;
+    }
+    let variableAliases = 0;
+    for (const alias of this.aliasRevisions.values()) {
+      if (alias.variable) variableAliases++;
+    }
+    const totalRoutes = this.routes.size;
+    return {
+      totalRoutes,
+      warmRoutes,
+      warmFraction: totalRoutes > 0 ? warmRoutes / totalRoutes : 0,
+      quarantinedRoutes,
+      variableAliases,
+    };
   }
 }
 
@@ -465,15 +734,15 @@ function estimateReservedMicros(
   return DEFAULT_FALLBACK_RESERVE_MICROS;
 }
 
-function computeToolSchemaHash(tools: readonly unknown[] | undefined): string {
-  if (!tools || tools.length === 0) return "none";
-  return createHash("sha256").update(JSON.stringify(tools), "utf8").digest("hex").slice(0, 12);
-}
-
 function emitUsageTrace(
   trace: Snapshot["trace"],
   event: UsageEvent,
-  options: { calibrated: boolean; quarantined: boolean; signedErrorBps: number | null },
+  options: {
+    calibrated: boolean;
+    quarantined: boolean;
+    signedErrorBps: number | null;
+    fallbackReason?: PredictionFallbackReason;
+  },
 ): void {
   emitTrace(trace, "usage_observed", {
     callId: event.callId,
@@ -491,6 +760,7 @@ function emitUsageTrace(
     calibrated: options.calibrated,
     quarantined: options.quarantined,
     signedErrorBps: options.signedErrorBps,
+    ...(options.fallbackReason ? { fallbackReason: options.fallbackReason } : {}),
   });
 }
 
@@ -532,15 +802,18 @@ export function observeCompletion(
       messages: context.messages,
       ...(context.tools && context.tools.length > 0 ? { tools: context.tools } : {}),
     });
-    const toolSchemaHash = ctx?.toolSchemaHash ?? computeToolSchemaHash(context.tools);
-    const routeKey = buildRouteKey({
-      provider: model.provider,
-      modelId: model.id,
-      api: model.api,
-      baseUrl: model.baseUrl,
-      toolSchemaHash,
+    const requestClass = ctx?.requestClass;
+    const { descriptor, requestedRouteKey } = buildRequestDescriptor({
+      model,
+      tools: context.tools,
+      toolSchemaHash: ctx?.toolSchemaHash,
+      requestClass,
     });
-    const prediction = calibrator.predict(routeKey, requestBytes);
+    const { effectiveRouteKey: routeKey, variableAlias } = calibrator.resolvePredictionRoute(
+      requestedRouteKey,
+      descriptor,
+    );
+    const prediction = calibrator.predict(routeKey, requestBytes, { variableAlias });
     const reservedMicros = estimateReservedMicros(prediction.predicted, outputLimit, model.cost);
 
     const baseEvent: UsageEvent = {
@@ -570,6 +843,7 @@ export function observeCompletion(
         calibrated: prediction.calibrated,
         quarantined: prediction.quarantined,
         signedErrorBps: null,
+        fallbackReason: prediction.fallbackReason,
       });
       throw new DOMException("Request aborted before dispatch", "AbortError");
     }
@@ -590,27 +864,39 @@ export function observeCompletion(
         calibrated: prediction.calibrated,
         quarantined: calibrator.isQuarantined(routeKey),
         signedErrorBps: null,
+        fallbackReason: prediction.fallbackReason,
       });
       throw error;
     }
 
     const resolvedModel = result.responseModel ?? result.model ?? model.id;
+    const compatible = isCompatibleRevision(
+      model.id,
+      resolvedModel,
+      model.provider,
+      result.provider,
+      model.api,
+      result.api,
+    );
     const resolvedRouteKey =
       resolvedModel && resolvedModel !== model.id
         ? buildRouteKey({
-            provider: model.provider,
+            provider: compatible ? model.provider : (result.provider ?? model.provider),
             modelId: model.id,
             resolvedModel,
             api: result.api ?? model.api,
             baseUrl: model.baseUrl,
-            toolSchemaHash,
+            toolSchemaHash: descriptor.toolSchemaHash,
+            requestShape: descriptor.requestClass,
           })
         : routeKey;
 
     if (result.stopReason === "error") {
       if (isOverflowMessage(result.errorMessage ?? "")) {
         calibrator.quarantineRoute(routeKey);
-        if (resolvedRouteKey !== routeKey) calibrator.quarantineRoute(resolvedRouteKey);
+        if (compatible && resolvedRouteKey !== routeKey) {
+          calibrator.quarantineRoute(resolvedRouteKey);
+        }
       }
       const failed: UsageEvent = { ...baseEvent, routeKey: resolvedRouteKey, status: "uncertain" };
       options.onEvent?.(failed);
@@ -619,6 +905,7 @@ export function observeCompletion(
         calibrated: prediction.calibrated,
         quarantined: calibrator.isQuarantined(resolvedRouteKey),
         signedErrorBps: null,
+        fallbackReason: prediction.fallbackReason,
       });
       return result;
     }
@@ -633,8 +920,15 @@ export function observeCompletion(
     const status: UsageStatus = costMicros !== null ? "known" : "uncertain";
 
     const usable = result.stopReason === "stop" || result.stopReason === "toolUse";
-    if (usable && buckets && buckets.total > 0 && ctx?.allowCalibration !== false) {
-      calibrator.recordSample(resolvedRouteKey, requestBytes, buckets.total);
+    if (usable && buckets && buckets.total > 0 && ctx?.allowCalibration !== false && compatible) {
+      const aliasState = calibrator.recordAliasObservation(
+        requestedRouteKey,
+        model.id,
+        resolvedModel,
+      );
+      if (!aliasState.variable) {
+        calibrator.recordSample(resolvedRouteKey, requestBytes, buckets.total);
+      }
     }
 
     const errRatio = buckets ? signedPredictionError(prediction.predicted, buckets.total) : null;
@@ -657,6 +951,7 @@ export function observeCompletion(
       calibrated: prediction.calibrated,
       quarantined: calibrator.isQuarantined(resolvedRouteKey),
       signedErrorBps,
+      fallbackReason: prediction.fallbackReason,
     });
     return result;
   };
