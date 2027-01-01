@@ -245,10 +245,11 @@ export function createGeneration(
       };
 
       if (run.command === "review") {
-        const { maxTokens, inputBytes: budget } = reviewBudget(
-          model.contextWindow,
-          model.maxTokens,
-        );
+        const {
+          maxTokens,
+          inputBytes: budget,
+          workingInputBytes,
+        } = reviewBudget(model.contextWindow, model.maxTokens);
         const reviewed = await generateReview({
           run,
           snapshot,
@@ -256,8 +257,9 @@ export function createGeneration(
           complete,
           config,
           budget,
+          workingBudget: workingInputBytes,
           maxTokens,
-          compactionThresholdBytes: Math.floor(budget * 0.72),
+          compactionThresholdBytes: Math.floor(workingInputBytes * 0.72),
           policy,
           hasTools,
           utility: utilityRoute
@@ -275,11 +277,12 @@ export function createGeneration(
       const activeModel = useUtility ? utilityRoute.model : model;
       const activeComplete = useUtility ? utilityRoute.complete : complete;
       const activeConfig = useUtility ? utilityRoute.config : config;
-      const { maxTokens, inputBytes: budget } = reviewBudget(
-        activeModel.contextWindow,
-        activeModel.maxTokens,
-      );
-      const compactionThresholdBytes = Math.floor(budget * 0.72);
+      const {
+        maxTokens,
+        inputBytes: budget,
+        workingInputBytes,
+      } = reviewBudget(activeModel.contextWindow, activeModel.maxTokens);
+      const compactionThresholdBytes = Math.floor(workingInputBytes * 0.72);
 
       if (run.command === "diagram") {
         if (hasTools && !snapshot.impactSummary && snapshot.files.length > 0 && !signal.aborted) {
@@ -381,6 +384,7 @@ async function generateReview(options: {
   complete: Completion;
   config: ModelConfig;
   budget: number;
+  workingBudget: number;
   maxTokens: number;
   compactionThresholdBytes: number;
   policy: NonNullable<Snapshot["repoPolicy"]>;
@@ -396,6 +400,7 @@ async function generateReview(options: {
     complete,
     config,
     budget,
+    workingBudget,
     maxTokens,
     compactionThresholdBytes,
     policy,
@@ -434,7 +439,7 @@ async function generateReview(options: {
 
   // Divide-and-conquer file bundles for large PRs when tools/live runtime are enabled;
   // single-pass packing when offline or PR fits within one bundle.
-  const bundleLimitBytes = Math.max(4_000, Math.floor(budget * 0.72));
+  const bundleLimitBytes = Math.max(4_000, Math.floor(workingBudget * 0.72));
   const bundles = hasTools
     ? groupFilesForReview(snapshot.files, bundleLimitBytes, 10).slice(0, 4)
     : [snapshot.files];
@@ -478,6 +483,7 @@ async function generateReview(options: {
       config,
       systemPrompt,
       budget,
+      workingBudget,
       maxTokens,
       compactionThresholdBytes,
       maxFindings: policy.maxFindings,
@@ -509,6 +515,7 @@ async function generateReview(options: {
         ? { utilityModel: options.utility.model, utilityComplete: options.utility.complete }
         : {}),
       runBudget,
+      sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}:verify`,
       signal,
     });
     findings = reflected.findings;
@@ -593,6 +600,7 @@ async function runAndAnchorBundle(options: {
   config: ModelConfig;
   systemPrompt: string;
   budget: number;
+  workingBudget: number;
   maxTokens: number;
   compactionThresholdBytes: number;
   maxFindings: number;
@@ -613,6 +621,7 @@ async function runAndAnchorBundle(options: {
     config,
     systemPrompt,
     budget,
+    workingBudget,
     maxTokens,
     compactionThresholdBytes,
     maxFindings,
@@ -620,14 +629,25 @@ async function runAndAnchorBundle(options: {
     signal,
   } = options;
 
-  const packed = formatContextPrompt({
+  let packed = formatContextPrompt({
     run,
     snapshot,
     files: bundleFiles,
-    budgetBytes: budget,
+    budgetBytes: workingBudget,
     bundleLabel,
     relatedTests,
   });
+  // Allow a single oversized file bundle between working target and provider hard ceiling.
+  if (bundleFiles.length > 0 && packed.includedFiles.length === 0 && workingBudget < budget) {
+    packed = formatContextPrompt({
+      run,
+      snapshot,
+      files: bundleFiles,
+      budgetBytes: budget,
+      bundleLabel,
+      relatedTests,
+    });
+  }
   if (
     Buffer.byteLength(packed.text, "utf8") > budget ||
     (bundleFiles.length > 0 && packed.includedFiles.length === 0)

@@ -1,8 +1,13 @@
 import { AppError } from "../errors/app-error.ts";
 
+export const WORKING_INPUT_BYTES_CAP = 140_000;
+
 export type ReviewBudget = {
   maxTokens: number;
+  /** Provider hard input ceiling in UTF-8 bytes (capped at 480 KB per pass). */
   inputBytes: number;
+  /** Tighter per-bundle working input target to limit prefill cost and recall dilution. */
+  workingInputBytes: number;
   maxContextTokens: number;
   toolReserveTokens: number;
 };
@@ -32,9 +37,11 @@ export function reviewBudget(contextWindow: number, modelMaxTokens: number): Rev
   }
   // ~3.5 UTF-8 bytes per code token conservatively, capped at 480 KB per single pass.
   const inputBytes = Math.min(480_000, Math.max(2_000, Math.floor(availableInputTokens * 3.5)));
+  const workingInputBytes = Math.min(inputBytes, WORKING_INPUT_BYTES_CAP);
   return {
     maxTokens,
     inputBytes,
+    workingInputBytes,
     maxContextTokens: availableInputTokens,
     toolReserveTokens,
   };

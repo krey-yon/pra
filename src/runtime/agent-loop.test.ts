@@ -678,3 +678,131 @@ test("an impossible input ceiling makes zero provider calls", async () => {
   ).rejects.toMatchObject({ code: "model_context_limit" });
   expect(complete).not.toHaveBeenCalled();
 });
+
+test("provider context overflow retries once with a 25 percent tighter budget and records telemetry", async () => {
+  const seenBytes: number[] = [];
+  const events: Array<{ event: string; payload: Record<string, unknown> }> = [];
+  let attempt = 0;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    seenBytes.push(
+      measureContextBytes({
+        systemPrompt: ctx.systemPrompt ?? "",
+        messages: ctx.messages,
+        tools: ctx.tools,
+      }),
+    );
+    attempt++;
+    if (attempt === 1) {
+      return assistant([call(1)], "toolUse");
+    }
+    if (attempt === 2) {
+      throw new Error("400 context_length_exceeded: maximum context length");
+    }
+    return assistant([{ type: "text", text: "recovered" }], "stop");
+  });
+
+  const out = await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 200_000,
+    maxTurns: 2,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: makeGateway({
+      readFile: vi.fn(async (path) => ({
+        ok: true as const,
+        path,
+        ref: "head" as const,
+        refSha: "head-sha",
+        snapshotId: "head:head-sha",
+        totalLines: 120,
+        startLine: 1,
+        endLine: 120,
+        rows: Array.from({ length: 120 }, (_, i) => ({ line: i + 1, text: "a".repeat(80) })),
+        truncated: false,
+      })),
+    }),
+    maxInputBytes: 60_000,
+    trace: (event, payload) => events.push({ event, payload }),
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(out.text).toBe("recovered");
+  expect(complete).toHaveBeenCalledTimes(3);
+  expect(seenBytes[2]!).toBeLessThan(seenBytes[1]!);
+
+  const stopTurn = events.filter((e) => e.event === "agent_turn").at(-1)!;
+  expect(stopTurn.payload).toMatchObject({
+    turn: 1,
+    stopReason: "stop",
+    overflowRecovered: true,
+    contextBytes: seenBytes[2],
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+  });
+  expect(stopTurn.payload.budgetBytes).toBeLessThan(60_000);
+  expect(typeof stopTurn.payload.compactedCount).toBe("number");
+  expect(typeof stopTurn.payload.droppedGroups).toBe("number");
+});
+
+test("repeated provider context overflow fails closed with model_context_limit", async () => {
+  const complete = vi.fn(async () => {
+    throw new Error("400 context_length_exceeded: prompt is too long");
+  });
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete,
+      systemPrompt: "sys",
+      userPrompt: "diff",
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 2,
+      provider: "custom",
+      modelId: "fixture-model",
+      maxInputBytes: 60_000,
+      signal: AbortSignal.timeout(2_000),
+    }),
+  ).rejects.toMatchObject({ code: "model_context_limit" });
+  expect(complete).toHaveBeenCalledTimes(2);
+});
+
+test("agent_turn trace includes contextBytes, budgetBytes, compaction, drop, and cache metrics", async () => {
+  const events: Array<{ event: string; payload: Record<string, unknown> }> = [];
+  const complete = vi.fn(async () => {
+    const msg = assistant([{ type: "text", text: "ok" }], "stop");
+    msg.usage.cacheRead = 42;
+    msg.usage.cacheWrite = 7;
+    return msg;
+  });
+
+  await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 2,
+    provider: "custom",
+    modelId: "fixture-model",
+    maxInputBytes: 12_345,
+    trace: (event, payload) => events.push({ event, payload }),
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  const turn = events.find((e) => e.event === "agent_turn")!;
+  expect(turn.payload).toMatchObject({
+    turn: 0,
+    stopReason: "stop",
+    budgetBytes: 12_345,
+    compactedCount: 0,
+    droppedGroups: 0,
+    cacheReadTokens: 42,
+    cacheWriteTokens: 7,
+  });
+  expect(turn.payload.contextBytes).toBeGreaterThan(0);
+});

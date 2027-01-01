@@ -435,6 +435,7 @@ export async function reflectOnFindings(options: {
   utilityModel?: Model<Api>;
   utilityComplete?: CompleteFn;
   runBudget?: RunBudget;
+  sessionId?: string;
   signal: AbortSignal;
 }): Promise<{
   findings: Finding[];
@@ -491,6 +492,7 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
     phase: "verification",
     repoPolicy: snapshot.repoPolicy,
   });
+  const verifierSessionId = options.sessionId ?? `${snapshot.headSha}:verify`;
   let usageDelta: ModelUsage | null = null;
 
   async function invokeOnce(
@@ -517,6 +519,8 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
           allowedTools,
           runBudget: options.runBudget,
           trace,
+          sessionId: verifierSessionId,
+          cacheRetention: "short",
           signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
         });
         if (loop.usage) usageDelta = addVerifierUsage(usageDelta, loop.usage);
@@ -543,6 +547,8 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
           maxTokens: Math.min(1536, activeModel.maxTokens),
           timeoutMs: 25_000,
           maxRetries: 0,
+          sessionId: verifierSessionId,
+          cacheRetention: "short",
         },
       );
       if (result.stopReason !== "stop") return null;

@@ -274,3 +274,56 @@ test("buildReviewSystemPrompt documents [ctx] lines as read-only and non-anchora
   expect(prompt).toContain("`+` or ` `");
 });
 
+test("formatContextPrompt sheds optional header sections before starving changed_files", () => {
+  const snapshot = makeRichSnapshot();
+  snapshot.skippedFiles = Array.from({ length: 20 }, (_, i) => ({
+    path: `generated/file-${i}.min.js`,
+    reason: "generated/minified asset",
+  }));
+  snapshot.priorReviewComments = Array.from({ length: 10 }, (_, i) => ({
+    id: 300 + i,
+    author: "reviewer",
+    isBot: false,
+    path: "src/auth.ts",
+    line: i + 1,
+    body: "Prior comment detail ".repeat(8),
+  }));
+  const relatedTests = Array.from({ length: 20 }, (_, i) => `- test case ${i}: ${"x".repeat(40)}`).join("\n");
+  const file = snapshot.files[0]!;
+
+  // Compute minimum size needed for mandatory sections + the single diff block.
+  const minimal = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot: {
+      ...snapshot,
+      memory: undefined,
+      impactSummary: undefined,
+      skippedFiles: undefined,
+      priorReviewComments: undefined,
+      checkRuns: undefined,
+    },
+    files: [file],
+    budgetBytes: 50_000,
+  });
+  const tightBudget = Buffer.byteLength(minimal.text, "utf8") + 100;
+
+  const packed = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot,
+    files: [file],
+    relatedTests,
+    budgetBytes: tightBudget,
+  });
+
+  expect(packed.partial).toBe(true);
+  expect(packed.includedFiles).toHaveLength(1);
+  expect(packed.text).toContain("<trusted_repo_conventions>");
+  expect(packed.text).toContain("<pr_metadata>");
+  expect(packed.text).toContain("<changed_files>");
+  expect(packed.text).toContain("+  10 | checkTenant();");
+  expect(packed.text).not.toContain("<skipped_files>");
+  expect(packed.text).not.toContain("<prior_review_comments>");
+  expect(packed.text).not.toContain("<related_tests>");
+  expect(Buffer.byteLength(packed.text, "utf8")).toBeLessThanOrEqual(tightBudget);
+});
+

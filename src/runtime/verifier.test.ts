@@ -180,7 +180,19 @@ test("critic uses bounded repo tools for disputed findings and records confidenc
   expect(result.degraded).toBe(false);
   expect(result.findings[0]).toMatchObject({ severity: "high", confidence: "high" });
   expect(result.usageDelta?.inputTokens).toBe(20);
-  const secondOptions = complete.mock.calls[1]?.[2] as { maxRetries?: number };
+  const firstOptions = complete.mock.calls[0]?.[2] as {
+    sessionId?: string;
+    cacheRetention?: string;
+  };
+  const secondOptions = complete.mock.calls[1]?.[2] as {
+    maxRetries?: number;
+    sessionId?: string;
+    cacheRetention?: string;
+  };
+  expect(firstOptions.sessionId).toBe("head:verify");
+  expect(firstOptions.cacheRetention).toBe("short");
+  expect(secondOptions.sessionId).toBe("head:verify");
+  expect(secondOptions.cacheRetention).toBe("short");
   expect(secondOptions.maxRetries).toBe(0);
 });
 
@@ -205,11 +217,18 @@ test("malformed verifier JSON retries once and logs degraded when still invalid"
     snapshot,
     model,
     complete,
+    sessionId: "acme/app#42:head:verify",
     signal: AbortSignal.timeout(2_000),
   });
   expect(complete).toHaveBeenCalledTimes(2);
   expect(recovered.status).toBe("applied");
   expect(recovered.findings[0]?.confidence).toBe("medium");
+  const repairOptions = complete.mock.calls[0]?.[2] as {
+    sessionId?: string;
+    cacheRetention?: string;
+  };
+  expect(repairOptions.sessionId).toBe("acme/app#42:head:verify");
+  expect(repairOptions.cacheRetention).toBe("short");
 
   const brokenComplete = vi.fn().mockResolvedValue(assistant([{ type: "text", text: "{broken" }]));
   const original = [{ path: "src/a.ts", line: 1, body: "Bug", severity: "high" as const }];

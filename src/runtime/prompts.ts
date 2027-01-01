@@ -151,19 +151,30 @@ export function formatContextPrompt(options: {
     snapshot.trustedInstructions.length > 8_000 ||
     (run.question?.length ?? 0) > 4_000;
 
-  const sections: string[] = [];
+  type HeaderSection = {
+    tier: 0 | 1 | 2;
+    dropOrder: number;
+    text: string;
+  };
+  const sections: HeaderSection[] = [];
 
   if (snapshot.trustedInstructions.trim()) {
-    sections.push(
-      `<trusted_repo_conventions>\n${snapshot.trustedInstructions.trim().slice(0, 8_000)}\n</trusted_repo_conventions>`,
-    );
+    sections.push({
+      tier: 0,
+      dropOrder: 0,
+      text: `<trusted_repo_conventions>\n${snapshot.trustedInstructions.trim().slice(0, 8_000)}\n</trusted_repo_conventions>`,
+    });
   }
 
   if (snapshot.memory?.repoRules.length) {
     const ruleLines = snapshot.memory.repoRules
       .slice(0, 15)
       .map((r) => `- [${r.kind}] ${r.ruleText}`);
-    sections.push(`<learned_repo_memory>\n${ruleLines.join("\n")}\n</learned_repo_memory>`);
+    sections.push({
+      tier: 1,
+      dropOrder: 5,
+      text: `<learned_repo_memory>\n${ruleLines.join("\n")}\n</learned_repo_memory>`,
+    });
   }
 
   const metaLines = [
@@ -189,12 +200,14 @@ export function formatContextPrompt(options: {
       : []),
     `</pr_metadata>`,
   ];
-  sections.push(metaLines.join("\n"));
+  sections.push({ tier: 0, dropOrder: 0, text: metaLines.join("\n") });
 
   if (snapshot.impactSummary?.trim()) {
-    sections.push(
-      `<change_impact_summary>\n${snapshot.impactSummary.trim().slice(0, 3_000)}\n</change_impact_summary>`,
-    );
+    sections.push({
+      tier: 1,
+      dropOrder: 3,
+      text: `<change_impact_summary>\n${snapshot.impactSummary.trim().slice(0, 3_000)}\n</change_impact_summary>`,
+    });
   }
 
   if (snapshot.linkedIssues?.length) {
@@ -206,23 +219,39 @@ export function formatContextPrompt(options: {
       )
       .join("\n\n")
       .slice(0, 2_048);
-    sections.push(`<linked_issues>\n${issueText}\n</linked_issues>`);
+    sections.push({
+      tier: 1,
+      dropOrder: 1,
+      text: `<linked_issues>\n${issueText}\n</linked_issues>`,
+    });
   }
 
   if (relatedTests?.trim()) {
-    sections.push(`<related_tests>\n${relatedTests.trim().slice(0, 2_500)}\n</related_tests>`);
+    sections.push({
+      tier: 2,
+      dropOrder: 3,
+      text: `<related_tests>\n${relatedTests.trim().slice(0, 2_500)}\n</related_tests>`,
+    });
   }
 
   if (snapshot.skippedFiles?.length) {
     const skipped = snapshot.skippedFiles.slice(0, 30).map((s) => `- ${s.path} (${s.reason})`);
-    sections.push(`<skipped_files>\n${skipped.join("\n")}\n</skipped_files>`);
+    sections.push({
+      tier: 2,
+      dropOrder: 1,
+      text: `<skipped_files>\n${skipped.join("\n")}\n</skipped_files>`,
+    });
   }
 
   if (snapshot.memory?.prFindings.length) {
     const priorLines = snapshot.memory.prFindings
       .slice(0, 25)
       .map((f) => `- [${f.status}/${f.severity}] ${f.path}:${f.line} — ${f.body.slice(0, 220)}`);
-    sections.push(`<prior_pr_findings>\n${priorLines.join("\n")}\n</prior_pr_findings>`);
+    sections.push({
+      tier: 1,
+      dropOrder: 4,
+      text: `<prior_pr_findings>\n${priorLines.join("\n")}\n</prior_pr_findings>`,
+    });
   }
 
   if (snapshot.priorReviewComments?.length) {
@@ -230,14 +259,22 @@ export function formatContextPrompt(options: {
       const loc = c.path ? `${c.path}${c.line ? `:${c.line}` : ""}` : "general";
       return `- (#${c.id}${c.inReplyToId ? ` reply->#${c.inReplyToId}` : ""}) ${c.author} @ ${loc}: ${c.body.replace(/\s+/g, " ").slice(0, 260)}`;
     });
-    sections.push(`<prior_review_comments>\n${comments.join("\n")}\n</prior_review_comments>`);
+    sections.push({
+      tier: 2,
+      dropOrder: 2,
+      text: `<prior_review_comments>\n${comments.join("\n")}\n</prior_review_comments>`,
+    });
   }
 
   if (snapshot.checkRuns?.length) {
     const checks = snapshot.checkRuns
       .slice(0, 15)
       .map((c) => `- ${c.name}: ${c.conclusion ?? c.status}${c.title ? ` (${c.title})` : ""}`);
-    sections.push(`<ci_checks>\n${checks.join("\n")}\n</ci_checks>`);
+    sections.push({
+      tier: 2,
+      dropOrder: 4,
+      text: `<ci_checks>\n${checks.join("\n")}\n</ci_checks>`,
+    });
   }
 
   if (snapshot.ciFailures?.length) {
@@ -259,7 +296,11 @@ export function formatContextPrompt(options: {
         return parts.join("\n");
       })
       .join("\n\n");
-    sections.push(`<ci_failures>\n${failures.slice(0, 12_000)}\n</ci_failures>`);
+    sections.push({
+      tier: run.command === "checks" ? 0 : 1,
+      dropOrder: 2,
+      text: `<ci_failures>\n${failures.slice(0, 12_000)}\n</ci_failures>`,
+    });
   }
   if (run.command === "ask" && (run.commentPath || run.question)) {
     const threadParts = [`<thread_context>`];
@@ -275,19 +316,16 @@ export function formatContextPrompt(options: {
       threadParts.push(`user_question: ${run.question.slice(0, 4_000)}`);
     }
     threadParts.push(`</thread_context>`);
-    sections.push(threadParts.join("\n"));
+    sections.push({ tier: 0, dropOrder: 0, text: threadParts.join("\n") });
   }
 
   if (bundleLabel) {
-    sections.push(`<review_batch>${bundleLabel}</review_batch>`);
+    sections.push({
+      tier: 0,
+      dropOrder: 0,
+      text: `<review_batch>${bundleLabel}</review_batch>`,
+    });
   }
-
-  const headerText = sections.join("\n\n");
-  const headerBytes = Buffer.byteLength(headerText, "utf8");
-  const includedFiles: SnapshotFile[] = [];
-  const fileBlocks: string[] = [];
-  let totalBytes =
-    headerBytes + Buffer.byteLength("\n\n<changed_files>\n\n</changed_files>", "utf8");
 
   const renderFileBlock = (file: SnapshotFile, useExpanded: boolean): string => {
     const numbered = useExpanded
@@ -300,6 +338,46 @@ export function formatContextPrompt(options: {
       `\`\`\``,
     ].join("\n");
   };
+
+  const wrapperBytes = Buffer.byteLength("\n\n<changed_files>\n\n</changed_files>", "utf8");
+  const minDiffReserveBytes =
+    files.length === 0
+      ? 0
+      : Math.min(
+          ...files.map((file) => Buffer.byteLength(renderFileBlock(file, false), "utf8") + 2),
+        );
+
+  const activeSections = [...sections];
+  const headerBytesFor = (list: readonly HeaderSection[]) =>
+    Buffer.byteLength(list.map((s) => s.text).join("\n\n"), "utf8");
+
+  // Shed optional header sections (tier 2, then tier 1) before starving <changed_files>.
+  while (headerBytesFor(activeSections) + wrapperBytes + minDiffReserveBytes > budgetBytes) {
+    let dropIndex = -1;
+    let bestTier = 0;
+    let bestOrder = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < activeSections.length; i++) {
+      const candidate = activeSections[i]!;
+      if (candidate.tier === 0) continue;
+      if (
+        candidate.tier > bestTier ||
+        (candidate.tier === bestTier && candidate.dropOrder < bestOrder)
+      ) {
+        bestTier = candidate.tier;
+        bestOrder = candidate.dropOrder;
+        dropIndex = i;
+      }
+    }
+    if (dropIndex === -1) break;
+    activeSections.splice(dropIndex, 1);
+    partial = true;
+  }
+
+  const headerText = activeSections.map((s) => s.text).join("\n\n");
+  const headerBytes = Buffer.byteLength(headerText, "utf8");
+  const includedFiles: SnapshotFile[] = [];
+  const fileBlocks: string[] = [];
+  let totalBytes = headerBytes + wrapperBytes;
 
   for (const file of files) {
     const hasExpanded = Boolean(file.expandedContext?.length);

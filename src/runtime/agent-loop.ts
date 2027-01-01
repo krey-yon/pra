@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
-import { enforceContextBudget } from "./context-budget.ts";
+import { enforceContextBudget, measureContextBytes } from "./context-budget.ts";
 import { reviewBudget } from "./model-budget.ts";
 import { roundCostUsd } from "./pricing.ts";
 import type { ModelUsage, RepoToolGateway, Snapshot } from "../execution/contracts.ts";
@@ -207,12 +207,21 @@ function validateToolCallGroup(toolCalls: readonly ToolCall[]): void {
   }
 }
 
+const CONTEXT_OVERFLOW_PATTERN =
+  /context[_ ]?length[_ ]?exceeded|maximum context length|prompt is too long|input is too long|exceeds the maximum number of tokens|too many tokens|max_tokens_exceeded|context window.*exceed|request too large/i;
+
+export function isContextOverflowError(raw: unknown): boolean {
+  const msg = raw instanceof Error ? raw.message : typeof raw === "string" ? raw : "";
+  return CONTEXT_OVERFLOW_PATTERN.test(msg);
+}
+
 function classifyModelError(raw: unknown): string {
   const msg = raw instanceof Error ? raw.message : typeof raw === "string" ? raw : "";
   const statusMatch = msg.match(/\b(400|401|403|404|408|409|413|422|429|500|502|503|504)\b/);
   const status = statusMatch ? `status=${statusMatch[1]}` : "";
   const tags: string[] = [];
   if (status) tags.push(status);
+  if (isContextOverflowError(raw)) tags.push("context_overflow");
   if (/Custom fetch is not supported/i.test(msg)) tags.push("custom_fetch");
   if (/timeout|timed out|ETIMEDOUT/i.test(msg)) tags.push("timeout");
   if (/abort/i.test(msg)) tags.push("aborted");
@@ -289,6 +298,9 @@ export async function runBoundedAgentLoop(options: {
   const toolEvidence: string[] = [];
   const toolsEnabled = repoTools !== undefined && toolDeclarations.length > 0;
   const effectiveMaxTurns = toolsEnabled ? Math.max(1, maxTurns) : 1;
+  let currentMaxInputBytes =
+    options.maxInputBytes ?? reviewBudget(model.contextWindow, model.maxTokens).inputBytes;
+  let totalOverflowRetries = 0;
 
   for (let turn = 0; turn < effectiveMaxTurns; turn++) {
     if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
@@ -308,64 +320,130 @@ export async function runBoundedAgentLoop(options: {
         timestamp: Date.now(),
       });
     }
+    let watermarkCompacted = 0;
     if (
       messageBytes(messages) > compactionThresholdBytes &&
       countUncompactedOversizedToolResults(messages) >= COMPACT_BATCH_MIN_COUNT
     ) {
+      const before = countUncompactedOversizedToolResults(messages);
       messages = compactMessages(messages, compactionThresholdBytes);
+      watermarkCompacted = Math.max(0, before - countUncompactedOversizedToolResults(messages));
     }
-    // Hard application byte ceiling, counted immediately before the completion.
-    messages = enforceContextBudget({
-      systemPrompt,
-      messages,
-      ...(toolsEnabled ? { tools: toolDeclarations } : {}),
-      maxInputBytes:
-        options.maxInputBytes ?? reviewBudget(model.contextWindow, model.maxTokens).inputBytes,
-    }).messages;
 
-    let result: AssistantMessage;
-    const completionScope = runBudget.scoped(45_000, signal);
-    try {
-      result = await complete(
-        model,
-        {
-          systemPrompt,
-          messages,
-          ...(toolsEnabled ? { tools: toolDeclarations } : {}),
-        },
-        {
-          signal: completionScope.signal,
-          maxTokens,
-          timeoutMs: 45_000,
-          maxRetries: 0,
-          cacheRetention,
-          ...(sessionId ? { sessionId } : {}),
-          ...(toolsEnabled && finalTurn ? { toolChoice: "none" as const } : {}),
-        },
-      );
-    } catch (err) {
-      logError(
-        `model_call_error:${provider}:${modelId}:turn=${turn}:tools=${toolsEnabled}:${classifyModelError(err)}`,
-      );
-      if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
-      if (completionScope.signal.aborted) {
-        throw new AppError("model_timeout", "model request timed out");
+    let result: AssistantMessage | undefined;
+    let contextBytes = 0;
+    let compactedCount = watermarkCompacted;
+    let droppedGroups = 0;
+    let overflowRecoveredThisTurn = false;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Hard application byte ceiling, counted immediately before the completion.
+      const enforced = enforceContextBudget({
+        systemPrompt,
+        messages,
+        ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+        maxInputBytes: currentMaxInputBytes,
+      });
+      messages = enforced.messages;
+      compactedCount += enforced.summarized;
+      droppedGroups += enforced.dropped;
+      contextBytes = measureContextBytes({
+        systemPrompt,
+        messages,
+        ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+      });
+
+      const completionScope = runBudget.scoped(45_000, signal);
+      let attemptResult: AssistantMessage;
+      try {
+        attemptResult = await complete(
+          model,
+          {
+            systemPrompt,
+            messages,
+            ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+          },
+          {
+            signal: completionScope.signal,
+            maxTokens,
+            timeoutMs: 45_000,
+            maxRetries: 0,
+            cacheRetention,
+            ...(sessionId ? { sessionId } : {}),
+            ...(toolsEnabled && finalTurn ? { toolChoice: "none" as const } : {}),
+          },
+        );
+      } catch (err) {
+        logError(
+          `model_call_error:${provider}:${modelId}:turn=${turn}:tools=${toolsEnabled}:${classifyModelError(err)}`,
+        );
+        if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+        if (completionScope.signal.aborted) {
+          throw new AppError("model_timeout", "model request timed out");
+        }
+        if (isContextOverflowError(err)) {
+          if (!overflowRecoveredThisTurn && totalOverflowRetries < 2) {
+            overflowRecoveredThisTurn = true;
+            totalOverflowRetries++;
+            currentMaxInputBytes = Math.max(
+              1_024,
+              Math.floor(Math.min(currentMaxInputBytes, contextBytes) * 0.75),
+            );
+            logError(
+              `model_context_overflow_retry:${provider}:${modelId}:turn=${turn}:nextBudget=${currentMaxInputBytes}`,
+            );
+            continue;
+          }
+          throw new AppError("model_context_limit", "review context exceeds provider context limit");
+        }
+        throw new AppError("model_request_failed", "model request failed");
+      } finally {
+        completionScope.dispose();
       }
-      throw new AppError("model_request_failed", "model request failed");
-    } finally {
-      completionScope.dispose();
+
+      if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+      if (attemptResult.stopReason === "error") {
+        logError(
+          `model_stop_error:${provider}:${modelId}:turn=${turn}:tools=${toolsEnabled}:${summarizeStopError(attemptResult)}`,
+        );
+        if (isContextOverflowError(attemptResult.errorMessage ?? "")) {
+          if (!overflowRecoveredThisTurn && totalOverflowRetries < 2) {
+            overflowRecoveredThisTurn = true;
+            totalOverflowRetries++;
+            currentMaxInputBytes = Math.max(
+              1_024,
+              Math.floor(Math.min(currentMaxInputBytes, contextBytes) * 0.75),
+            );
+            logError(
+              `model_context_overflow_retry:${provider}:${modelId}:turn=${turn}:nextBudget=${currentMaxInputBytes}`,
+            );
+            continue;
+          }
+          throw new AppError("model_context_limit", "review context exceeds provider context limit");
+        }
+        throw new AppError("model_request_failed", "model request failed");
+      }
+
+      result = attemptResult;
+      break;
     }
 
-    if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
-    if (result.stopReason === "error") {
-      logError(
-        `model_stop_error:${provider}:${modelId}:turn=${turn}:tools=${toolsEnabled}:${summarizeStopError(result)}`,
-      );
-      throw new AppError("model_request_failed", "model request failed");
+    if (!result) {
+      throw new AppError("model_context_limit", "review context exceeds provider context limit");
     }
 
     usage = mergeUsage(usage, result, provider, modelId, model);
     lastResolvedModel = result.responseModel ?? result.model ?? lastResolvedModel;
+
+    const turnTelemetry = {
+      contextBytes,
+      budgetBytes: currentMaxInputBytes,
+      compactedCount,
+      droppedGroups,
+      cacheReadTokens: result.usage?.cacheRead ?? null,
+      cacheWriteTokens: result.usage?.cacheWrite ?? null,
+      ...(overflowRecoveredThisTurn ? { overflowRecovered: true } : {}),
+    };
 
     if (result.stopReason === "toolUse" && toolsEnabled && !finalTurn) {
       const toolCalls = result.content.filter((c): c is ToolCall => c.type === "toolCall");
@@ -377,6 +455,7 @@ export async function runBoundedAgentLoop(options: {
         inputTokens: result.usage?.input ?? null,
         outputTokens: result.usage?.output ?? null,
         toolCalls: toolCalls.map((c) => c.name),
+        ...turnTelemetry,
       });
       messages.push(result);
 
@@ -423,6 +502,7 @@ export async function runBoundedAgentLoop(options: {
       latencyMs: Date.now() - turnStartedAt,
       inputTokens: result.usage?.input ?? null,
       outputTokens: result.usage?.output ?? null,
+      ...turnTelemetry,
     });
     return { text, resolvedModel: lastResolvedModel, usage, toolEvidence };
   }

@@ -70,8 +70,11 @@ test("reviewBudget scales with large context windows instead of capping at 100 K
   const small = reviewBudget(32_000, 4096);
   const large = reviewBudget(200_000, 8192);
   expect(small.inputBytes).toBeLessThan(100_000);
+  expect(small.workingInputBytes).toBe(small.inputBytes);
   expect(large.inputBytes).toBeGreaterThan(300_000);
   expect(large.inputBytes).toBeLessThanOrEqual(480_000);
+  expect(large.workingInputBytes).toBe(140_000);
+  expect(large.workingInputBytes).toBeLessThan(large.inputBytes);
 });
 
 test("repo policy parser and glob matcher handle .strivon.yml rules safely", () => {
