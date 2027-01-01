@@ -213,6 +213,24 @@ export function createDatabaseRuntime(
           throw error;
         }
       },
+      listBotReviewThreads: async (run, signal) => {
+        try {
+          return (await (await resolve(run)).scm.listBotReviewThreads?.(run, signal)) ?? [];
+        } catch (error) {
+          if (isUnavailableRuntimeError(error)) return [];
+          throw error;
+        }
+      },
+      resolveReviewThreads: async (run, findings, signal) => {
+        try {
+          return (
+            (await (await resolve(run)).scm.resolveReviewThreads?.(run, findings, signal)) ?? 0
+          );
+        } catch (error) {
+          if (isUnavailableRuntimeError(error)) return 0;
+          throw error;
+        }
+      },
     },
   };
 }

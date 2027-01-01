@@ -38,7 +38,8 @@ export function planRuns(sourceHost: string, value: unknown, policy: Config): Ru
 
   if (dispatch.kind === "pull_request") {
     if (!positive(p.pullRequestNumber) || p.pullRequestState !== "open") return [];
-    if (!["opened", "reopened", "synchronize"].includes(String(p.action))) return [];
+    if (!["opened", "reopened", "synchronize", "ready_for_review"].includes(String(p.action)))
+      return [];
     if (p.isDraft === true || isBotAuthor(p.authorLogin, p.authorType)) return [];
     const head = text(p.headSha);
     if (!head) return [];

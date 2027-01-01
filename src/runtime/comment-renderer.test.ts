@@ -150,3 +150,56 @@ test("renderPrComment renders /diagram with Mermaid, mdxcn tree, and Source Link
   expect(body).toContain("https://github.com/acme/widget/blob/abcdef1/src/app/index.ts");
   expect(body.endsWith(marker)).toBe(true);
 });
+
+test("renderPrComment uses observations when findings is empty on follow-up push", () => {
+  const observation = {
+    path: "src/auth.ts",
+    line: 10,
+    severity: "high" as const,
+    body: "Missing org check.",
+  };
+
+  const withPublicCard = renderPrComment({
+    run: baseRun,
+    headSha: "abcdef2",
+    marker,
+    publicBaseUrl: "https://strivon.example.com",
+    files: [{ path: "src/auth.ts", patch: "", changedLines: [10], additions: 5, deletions: 1 }],
+    output: {
+      body: "Follow-up push summary.",
+      findings: [],
+      observations: [observation],
+      partial: false,
+      usage: null,
+    },
+  });
+
+  expect(withPublicCard).toContain("findings=1");
+  expect(withPublicCard).toContain("Merge Signal `Grade F`");
+  expect(withPublicCard).toContain(
+    "> [!CAUTION]\n> **1 open finding** remains active from earlier review comments.",
+  );
+  expect(withPublicCard).not.toContain("inline finding** posted");
+
+  const withMultiplePlain = renderPrComment({
+    run: baseRun,
+    headSha: "abcdef2",
+    marker,
+    files: [{ path: "src/auth.ts", patch: "", changedLines: [10], additions: 5, deletions: 1 }],
+    output: {
+      body: "Follow-up push summary.",
+      findings: [],
+      observations: [
+        { path: "src/a.ts", line: 1, severity: "medium", body: "Issue 1" },
+        { path: "src/b.ts", line: 2, severity: "low", body: "Issue 2" },
+      ],
+      partial: false,
+      usage: null,
+    },
+  });
+
+  expect(withMultiplePlain).toContain("2 findings");
+  expect(withMultiplePlain).toContain(
+    "> [!WARNING]\n> **2 open findings** remain active from earlier review comments.",
+  );
+});

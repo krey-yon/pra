@@ -235,11 +235,12 @@ function renderHygieneTable(hygiene: HygieneGateReport | undefined): string {
 export function renderPrComment(ctx: RenderCommentContext): string {
   const { run, output, headSha, marker, publicBaseUrl } = ctx;
   const files = ctx.files ?? [];
+  const activeFindings = output.observations ?? output.findings;
   const riskCategories = (output.riskCategories ?? []) as RiskCategory[];
   const decision = decideCommentVisuals({
     command: run.command,
     files,
-    findings: output.findings,
+    findings: activeFindings,
     riskCategories,
     publicBaseUrl,
     hasTriggerSecret: Boolean(ctx.triggerSecret),
@@ -272,7 +273,7 @@ export function renderPrComment(ctx: RenderCommentContext): string {
     output.mergeSignal ??
     computeMergeSignal({
       files,
-      findings: output.findings,
+      findings: activeFindings,
       riskCategories,
       partial: output.partial,
     });
@@ -294,7 +295,7 @@ export function renderPrComment(ctx: RenderCommentContext): string {
         filesCount: files.length || signal.fileGrades.length,
         additions: files.reduce((s, f) => s + (f.additions ?? 0), 0),
         deletions: files.reduce((s, f) => s + (f.deletions ?? 0), 0),
-        findingsCount: output.findings.length,
+        findingsCount: activeFindings.length,
         riskTags: signal.riskTags,
       }),
     );
@@ -313,7 +314,7 @@ export function renderPrComment(ctx: RenderCommentContext): string {
       ),
     );
   } else {
-    sections.push(`**${signal.verdictLabel}** · ${output.findings.length} findings`);
+    sections.push(`**${signal.verdictLabel}** · ${activeFindings.length} findings`);
   }
 
   sections.push(output.body.trim());
@@ -334,8 +335,8 @@ export function renderPrComment(ctx: RenderCommentContext): string {
       },
       {
         label: "blocking issues",
-        done: output.findings.every((f) => f.severity !== "high"),
-        note: `${output.findings.length} finding${output.findings.length === 1 ? "" : "s"}`,
+        done: activeFindings.every((f) => f.severity !== "high"),
+        note: `${activeFindings.length} finding${activeFindings.length === 1 ? "" : "s"}`,
       },
     ];
     sections.push(
@@ -376,6 +377,12 @@ export function renderPrComment(ctx: RenderCommentContext): string {
     const alertType = highCount > 0 ? "CAUTION" : "WARNING";
     sections.push(
       `> [!${alertType}]\n> **${output.findings.length} inline finding${output.findings.length === 1 ? "" : "s"}** posted on changed lines — expand **Prompt To Fix With AI** or use **Fix in Claude / Codex** inside any comment.`,
+    );
+  } else if (activeFindings.length > 0) {
+    const highCount = activeFindings.filter((f) => f.severity === "high").length;
+    const alertType = highCount > 0 ? "CAUTION" : "WARNING";
+    sections.push(
+      `> [!${alertType}]\n> **${activeFindings.length} open finding${activeFindings.length === 1 ? "" : "s"}** ${activeFindings.length === 1 ? "remains" : "remain"} active from earlier review comments.`,
     );
   } else if (output.partial) {
     sections.push(

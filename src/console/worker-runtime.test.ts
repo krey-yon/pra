@@ -168,6 +168,75 @@ test("createDatabaseRuntime does not forward publishCheckRun when repository is 
   expect(publishCheckRun).not.toHaveBeenCalled();
 });
 
+test("createDatabaseRuntime forwards listBotReviewThreads and resolveReviewThreads and handles disabled repositories", async () => {
+  const key = randomBytes(32).toString("hex");
+  const enabledPool = makeMockPool({ key, orgId: "org-1", enabled: true });
+  const threads = [
+    {
+      threadNodeId: "PRRT_1",
+      commentId: "42",
+      path: "src/a.ts",
+      line: 10,
+      isResolved: false,
+      body: "Existing finding",
+    },
+  ];
+  const findings = [
+    {
+      fingerprint: "fp-1",
+      path: "src/a.ts",
+      line: 10,
+      severity: "high" as const,
+      body: "Existing finding",
+      status: "resolved" as const,
+      headSha: "head-sha",
+      threadNodeId: "PRRT_1",
+    },
+  ];
+  const listBotReviewThreads = vi.fn(async () => threads);
+  const resolveReviewThreads = vi.fn(async () => 1);
+  const runtime = createDatabaseRuntime(enabledPool, key, () => ({
+    generation: { generate: async () => ({ body: "ok", findings: [], partial: false, usage: null }) },
+    scm: {
+      snapshot: async () => dummySnapshot,
+      canExecute: async () => true,
+      currentHead: async () => ({ headSha: "head-sha", open: true, isFork: false }),
+      publish: async () => "remote-id",
+      reconcile: async () => ({ kind: "absent" }),
+      listBotReviewThreads,
+      resolveReviewThreads,
+    },
+  }));
+
+  const run = makeRun();
+  const signal = AbortSignal.timeout(1000);
+  await expect(runtime.scm.listBotReviewThreads!(run, signal)).resolves.toEqual(threads);
+  await expect(runtime.scm.resolveReviewThreads!(run, findings, signal)).resolves.toBe(1);
+  expect(listBotReviewThreads).toHaveBeenCalledWith(run, signal);
+  expect(resolveReviewThreads).toHaveBeenCalledWith(run, findings, signal);
+
+  const disabledPool = makeMockPool({ key, orgId: "org-1", enabled: false });
+  const disabledList = vi.fn(async () => threads);
+  const disabledResolve = vi.fn(async () => 1);
+  const disabledRuntime = createDatabaseRuntime(disabledPool, key, () => ({
+    generation: { generate: async () => ({ body: "ok", findings: [], partial: false, usage: null }) },
+    scm: {
+      snapshot: async () => dummySnapshot,
+      canExecute: async () => true,
+      currentHead: async () => ({ headSha: "head-sha", open: true, isFork: false }),
+      publish: async () => "remote-id",
+      reconcile: async () => ({ kind: "absent" }),
+      listBotReviewThreads: disabledList,
+      resolveReviewThreads: disabledResolve,
+    },
+  }));
+
+  await expect(disabledRuntime.scm.listBotReviewThreads!(run, signal)).resolves.toEqual([]);
+  await expect(disabledRuntime.scm.resolveReviewThreads!(run, findings, signal)).resolves.toBe(0);
+  expect(disabledList).not.toHaveBeenCalled();
+  expect(disabledResolve).not.toHaveBeenCalled();
+});
+
 function makeExecutionStore(initialRun: Run): ExecutionStore {
   const run: Run = { ...initialRun };
   const lease: RunLease = { run, token: "lease-1", fence: 1 };

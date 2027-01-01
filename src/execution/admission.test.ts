@@ -327,3 +327,42 @@ test("skips draft and bot pull requests at webhook admission while keeping manua
     ),
   ).toHaveLength(1);
 });
+
+test("admits ready_for_review for non-draft PRs and triggers auto describe when enabled", () => {
+  const readyPayload = {
+    ...common,
+    pullRequestNumber: 15,
+    pullRequestState: "open",
+    action: "ready_for_review",
+    headSha: "sha-ready",
+    isDraft: false,
+    authorType: "User",
+    authorLogin: "octocat",
+  };
+
+  expect(
+    planRuns("github.com", { kind: "pull_request", payload: readyPayload }, policy),
+  ).toMatchObject([
+    {
+      command: "review",
+      dedupeKey: "auto:review:sha-ready",
+      actor: null,
+    },
+  ]);
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "pull_request", payload: readyPayload },
+      { ...policy, featureDescribe: "auto" },
+    ).map((r) => r.command),
+  ).toEqual(["review", "describe"]);
+
+  expect(
+    planRuns(
+      "github.com",
+      { kind: "pull_request", payload: { ...readyPayload, isDraft: true } },
+      policy,
+    ),
+  ).toEqual([]);
+});

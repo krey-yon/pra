@@ -69,17 +69,16 @@ function isChangelogPath(filePath: string): boolean {
 }
 
 /**
- * Checks whether the PR title or body contains the configured bypass keyword
- * (default `#trivial`) as a standalone case-insensitive token.
+ * Checks whether the PR title or body contains the explicitly configured bypass
+ * keyword from `.strivon.yml` (`hygiene.bypass_keyword`) as a standalone
+ * case-insensitive token. Returns `false` when no keyword is configured.
  */
 export function hasHygieneBypassKeyword(
   snapshot: Pick<Snapshot, "title" | "body">,
   policy?: RepoPolicy,
 ): boolean {
-  const keyword =
-    policy?.hygiene?.bypassKeyword === undefined
-      ? DEFAULT_BYPASS_KEYWORD
-      : policy.hygiene.bypassKeyword;
+  const keyword = policy?.hygiene?.bypassKeyword;
+  if (!keyword) return false;
   const trimmed = keyword.trim();
   if (!trimmed) return false;
 

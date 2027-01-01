@@ -267,11 +267,16 @@ async function performRun(
       }
     }
     if (!run.output) {
-      const budget = store.checkBudgetCap
-        ? await store.checkBudgetCap(run).catch(() => ({ allowed: true, policy: "hold" as const }))
-        : { allowed: true, policy: "hold" as const };
+      const budget: { allowed: boolean; policy: "hold" | "fallback"; reason?: string } =
+        store.checkBudgetCap
+          ? await store.checkBudgetCap(run).catch(() => ({
+              allowed: false,
+              policy: "hold" as const,
+              reason: "budget_check_unavailable",
+            }))
+          : { allowed: true, policy: "hold" };
       if (!budget.allowed) {
-        await store.finish(lease, "held", "monthly_budget_exceeded");
+        await store.finish(lease, "held", budget.reason ?? "monthly_budget_exceeded");
         await flushTrace();
         return;
       }
@@ -321,6 +326,19 @@ async function performRun(
   await flushTrace();
   await store.acknowledge(lease, externalId);
   logInfo(`run_completed:${runTag(run)}:findings=${run.output?.findings.length ?? 0}`);
+  if (run.command === "review" && deps.memory && run.output && run.headSha) {
+    const recorded = await deps.memory
+      .recordReview(
+        run,
+        run.headSha,
+        run.output.observations ?? run.output.findings,
+        snapshot.files,
+      )
+      .catch(() => null);
+    if (recorded?.resolvedFindings?.length && deps.scm.resolveReviewThreads) {
+      await deps.scm.resolveReviewThreads(run, recorded.resolvedFindings, signal).catch(() => {});
+    }
+  }
   if (run.command === "review" && run.output) {
     if (deps.scm.listBotReviewThreads && deps.memory?.linkFindingThread) {
       await deps.scm
@@ -352,19 +370,6 @@ async function performRun(
       buildCheckRunOutcome(run.output, snapshot.repoPolicy),
       signal,
     );
-  }
-  if (run.command === "review" && deps.memory && run.output && run.headSha) {
-    const recorded = await deps.memory
-      .recordReview(
-        run,
-        run.headSha,
-        run.output.observations ?? run.output.findings,
-        snapshot.files,
-      )
-      .catch(() => null);
-    if (recorded?.resolvedFindings?.length && deps.scm.resolveReviewThreads) {
-      await deps.scm.resolveReviewThreads(run, recorded.resolvedFindings, signal).catch(() => {});
-    }
   }
 }
 

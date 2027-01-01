@@ -809,6 +809,131 @@ test("orchestrator holds a run before generation when the monthly budget cap blo
   expect(generate).not.toHaveBeenCalled();
 });
 
+test("orchestrator fails closed when checkBudgetCap throws", async () => {
+  const { store, statuses } = makeStore({
+    id: "run-budget-err",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 12,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+  (store as unknown as Record<string, unknown>).checkBudgetCap = vi.fn(async () => {
+    throw new Error("db connection lost");
+  });
+  const generate = vi.fn(async () => ({
+    body: "Review",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
+  await executeRun(store, "run-budget-err", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "head-1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-1"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate },
+  });
+  expect(statuses).toContain("held:budget_check_unavailable");
+  expect(generate).not.toHaveBeenCalled();
+});
+
+test("orchestrator calls recordReview before linkFindingThread and keeps resolveReviewThreads after recordReview", async () => {
+  const { store } = makeStore({
+    id: "run-order",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 14,
+    command: "review",
+    requestedHead: "head-1",
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "auto:review:head-1",
+    status: "queued",
+    output: null,
+    attempts: 0,
+  });
+
+  const order: string[] = [];
+  const memory: MemoryGateway = {
+    loadContext: vi.fn(async () => ({ prFindings: [], repoRules: [] })),
+    recordReview: vi.fn(async () => {
+      order.push("recordReview");
+      return {
+        resolvedCount: 1,
+        resolvedFindings: [
+          {
+            fingerprint: "fp-old",
+            path: "src/old.ts",
+            line: 2,
+            severity: "low" as const,
+            body: "Old issue",
+            status: "resolved" as const,
+            headSha: "head-0",
+            threadNodeId: "PRRT_old",
+          },
+        ],
+      };
+    }),
+    linkFindingThread: vi.fn(async () => {
+      order.push("linkFindingThread");
+    }),
+    applyFeedback: vi.fn(async () => ({ handled: false })),
+  };
+
+  await executeRun(store, "run-order", {
+    memory,
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "head-1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-order"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+      listBotReviewThreads: vi.fn(async () => [
+        {
+          threadNodeId: "PRRT_1",
+          commentId: "101",
+          path: "src/a.ts",
+          line: 1,
+          isResolved: false,
+          body: "Bug",
+        },
+      ]),
+      resolveReviewThreads: vi.fn(async () => {
+        order.push("resolveReviewThreads");
+        return 1;
+      }),
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "Summary",
+        findings: [{ path: "src/a.ts", line: 1, body: "Bug", severity: "high" as const }],
+        partial: false,
+        usage: null,
+      })),
+    },
+  });
+
+  expect(order.indexOf("recordReview")).toBe(0);
+  expect(order.indexOf("resolveReviewThreads")).toBeGreaterThan(order.indexOf("recordReview"));
+  expect(order.indexOf("linkFindingThread")).toBeGreaterThan(order.indexOf("recordReview"));
+});
+
 test("executeRun recovers from malformed JSON via 1-turn repair and snaps off-by-2 line before publishing", async () => {
   const { store, run } = makeStore({
     id: "run-repair",
@@ -887,6 +1012,15 @@ test("executeRun recovers from malformed JSON via 1-turn repair and snaps off-by
     scm: {
       snapshot: vi.fn(async () => ({
         ...baseSnapshot,
+        repoPolicy: {
+          ignorePatterns: [],
+          extraInstructions: "",
+          maxFindings: 20,
+          minSeverity: "low" as const,
+          failOnSeverity: "high" as const,
+          verifyFindings: false,
+          enableSuggestions: true,
+        },
         files: [
           {
             path: "src/a.ts",
@@ -1316,7 +1450,7 @@ dry_run: true
   expect(publishCheckRun).not.toHaveBeenCalled();
 });
 
-test("hygiene bypass keyword #trivial holds automated review at zero tokens while manual /review and bypass_keyword: none execute", async () => {
+test("hygiene bypass keyword is opt-in: unconfigured repos ignore #trivial while explicit bypass_keyword holds automated review", async () => {
   const autoRun: Run = {
     id: "run-trivial-auto",
     sourceHost: "github.com",
@@ -1334,8 +1468,36 @@ test("hygiene bypass keyword #trivial holds automated review at zero tokens whil
     output: null,
     attempts: 0,
   };
+  const explicitBypassPolicy = parseRepoPolicyYaml('hygiene:\n  bypass_keyword: "#trivial"');
 
-  // 1. Automated run with #trivial in title holds before generation or check run
+  // 1. Unconfigured repo ignores #trivial in PR title so untrusted authors cannot skip review
+  const unconfigured = makeStore({
+    ...autoRun,
+    id: "run-trivial-unconfigured",
+  });
+  const unconfiguredGenerate = vi.fn(async () => ({
+    body: "Reviewed despite #trivial",
+    findings: [],
+    partial: false,
+    usage: null,
+  }));
+  await executeRun(unconfigured.store, "run-trivial-unconfigured", {
+    scm: {
+      snapshot: vi.fn(async () => ({
+        ...baseSnapshot,
+        title: "docs: #trivial typo fix",
+      })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-unconfigured"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: { generate: unconfiguredGenerate },
+  });
+  expect(unconfiguredGenerate).toHaveBeenCalledTimes(1);
+  expect(unconfigured.statuses).toContain("completed");
+
+  // 2. Automated run with explicitly configured #trivial holds before generation or check run
   const autoBypass = makeStore(autoRun);
   const bypassGenerate = vi.fn();
   const bypassCheckRun = vi.fn(async () => {});
@@ -1344,6 +1506,7 @@ test("hygiene bypass keyword #trivial holds automated review at zero tokens whil
       snapshot: vi.fn(async () => ({
         ...baseSnapshot,
         title: "docs: #trivial typo fix",
+        repoPolicy: explicitBypassPolicy,
       })),
       canExecute: vi.fn(async () => true),
       currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
@@ -1357,7 +1520,7 @@ test("hygiene bypass keyword #trivial holds automated review at zero tokens whil
   expect(bypassGenerate).not.toHaveBeenCalled();
   expect(bypassCheckRun).not.toHaveBeenCalled();
 
-  // 2. Manual /review (actor !== null) still runs despite #trivial
+  // 3. Manual /review (actor !== null) still runs despite configured #trivial
   const manualBypass = makeStore({
     ...autoRun,
     id: "run-trivial-manual",
@@ -1375,6 +1538,7 @@ test("hygiene bypass keyword #trivial holds automated review at zero tokens whil
       snapshot: vi.fn(async () => ({
         ...baseSnapshot,
         title: "docs: #trivial typo fix",
+        repoPolicy: explicitBypassPolicy,
       })),
       canExecute: vi.fn(async () => true),
       currentHead: vi.fn(async () => ({ headSha: "head-1", open: true, isFork: false })),
@@ -1386,7 +1550,7 @@ test("hygiene bypass keyword #trivial holds automated review at zero tokens whil
   expect(manualGenerate).toHaveBeenCalledTimes(1);
   expect(manualBypass.statuses).toContain("completed");
 
-  // 3. bypass_keyword: none disables #trivial hold for automated runs
+  // 4. bypass_keyword: none disables #trivial hold for automated runs
   const disabledBypass = makeStore({
     ...autoRun,
     id: "run-trivial-disabled",

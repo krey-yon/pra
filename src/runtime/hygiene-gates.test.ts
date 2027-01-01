@@ -175,16 +175,36 @@ test("requireChangelog checks changelog*, changes*, and .changeset/* across all 
   ).toBe(0);
 });
 
-test("hasHygieneBypassKeyword matches whole tokens case-insensitively with word boundaries", () => {
+test("hasHygieneBypassKeyword is opt-in and matches whole tokens case-insensitively when configured", () => {
   expect(DEFAULT_BYPASS_KEYWORD).toBe("#trivial");
 
-  expect(hasHygieneBypassKeyword(makeSnapshot({ title: "[WIP] #trivial doc fix" }))).toBe(true);
-  expect(hasHygieneBypassKeyword(makeSnapshot({ title: "Docs: #TRIVIAL." }))).toBe(true);
-  expect(hasHygieneBypassKeyword(makeSnapshot({ body: "Minor typo\n\n#trivial" }))).toBe(true);
+  // Unconfigured repos ignore #trivial so untrusted authors cannot skip review.
+  expect(hasHygieneBypassKeyword(makeSnapshot({ title: "[WIP] #trivial doc fix" }))).toBe(false);
+  expect(hasHygieneBypassKeyword(makeSnapshot({ body: "Minor typo\n\n#trivial" }))).toBe(false);
+  expect(
+    hasHygieneBypassKeyword(makeSnapshot({ title: "[WIP] #trivial doc fix" }), DEFAULT_REPO_POLICY),
+  ).toBe(false);
 
-  expect(hasHygieneBypassKeyword(makeSnapshot({ title: "Refactor #trivialize helper" }))).toBe(false);
-  expect(hasHygieneBypassKeyword(makeSnapshot({ title: "Fix foo#trivial" }))).toBe(false);
-  expect(hasHygieneBypassKeyword(makeSnapshot({ title: "Fix #trivial-mode" }))).toBe(false);
+  const trivialPolicy = withHygiene({ bypassKeyword: "#trivial" });
+  expect(
+    hasHygieneBypassKeyword(makeSnapshot({ title: "[WIP] #trivial doc fix" }), trivialPolicy),
+  ).toBe(true);
+  expect(hasHygieneBypassKeyword(makeSnapshot({ title: "Docs: #TRIVIAL." }), trivialPolicy)).toBe(
+    true,
+  );
+  expect(hasHygieneBypassKeyword(makeSnapshot({ body: "Minor typo\n\n#trivial" }), trivialPolicy)).toBe(
+    true,
+  );
+
+  expect(
+    hasHygieneBypassKeyword(makeSnapshot({ title: "Refactor #trivialize helper" }), trivialPolicy),
+  ).toBe(false);
+  expect(hasHygieneBypassKeyword(makeSnapshot({ title: "Fix foo#trivial" }), trivialPolicy)).toBe(
+    false,
+  );
+  expect(
+    hasHygieneBypassKeyword(makeSnapshot({ title: "Fix #trivial-mode" }), trivialPolicy),
+  ).toBe(false);
 
   expect(
     hasHygieneBypassKeyword(
