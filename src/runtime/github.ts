@@ -658,12 +658,15 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         };
 
         // 1. Commit-indexed PostgreSQL FTS/symbol search (when the worker runtime is configured).
+        let indexedCount = 0;
         if (config.searchRepositoryCode) {
           try {
             const indexed = await config.searchRepositoryCode(run, trimmed, cleanPrefix, signal);
             for (const item of indexed.slice(0, 10)) {
               if (typeof item?.path === "string" && typeof item?.fragment === "string") {
+                const before = results.length;
                 addResult(item.path, item.fragment);
+                if (results.length > before) indexedCount++;
               }
             }
           } catch {
@@ -684,9 +687,12 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           }
         }
 
+        // 3. Fall back to GitHub /search/code whenever the repo index is absent or returned < 10 hits
+        // (and we still have fewer than 10 merged results). Matching the PR diff alone must not
+        // short-circuit repository-wide caller search.
         let searchFailure: RepoToolError | undefined;
         let searchCompleteness: RepoToolCompleteness | undefined;
-        if (results.length === 0) {
+        if ((!config.searchRepositoryCode || indexedCount < 10) && results.length < 10) {
           const q = `${trimmed} repo:${run.owner}/${run.repository}${cleanPrefix ? ` path:${cleanPrefix}` : ""}`;
           const reserved = reserveHttpAttempt();
           if (reserved) {
@@ -718,53 +724,53 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
                       : total > Math.min(items.length, 10)
                         ? { status: "partial", reason: "result_limit" }
                         : { status: "complete" };
-                  for (const item of items.slice(0, 10)) {
-                    if (!item || typeof item !== "object") continue;
-                    const rec = item as { path?: unknown; name?: unknown };
-                    if (typeof rec.path !== "string" || !safePath(rec.path)) continue;
-                    if (!withinPrefix(rec.path, cleanPrefix)) continue;
-                    let fragment = "matched repository index";
-                    const full = await fetchFullFile(rec.path, "head", signal);
-                    if (full.ok) {
-                      const lines = full.content.split(/\r?\n/);
-                      const index = lines.findIndex((line) => {
-                        const lower = line.toLowerCase();
-                        return (
-                          lower.includes(lowerQuery) ||
-                          tokens.some((token) => lower.includes(token))
-                        );
-                      });
-                      if (index >= 0) {
-                        fragment = `L${index + 1}: ${lines[index]!.trim().slice(0, 160)}`;
+                  let stopFetches = false;
+                  const resolved = await runWithConcurrency(
+                    items.slice(0, 10),
+                    TOOL_LIMITS.maxConcurrentGitHubFetches,
+                    async (item) => {
+                      if (!item || typeof item !== "object") return undefined;
+                      const rec = item as { path?: unknown; name?: unknown };
+                      if (typeof rec.path !== "string" || !safePath(rec.path)) return undefined;
+                      if (!withinPrefix(rec.path, cleanPrefix)) return undefined;
+                      let fragment = "matched repository index";
+                      const full = await fetchFullFile(rec.path, "head", signal);
+                      if (full.ok) {
+                        const lines = full.content.split(/\r?\n/);
+                        const index = lines.findIndex((line) => {
+                          const lower = line.toLowerCase();
+                          return (
+                            lower.includes(lowerQuery) ||
+                            tokens.some((token) => lower.includes(token))
+                          );
+                        });
+                        if (index >= 0) {
+                          fragment = `L${index + 1}: ${lines[index]!.trim().slice(0, 160)}`;
+                        }
+                      } else if (full.code === "aborted" || full.code === "budget_exhausted") {
+                        stopFetches = true;
+                        if (full.code === "aborted") {
+                          searchFailure = full;
+                        }
                       }
-                    }
-                    addResult(rec.path, fragment);
+                      return { path: rec.path, fragment };
+                    },
+                    () => Boolean(signal?.aborted) || stopFetches,
+                  );
+                  for (const entry of resolved) {
+                    if (entry) addResult(entry.path, entry.fragment);
                   }
                 }
               }
             } catch (error) {
-              // Search API has stricter rate limits; classify it, then fall through to the
-              // in-snapshot scan. An empty local scan cannot prove absence when it failed.
+              // Search API has stricter rate limits; classify it, then keep any index/overlay hits.
+              // An empty local scan cannot prove absence when it failed.
               searchFailure = classify(error, signal, scoped.deadline);
             }
           }
         }
 
         if (searchFailure?.code === "aborted") return searchFailure;
-        if (results.length === 0) {
-          for (const file of cachedFiles) {
-            if (!withinPrefix(file.path, cleanPrefix)) continue;
-            const contents = extractRightLineContents(file.patch);
-            for (const [lineNumber, text] of contents) {
-              const lower = text.toLowerCase();
-              if (lower.includes(lowerQuery) || tokens.some((token) => lower.includes(token))) {
-                addResult(file.path, `L${lineNumber}: ${text.slice(0, 160)}`);
-                break;
-              }
-            }
-            if (results.length >= 10) break;
-          }
-        }
 
         const finalResults: { path: string; fragment: string }[] = [];
         const seenPaths = new Set<string>();
@@ -871,28 +877,46 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       }
       const reader = response.body?.getReader();
       if (!reader) return undefined;
-      const maxFetch = 250_000;
-      let total = 0;
+      const maxStreamBytes = 2_000_000;
+      const retainBytes = actionsLogMaxBytes;
+      let streamedBytes = 0;
+      let retainedBytes = 0;
       const chunks: Uint8Array[] = [];
       try {
         while (true) {
           const part = await reader.read();
           if (part.done) break;
-          total += part.value.byteLength;
-          if (total > maxFetch) {
-            chunks.push(part.value);
+          let value = part.value;
+          if (value.byteLength === 0) continue;
+          const remaining = maxStreamBytes - streamedBytes;
+          const hitCeiling = value.byteLength >= remaining;
+          if (value.byteLength > remaining) {
+            value = value.subarray(0, remaining);
+          }
+          streamedBytes += value.byteLength;
+          if (value.byteLength >= retainBytes) {
+            chunks.length = 0;
+            const tail = value.subarray(value.byteLength - retainBytes);
+            chunks.push(tail);
+            retainedBytes = tail.byteLength;
+          } else {
+            chunks.push(value);
+            retainedBytes += value.byteLength;
+            while (chunks.length > 0 && retainedBytes - chunks[0]!.byteLength >= retainBytes) {
+              retainedBytes -= chunks.shift()!.byteLength;
+            }
+          }
+          if (hitCeiling) {
             await reader.cancel();
             break;
           }
-          chunks.push(part.value);
         }
       } finally {
         reader.releaseLock();
       }
       let buffer = Buffer.concat(chunks);
-      if (buffer.byteLength > maxFetch) buffer = buffer.subarray(buffer.byteLength - maxFetch);
-      if (buffer.byteLength > actionsLogMaxBytes) {
-        buffer = buffer.subarray(buffer.byteLength - actionsLogMaxBytes);
+      if (buffer.byteLength > retainBytes) {
+        buffer = buffer.subarray(buffer.byteLength - retainBytes);
       }
       return redactSecrets(readActionsLog(buffer));
     } catch {
@@ -1023,6 +1047,30 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       let partial = false;
       let incrementalFromSha: string | null = null;
 
+      let prFiles: unknown[] | null = null;
+      let prFilesPartial = false;
+      const fetchPrFiles = async (): Promise<unknown[]> => {
+        if (prFiles !== null) return prFiles;
+        const collected: unknown[] = [];
+        // Paginate up to 5 pages (500 changed files) so large PRs don't lose tail files at page 1.
+        for (let page = 1; page <= 5; page++) {
+          const pageItems = await api(
+            run,
+            `${base(run)}/pulls/${run.prNumber}/files?per_page=100&page=${page}`,
+            signal,
+          );
+          if (!Array.isArray(pageItems)) throw malformed();
+          collected.push(...pageItems);
+          if (pageItems.length < 100) break;
+          if (page === 5 && current.changedFiles > collected.length) prFilesPartial = true;
+        }
+        if (current.changedFiles > collected.length && collected.length >= 500) {
+          prFilesPartial = true;
+        }
+        prFiles = collected;
+        return collected;
+      };
+
       if (
         run.command === "review" &&
         run.reviewMode !== "full" &&
@@ -1046,8 +1094,23 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
             cmp.files.length > 0 &&
             cmp.files.length < 300
           ) {
-            allRawFiles.push(...cmp.files);
-            incrementalFromSha = run.previousReviewedHead;
+            const currentPrFiles = await fetchPrFiles();
+            const prFilePaths = new Set<string>();
+            for (const entry of currentPrFiles) {
+              if (entry && typeof entry === "object") {
+                const name = (entry as { filename?: unknown }).filename;
+                if (typeof name === "string") prFilePaths.add(name);
+              }
+            }
+            const intersected = cmp.files.filter((entry) => {
+              if (!entry || typeof entry !== "object") return false;
+              const name = (entry as { filename?: unknown }).filename;
+              return typeof name === "string" && prFilePaths.has(name);
+            });
+            if (!prFilesPartial && intersected.length > 0) {
+              allRawFiles.push(...intersected);
+              incrementalFromSha = run.previousReviewedHead;
+            }
           }
         } catch {
           // Force push, deleted base commit, or compare API failure safely falls back to full PR diff.
@@ -1055,19 +1118,8 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       }
 
       if (!incrementalFromSha) {
-        // Paginate up to 5 pages (500 changed files) so large PRs don't lose tail files at page 1.
-        for (let page = 1; page <= 5; page++) {
-          const pageItems = await api(
-            run,
-            `${base(run)}/pulls/${run.prNumber}/files?per_page=100&page=${page}`,
-            signal,
-          );
-          if (!Array.isArray(pageItems)) throw malformed();
-          allRawFiles.push(...pageItems);
-          if (pageItems.length < 100) break;
-          if (page === 5 && current.changedFiles > allRawFiles.length) partial = true;
-        }
-        if (current.changedFiles > allRawFiles.length && allRawFiles.length >= 500) partial = true;
+        allRawFiles.push(...(await fetchPrFiles()));
+        if (prFilesPartial) partial = true;
       }
 
       // Load trusted repo policy & root instructions from baseSha before filtering diffs.
@@ -1202,17 +1254,16 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         }
       }
 
-      const priorReviewComments: PriorComment[] = [];
-      for (const c of rawComments) {
-        if (!c || typeof c !== "object") continue;
+      const toPriorComment = (c: unknown): PriorComment | null => {
+        if (!c || typeof c !== "object") return null;
         const item = c as Record<string, unknown>;
         const user =
           item.user && typeof item.user === "object"
             ? (item.user as Record<string, unknown>)
             : null;
         const login = typeof user?.login === "string" ? user.login : "unknown";
-        if (typeof item.id !== "number" || typeof item.body !== "string") continue;
-        priorReviewComments.push({
+        if (typeof item.id !== "number" || typeof item.body !== "string") return null;
+        return {
           id: item.id,
           author: login,
           isBot: login.endsWith("[bot]") || (Boolean(botLogin) && login === botLogin),
@@ -1225,7 +1276,27 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
                 : undefined,
           body: item.body.slice(0, 800),
           inReplyToId: typeof item.in_reply_to_id === "number" ? item.in_reply_to_id : undefined,
-        });
+        };
+      };
+
+      const priorReviewComments: PriorComment[] = [];
+      for (const c of rawComments) {
+        const mapped = toPriorComment(c);
+        if (mapped) priorReviewComments.push(mapped);
+      }
+      if (
+        typeof run.replyToCommentId === "number" &&
+        Number.isSafeInteger(run.replyToCommentId) &&
+        run.replyToCommentId > 0 &&
+        !priorReviewComments.some((c) => c.id === run.replyToCommentId)
+      ) {
+        const parent = await safeOptionalRecord(
+          run,
+          `${base(run)}/pulls/comments/${run.replyToCommentId}`,
+          signal,
+        );
+        const mapped = parent ? toPriorComment(parent) : null;
+        if (mapped) priorReviewComments.push(mapped);
       }
 
       const checkRuns: CheckSummary[] = [];

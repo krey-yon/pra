@@ -1021,7 +1021,8 @@ export class ExecutionStore {
     const result = await this.pool.query<{ head_sha: string | null }>(
       `SELECT head_sha FROM strivon.review_run
        WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5
-         AND command='review' AND status='completed' AND head_sha IS NOT NULL AND id<>$6
+         AND command='review' AND status='completed' AND head_sha IS NOT NULL
+         AND COALESCE(last_error_code, '') <> 'dry_run' AND id<>$6
        ORDER BY published_at DESC NULLS LAST, terminal_at DESC NULLS LAST LIMIT 1`,
       [...identity(run), run.id],
     );

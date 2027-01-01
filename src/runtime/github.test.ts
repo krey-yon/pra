@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import { addedLines, createGithub, type Fetch, type GithubConfig } from "./github.ts";
+import { extractChangedSymbols, verifySymbolReferenceInCode } from "./symbol-impact.ts";
 import { runGatewayContractTests } from "./tools/gateway-contract.ts";
 import { PublicationNotSent, PublicationRejected } from "../execution/publication-error.ts";
 import type { Run } from "../execution/contracts.ts";
@@ -429,6 +430,9 @@ test("snapshot uses incremental compare diff when previousReviewedHead is presen
     if (path.includes("/compare/prev-sha...head")) {
       return { status: "ahead", files: [{ filename: "inc.ts", patch: "@@ -1 +1 @@\n-a\n+b" }] };
     }
+    if (path.includes("/pulls/2/files")) {
+      return [{ filename: "inc.ts", patch: "@@ -1 +1 @@\n-a\n+b" }];
+    }
     if (path.includes("/contents/")) return new Response("", { status: 404 });
     return pr("head", false);
   });
@@ -438,7 +442,7 @@ test("snapshot uses incremental compare diff when previousReviewedHead is presen
   );
   expect(incSnap.incrementalFromSha).toBe("prev-sha");
   expect(incSnap.files.map((f) => f.path)).toEqual(["inc.ts"]);
-  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/pulls/2/files"))).toBe(false);
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/pulls/2/files"))).toBe(true);
 
   const fallback = setup((path) => {
     if (path.includes("/compare/missing-sha...head")) return new Response("", { status: 404 });
@@ -1133,7 +1137,7 @@ test("searchCode with the src prefix excludes src2 paths", async () => {
     expect(result.items.map((item) => item.path)).toEqual(["src/a.ts"]);
     expect(result.completeness).toEqual({
       status: "unknown",
-      reason: "gateway_does_not_report_completeness",
+      reason: "search_unavailable",
     });
   }
 });
@@ -1347,4 +1351,192 @@ test("tool HTTP attempts stop at the run cap", async () => {
     /contents\/f\d+\.ts/.test(String(url)),
   ).length;
   expect(toolCalls).toBe(40);
+});
+
+test("searchCode still calls GitHub /search/code when symbol matches cachedFiles and merges callers", async () => {
+  const { gateway, fetcher } = setup((path) => {
+    if (path.includes("/files?")) {
+      return [
+        { filename: "src/def.ts", patch: "@@ -1 +1 @@\n+export function targetFn() {}" },
+      ];
+    }
+    if (path.startsWith("/search/code?")) {
+      return {
+        total_count: 2,
+        items: [{ path: "src/def.ts" }, { path: "src/caller.ts" }],
+      };
+    }
+    if (path.includes("contents/src/caller.ts?ref=head")) {
+      return contentsFile('import { targetFn } from "./def.ts";\ntargetFn();\n');
+    }
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return pr();
+  });
+  const snapshot = await gateway.snapshot(run, AbortSignal.timeout(2_000));
+  const result = await snapshot.repoTools!.searchCode("targetFn");
+  expect(result.ok).toBe(true);
+  if (result.ok) {
+    expect(result.items.map((item) => item.path)).toEqual(["src/def.ts", "src/caller.ts"]);
+    expect(result.items[1]?.fragment).toContain("targetFn");
+  }
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/search/code?"))).toBe(true);
+});
+
+test("fetchActionsLogTail streams past 300 KB and returns the EOF failure tail", async () => {
+  const header = `${"npm ci installing package line\n".repeat(12_000)}`;
+  const footer = "FAIL src/app.test.ts\nAssertionError: expected true to be false\n";
+  const payload = header + footer;
+  expect(Buffer.byteLength(payload, "utf8")).toBeGreaterThan(300_000);
+
+  const { gateway } = setup((path) => {
+    if (path.includes("/files?")) return [{ filename: "src/a.ts", patch: "@@ -1 +1 @@\n+x" }];
+    if (path.includes("/check-runs?per_page=20")) {
+      return {
+        check_runs: [
+          {
+            id: 55,
+            name: "test",
+            status: "completed",
+            conclusion: "failure",
+            details_url: "https://github.com/acme/repo/actions/runs/1/job/88",
+          },
+        ],
+      };
+    }
+    if (path.includes("/check-runs/55/annotations")) return [];
+    if (path.includes("/actions/jobs/88/logs")) {
+      const encoded = new TextEncoder().encode(payload);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const chunkSize = 64_000;
+          for (let offset = 0; offset < encoded.byteLength; offset += chunkSize) {
+            controller.enqueue(encoded.subarray(offset, offset + chunkSize));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200 });
+    }
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return pr();
+  });
+
+  const snapshot = await gateway.snapshot(
+    { ...run, command: "checks" },
+    AbortSignal.timeout(2_000),
+  );
+  const logTail = snapshot.ciFailures?.[0]?.logTail ?? "";
+  expect(logTail).toContain("FAIL src/app.test.ts");
+  expect(logTail).toContain("AssertionError: expected true to be false");
+  expect(logTail).not.toBe("");
+});
+
+test("incremental compare intersects with current PR files to exclude upstream main merge files", async () => {
+  const { gateway } = setup((path) => {
+    if (path.includes("/compare/prev-sha...head")) {
+      return {
+        status: "ahead",
+        files: [
+          { filename: "src/pr-file.ts", patch: "@@ -1 +1 @@\n-old\n+new" },
+          { filename: "src/upstream-main.ts", patch: "@@ -1 +1 @@\n-m1\n+m2" },
+        ],
+      };
+    }
+    if (path.includes("/pulls/2/files")) {
+      return [{ filename: "src/pr-file.ts", patch: "@@ -1 +1 @@\n-old\n+new" }];
+    }
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return pr("head", false);
+  });
+  const snap = await gateway.snapshot(
+    { ...run, previousReviewedHead: "prev-sha" },
+    AbortSignal.timeout(1_000),
+  );
+  expect(snap.incrementalFromSha).toBe("prev-sha");
+  expect(snap.files.map((f) => f.path)).toEqual(["src/pr-file.ts"]);
+});
+
+test("snapshot fetches replyToCommentId directly when missing from the first 40 comments", async () => {
+  const { gateway, fetcher } = setup((path) => {
+    if (path.includes("/files?")) return [{ filename: "src/a.ts", patch: "@@ -1 +1 @@\n+x" }];
+    if (path.includes("/pulls/2/comments?per_page=40")) {
+      return Array.from({ length: 40 }, (_, i) => ({
+        id: i + 1,
+        body: `comment ${i + 1}`,
+        user: { login: "alice" },
+      }));
+    }
+    if (path.endsWith("/pulls/comments/999")) {
+      return {
+        id: 999,
+        body: "Original bot finding",
+        path: "src/a.ts",
+        line: 1,
+        user: { login: "fixture-agent[bot]" },
+      };
+    }
+    if (path.includes("/contents/")) return new Response("", { status: 404 });
+    return pr();
+  });
+  const snap = await gateway.snapshot(
+    { ...run, command: "ask", replyToCommentId: 999 },
+    AbortSignal.timeout(1_000),
+  );
+  expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/pulls/comments/999"))).toBe(
+    true,
+  );
+  const parent = snap.priorReviewComments?.find((c) => c.id === 999);
+  expect(parent).toMatchObject({
+    id: 999,
+    author: "fixture-agent[bot]",
+    isBot: true,
+    path: "src/a.ts",
+    line: 1,
+  });
+});
+
+test("symbol-impact preserves JS #fields / Rust attributes and extracts arrow, access-modified, and pub(crate) declarations", () => {
+  expect(
+    verifySymbolReferenceInCode("const x = this.#state; doWork(x);", "doWork", "src/widget.ts"),
+  ).toBe(true);
+  expect(
+    verifySymbolReferenceInCode("#[derive(Debug)] pub fn helper() {}", "helper", "src/lib.rs"),
+  ).toBe(true);
+  expect(
+    verifySymbolReferenceInCode("# doWork() is commented out", "doWork", "scripts/run.py"),
+  ).toBe(false);
+
+  const symbols = extractChangedSymbols([
+    {
+      path: "src/service.ts",
+      patch: [
+        "@@ -1,4 +1,4 @@",
+        "+export const computeScore = () => 1;",
+        "+export const fetchUser = async (id: string) => id;",
+        "+  private async refreshToken(tok: string): Promise<void> {",
+        "+  protected validateInput(raw: string) {",
+        "+  public handleRequest() {",
+      ].join("\n"),
+      changedLines: [1, 2, 3, 4, 5],
+    },
+    {
+      path: "src/lib.rs",
+      patch: ["@@ -1,2 +1,2 @@", "+pub(crate) fn verifySig(sig: &[u8]) -> bool {", "+pub(crate) async fn loadState() {"].join(
+        "\n",
+      ),
+      changedLines: [1, 2],
+    },
+  ]).map((s) => s.name);
+
+  expect(symbols).toEqual(
+    expect.arrayContaining([
+      "computeScore",
+      "fetchUser",
+      "refreshToken",
+      "validateInput",
+      "handleRequest",
+      "verifySig",
+      "loadState",
+    ]),
+  );
 });

@@ -1,4 +1,5 @@
 import type { RepoToolGateway, SnapshotFile } from "../execution/contracts.ts";
+import { runWithConcurrency } from "./tools/budget.ts";
 import { resolveToolAllowlist } from "./tools/registry.ts";
 
 export type ChangedSymbol = {
@@ -48,22 +49,34 @@ function isTestPath(path: string): boolean {
   );
 }
 
+function usesHashComments(filePath?: string): boolean {
+  if (!filePath) return false;
+  const lower = filePath.toLowerCase();
+  const base = lower.slice(lower.lastIndexOf("/") + 1);
+  if (base === "dockerfile" || base.startsWith("dockerfile.")) return true;
+  return /\.(?:py|rb|sh|bash|yml|yaml|toml|dockerfile|pl|r)$/.test(base);
+}
+
 /** Strips single-line/block comments and quoted strings so call-site verification avoids false matches. */
-function stripCommentsAndStrings(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\/[^\n]*/g, " ")
-    .replace(/#[^\n]*/g, " ")
-    .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, " ");
+function stripCommentsAndStrings(source: string, filePath?: string): string {
+  let stripped = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+  if (usesHashComments(filePath)) {
+    stripped = stripped.replace(/#[^\n]*/g, " ");
+  }
+  return stripped.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, " ");
 }
 
 /**
  * Verifies whether a candidate file genuinely imports, calls, instantiates, or references
  * `symbol` as a code token rather than appearing only in comments or string literals.
  */
-export function verifySymbolReferenceInCode(source: string, symbol: string): boolean {
+export function verifySymbolReferenceInCode(
+  source: string,
+  symbol: string,
+  filePath?: string,
+): boolean {
   if (!symbol || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(symbol)) return false;
-  const code = stripCommentsAndStrings(source);
+  const code = stripCommentsAndStrings(source, filePath);
   return new RegExp(`\\b${symbol}\\b`).test(code);
 }
 
@@ -86,15 +99,19 @@ export function extractChangedSymbols(files: readonly SnapshotFile[]): ChangedSy
       kind: "type",
     },
     {
+      re: /^[+-]\s*export\s+const\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*=\s*(?:async\s*)?\([^)]*\)\s*=>/,
+      kind: "function",
+    },
+    {
       re: /^[+-]\s*export\s+(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*=/,
       kind: "function",
     },
     {
-      re: /^[+-]\s*(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*\([^)]*\)\s*(?::\s*[^{]+)?\{/,
+      re: /^[+-]\s*(?:(?:private|protected|public)\s+)?(?:readonly\s+)?(?:static\s+)?(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]{2,60})\s*\([^)]*\)\s*(?::\s*[^{]+)?\{/,
       kind: "function",
     },
     {
-      re: /^[+-]\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]{2,60})\b/,
+      re: /^[+-]\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]{2,60})\b/,
       kind: "function",
     },
     { re: /^[+-]\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]{2,60})\b/, kind: "function" },
@@ -169,10 +186,10 @@ export async function buildSymbolImpactSummary(options: {
     }
   }
 
-  const entries: SymbolImpactEntry[] = [];
-
-  await Promise.all(
-    symbols.map(async (sym) => {
+  const rawEntries = await runWithConcurrency(
+    symbols,
+    3,
+    async (sym): Promise<SymbolImpactEntry | null> => {
       try {
         const searchResult = canSearch
           ? await repoTools.searchCode(sym.name, undefined, signal)
@@ -183,11 +200,11 @@ export async function buildSymbolImpactSummary(options: {
         for (const m of matches.slice(0, 10)) {
           if (m.path === sym.filePath) continue;
           // If snippet clearly shows call/import OR file content verifies token usage, accept it.
-          let verified = verifySymbolReferenceInCode(m.fragment, sym.name);
+          let verified = verifySymbolReferenceInCode(m.fragment, sym.name, m.path);
           if (!verified) {
             const fullHead = await readCandidate(m.path);
             if (fullHead !== null) {
-              verified = verifySymbolReferenceInCode(fullHead, sym.name);
+              verified = verifySymbolReferenceInCode(fullHead, sym.name, m.path);
             } else if (m.fragment.includes("matched repository index")) {
               // GitHub search index match when contents unavailable: retain bounded candidate.
               verified = true;
@@ -202,18 +219,22 @@ export async function buildSymbolImpactSummary(options: {
           }
         }
         if (callers.length > 0 || tests.length > 0) {
-          entries.push({
+          return {
             symbol: sym.name,
             definedIn: sym.filePath,
             callers: callers.slice(0, 6),
             tests: tests.slice(0, 4),
-          });
+          };
         }
+        return null;
       } catch {
         // Optional pre-pass: degrade cleanly without blocking the review run.
+        return null;
       }
-    }),
+    },
+    () => signal.aborted,
   );
+  const entries = rawEntries.filter((e): e is SymbolImpactEntry => e !== null && e !== undefined);
 
   if (entries.length === 0) return "";
 
