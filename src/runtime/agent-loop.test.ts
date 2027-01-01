@@ -806,3 +806,63 @@ test("agent_turn trace includes contextBytes, budgetBytes, compaction, drop, and
   });
   expect(turn.payload.contextBytes).toBeGreaterThan(0);
 });
+
+test("read_file calls run concurrently in batches of up to 3 while preserving order and 7th/8th budget errors", async () => {
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const gateway = makeGateway({
+    readFile: vi.fn(async (path) => {
+      inFlight++;
+      if (inFlight > peakInFlight) peakInFlight = inFlight;
+      await new Promise((resolve) => setTimeout(resolve, path === "src/f1.ts" ? 30 : 10));
+      inFlight--;
+      return readSuccess(path, 2);
+    }),
+  });
+  let turn = 0;
+  let secondContext: Context | undefined;
+  const complete = vi.fn(async (_m: unknown, ctx: Context) => {
+    turn++;
+    if (turn === 1) {
+      return assistant(
+        Array.from({ length: 8 }, (_, i) => call(i + 1)),
+        "toolUse",
+      );
+    }
+    assertPairedTranscript(ctx.messages);
+    secondContext = structuredClone(ctx);
+    return assistant([{ type: "text", text: "done" }], "stop");
+  });
+
+  await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 3,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: gateway,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(peakInFlight).toBeGreaterThan(1);
+  expect(peakInFlight).toBeLessThanOrEqual(3);
+  expect(gateway.readFile).toHaveBeenCalledTimes(6);
+
+  const assistantIndex = findAssistantWithCalls(secondContext!.messages);
+  const results = toolResultsAfter(secondContext!.messages, assistantIndex);
+  expect(results).toHaveLength(8);
+  expect(results.map((r) => (r as { toolCallId: string }).toolCallId)).toEqual(
+    Array.from({ length: 8 }, (_, i) => `tc-${i + 1}`),
+  );
+  for (const r of results.slice(0, 6)) {
+    expect((r as { isError: boolean }).isError).toBe(false);
+  }
+  for (const r of results.slice(6)) {
+    expect((r as { isError: boolean }).isError).toBe(true);
+    expect(toolResultText(r)).toContain("budget_exhausted");
+  }
+});

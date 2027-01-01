@@ -3,7 +3,7 @@ import type { AssistantMessage, Model, ToolCall } from "@earendil-works/pi-ai";
 import type { Snapshot } from "../execution/contracts.ts";
 import { buildCheckRunOutcome } from "../execution/orchestrator.ts";
 import { confidenceAtLeast, parseRepoPolicyYaml } from "./repo-policy.ts";
-import { reflectOnFindings } from "./verifier.ts";
+import { reflectOnFindings, verifyCitationsDeterministically } from "./verifier.ts";
 
 const model: Model<"openai-completions"> = {
   id: "fixture-model",
@@ -243,4 +243,186 @@ test("malformed verifier JSON retries once and logs degraded when still invalid"
   expect(degraded.status).toBe("degraded");
   expect(degraded.degraded).toBe(true);
   expect(degraded.findings).toEqual(original);
+});
+
+test("verifier receives trusted conventions, impact summary, prior findings, and prior review comments", async () => {
+  let capturedPrompt = "";
+  const complete = vi.fn(async (_m: unknown, ctx: { messages: Array<{ content: unknown }> }) => {
+    capturedPrompt = String(ctx.messages[0]?.content ?? "");
+    return assistant([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            {
+              index: 0,
+              keep: true,
+              evidence_status: "confirmed",
+              trigger_condition: "Missing tenant filter on lookup",
+              confidence: "high",
+            },
+          ],
+        }),
+      },
+    ]);
+  });
+
+  const richSnapshot: Snapshot = {
+    ...snapshot,
+    trustedInstructions: "Always require tenantId on queries.",
+    impactSummary: "chargeCustomer is called from src/api/checkout.ts",
+    memory: {
+      repoRules: [],
+      prFindings: Array.from({ length: 22 }, (_, i) => ({
+        fingerprint: `fp-${i}`,
+        path: "src/a.ts",
+        line: i + 1,
+        severity: "medium" as const,
+        body: `Prior finding ${i}`,
+        status: "open" as const,
+        headSha: "prev",
+      })),
+    },
+    priorReviewComments: Array.from({ length: 18 }, (_, i) => ({
+      id: i + 1,
+      author: "alice",
+      isBot: false,
+      path: "src/a.ts",
+      line: i + 1,
+      body: `Review comment ${i}`,
+    })),
+  };
+
+  await reflectOnFindings({
+    findings: [{ path: "src/a.ts", line: 1, body: "Missing tenant check", severity: "high" }],
+    snapshot: richSnapshot,
+    model,
+    complete,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(capturedPrompt).toContain("<trusted_repo_conventions>");
+  expect(capturedPrompt).toContain("Always require tenantId on queries.");
+  expect(capturedPrompt).toContain("<change_impact_summary>");
+  expect(capturedPrompt).toContain("src/api/checkout.ts");
+  expect(capturedPrompt).toContain("<prior_pr_findings>");
+  expect(capturedPrompt).toContain("Prior finding 19");
+  expect(capturedPrompt).not.toContain("Prior finding 20");
+  expect(capturedPrompt).toContain("<prior_review_comments>");
+  expect(capturedPrompt).toContain("Review comment 17");
+  expect(capturedPrompt).not.toContain("Review comment 2\n");
+});
+
+test("missing candidate index triggers repair retry and degrades when still incomplete", async () => {
+  const candidates = [
+    { path: "src/a.ts", line: 1, body: "Finding zero", severity: "high" as const },
+    { path: "src/a.ts", line: 2, body: "Finding one", severity: "medium" as const },
+  ];
+
+  // First response omits index 1; repair response includes both indices.
+  const recoveredComplete = vi
+    .fn()
+    .mockResolvedValueOnce(
+      assistant([
+        {
+          type: "text",
+          text: JSON.stringify({
+            decisions: [{ index: 0, keep: true, evidence_status: "confirmed" }],
+          }),
+        },
+      ]),
+    )
+    .mockResolvedValueOnce(
+      assistant([
+        {
+          type: "text",
+          text: JSON.stringify({
+            decisions: [
+              { index: 0, keep: true, evidence_status: "confirmed" },
+              {
+                index: 1,
+                keep: false,
+                evidence_status: "refuted",
+                rejection_code: "guarded",
+                reason: "Already guarded above",
+              },
+            ],
+          }),
+        },
+      ]),
+    );
+
+  const traceEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
+  const recovered = await reflectOnFindings({
+    findings: candidates,
+    snapshot: { ...snapshot, trace: (event, payload) => traceEvents.push({ event, payload }) },
+    model,
+    complete: recoveredComplete,
+    signal: AbortSignal.timeout(2_000),
+  });
+  expect(recoveredComplete).toHaveBeenCalledTimes(2);
+  expect(recovered.status).toBe("applied");
+  expect(recovered.degraded).toBe(false);
+  expect(recovered.droppedCount).toBe(1);
+  expect(traceEvents.find((e) => e.event === "verifier_decision")?.payload).toMatchObject({
+    degraded: false,
+    dropped: 1,
+    droppedFindings: [
+      {
+        path: "src/a.ts",
+        line: 2,
+        reason: "Already guarded above",
+        evidenceStatus: "refuted",
+        rejectionCode: "guarded",
+      },
+    ],
+  });
+
+  // Still missing index 1 after repair -> degraded, never falsely applied.
+  const stillMissingComplete = vi.fn().mockResolvedValue(
+    assistant([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [{ index: 0, keep: true, evidence_status: "confirmed" }],
+        }),
+      },
+    ]),
+  );
+  const degraded = await reflectOnFindings({
+    findings: candidates,
+    snapshot,
+    model,
+    complete: stillMissingComplete,
+    signal: AbortSignal.timeout(2_000),
+  });
+  expect(stillMissingComplete).toHaveBeenCalledTimes(2);
+  expect(degraded.status).toBe("degraded");
+  expect(degraded.degraded).toBe(true);
+  expect(degraded.findings).toEqual(candidates);
+});
+
+test("verifyCitationsDeterministically ignores backticked API URL paths and unknown extensions", () => {
+  const res = verifyCitationsDeterministically(
+    [
+      {
+        path: "src/a.ts",
+        line: 1,
+        severity: "medium",
+        body: "Request to `api/v1/users.json` and `https://example.com/hook.ts` and `v1/payload.customext` lacks timeout.",
+      },
+      {
+        path: "src/a.ts",
+        line: 1,
+        severity: "high",
+        body: "Missing check in `src/imaginary/missing.ts`.",
+      },
+    ],
+    snapshot,
+    [],
+  );
+
+  expect(res.droppedCount).toBe(1);
+  expect(res.findings).toHaveLength(1);
+  expect(res.findings[0]?.body).toContain("api/v1/users.json");
 });

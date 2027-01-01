@@ -103,7 +103,7 @@ test("structured review invokes bounded completion without credentials in prompt
   );
   const output = await createGeneration(config, complete).generate(
     run,
-    snapshot,
+    { ...snapshot, repoPolicy: parseRepoPolicyYaml("verify_findings: false") },
     AbortSignal.timeout(1000),
   );
   expect(output.findings).toEqual([finding]);
@@ -409,7 +409,7 @@ test("malformed JSON on turn 1 triggers 1 repair turn with error feedback and su
 
   const output = await createGeneration(config, complete).generate(
     run,
-    snapshot,
+    { ...snapshot, repoPolicy: parseRepoPolicyYaml("verify_findings: false") },
     AbortSignal.timeout(1000),
   );
 
@@ -458,7 +458,7 @@ test("unanchored line (> 3 away) on turn 1 triggers 1 repair turn and succeeds w
 
   const output = await createGeneration(config, complete).generate(
     run,
-    snapshot,
+    { ...snapshot, repoPolicy: parseRepoPolicyYaml("verify_findings: false") },
     AbortSignal.timeout(1000),
   );
 
@@ -496,7 +496,7 @@ test("mixed findings after repair drop unanchored sibling and preserve valid fin
 
   const output = await createGeneration(config, complete).generate(
     run,
-    snapshot,
+    { ...snapshot, repoPolicy: parseRepoPolicyYaml("verify_findings: false") },
     AbortSignal.timeout(1000),
   );
 
@@ -792,4 +792,174 @@ hygiene:
     AbortSignal.timeout(1000),
   );
   expect(noHygiene.hygiene).toBeUndefined();
+});
+
+test("verifyCitationsDeterministically still runs when verifyFindings is false", async () => {
+  const complete = vi.fn(async () =>
+    response(
+      JSON.stringify({
+        summary: "Reviewed diff",
+        findings: [
+          {
+            path: "src/a.ts",
+            line: 1,
+            severity: "high",
+            body: "Broken markdown fence:\n```ts\nconst x = 1;",
+          },
+          {
+            path: "src/a.ts",
+            line: 2,
+            severity: "medium",
+            body: "Valid finding with balanced fence:\n```ts\nconst y = 2;\n```",
+          },
+        ],
+      }),
+    ),
+  );
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        {
+          path: "src/a.ts",
+          patch: "@@ -1,2 +1,2 @@\n-before\n+after\n+second",
+          changedLines: [1, 2],
+        },
+      ],
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+    },
+    AbortSignal.timeout(1000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(output.findings).toHaveLength(1);
+  expect(output.findings[0]?.body).toContain("Valid finding with balanced fence");
+});
+
+test("reflectOnFindings runs diff-only when hasTools is false and verifyFindings is true", async () => {
+  const complete = vi
+    .fn()
+    .mockResolvedValueOnce(
+      response(
+        JSON.stringify({
+          summary: "Initial review",
+          findings: [
+            { path: "src/a.ts", line: 1, severity: "medium", body: "Confirmed issue" },
+            { path: "src/a.ts", line: 1, severity: "low", body: "False alarm" },
+          ],
+        }),
+      ),
+    )
+    .mockResolvedValueOnce(
+      response(
+        JSON.stringify({
+          decisions: [
+            { index: 0, keep: true, evidence_status: "confirmed", severity: "high" },
+            {
+              index: 1,
+              keep: false,
+              evidence_status: "refuted",
+              rejection_code: "guarded",
+              reason: "Guarded in diff",
+            },
+          ],
+        }),
+      ),
+    );
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    { ...snapshot, repoPolicy: parseRepoPolicyYaml("verify_findings: true") },
+    AbortSignal.timeout(1000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(output.verificationStatus).toBe("applied");
+  expect(output.degradedVerification).toBeUndefined();
+  expect(output.findings).toEqual([
+    { path: "src/a.ts", line: 1, severity: "high", body: "Confirmed issue" },
+  ]);
+});
+
+test("runRepairTurn retains bounded toolEvidence excerpt gathered before repair", async () => {
+  const calls: Array<{ messages: unknown[] }> = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m, ctx) => {
+    calls.push({ messages: (ctx as { messages: unknown[] }).messages });
+    turn++;
+    if (turn === 1) {
+      return {
+        role: "assistant",
+        api: "openai-completions",
+        provider: "custom",
+        model: "fixture-model",
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+        usage: {
+          input: 10,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        content: [
+          { type: "toolCall", id: "t1", name: "read_file", arguments: { path: "src/a.ts" } },
+        ],
+      } as AssistantMessage;
+    }
+    if (turn === 2) {
+      return response("{broken-json");
+    }
+    return response(JSON.stringify({ summary: "Repaired with tool evidence", findings: [] }));
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools: {
+        readFile: async (path) => ({
+          ok: true as const,
+          path,
+          ref: "head" as const,
+          refSha: "head-sha",
+          snapshotId: "head:head-sha",
+          totalLines: 1,
+          startLine: 1,
+          endLine: 1,
+          rows: [{ line: 1, text: "const sentinelToken = verifyTenant();" }],
+          truncated: false,
+        }),
+        searchCode: async () => ({
+          ok: true as const,
+          items: [],
+          completeness: {
+            status: "unknown" as const,
+            reason: "gateway_does_not_report_completeness",
+          },
+        }),
+        listDirectory: async () => ({
+          ok: true as const,
+          path: "",
+          ref: "head" as const,
+          refSha: "head-sha",
+          snapshotId: "head:head-sha",
+          entries: [],
+          completeness: {
+            status: "unknown" as const,
+            reason: "gateway_does_not_report_completeness",
+          },
+        }),
+      },
+    },
+    AbortSignal.timeout(2_000),
+  );
+
+  expect(output.body).toBe("Repaired with tool evidence");
+  expect(complete).toHaveBeenCalledTimes(3);
+  expect(JSON.stringify(calls[2]!.messages)).toContain("sentinelToken");
 });

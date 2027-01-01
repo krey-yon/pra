@@ -192,7 +192,7 @@ export const REPO_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     requiredAbility: "read",
     timeoutMs: TOOL_LIMITS.perToolDeadlineMs,
     maxOutputBytes: TOOL_LIMITS.maxReadResultBytes,
-    executionMode: "sequential",
+    executionMode: "parallel",
     evidencePolicy: "records",
     async execute(args, { gateway, signal }) {
       if (args.tool !== "read_file") {
@@ -239,7 +239,7 @@ export const REPO_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     requiredAbility: "search",
     timeoutMs: TOOL_LIMITS.perToolDeadlineMs,
     maxOutputBytes: TOOL_LIMITS.maxSearchResultBytes,
-    executionMode: "sequential",
+    executionMode: "parallel",
     evidencePolicy: "navigation-only",
     async execute(args, { gateway, signal }) {
       if (args.tool !== "search_code") {
@@ -268,7 +268,7 @@ export const REPO_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     requiredAbility: "list",
     timeoutMs: TOOL_LIMITS.perToolDeadlineMs,
     maxOutputBytes: TOOL_LIMITS.maxListResultBytes,
-    executionMode: "sequential",
+    executionMode: "parallel",
     evidencePolicy: "navigation-only",
     async execute(args, { gateway, signal }) {
       if (args.tool !== "list_directory") {

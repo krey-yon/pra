@@ -102,14 +102,73 @@ function hasBalancedCodeFences(body: string): boolean {
   return !fences || fences.length % 2 === 0;
 }
 
+const RECOGNIZED_FILE_EXTENSIONS = new Set([
+  "ts",
+  "tsx",
+  "mts",
+  "cts",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "py",
+  "go",
+  "rs",
+  "java",
+  "kt",
+  "rb",
+  "php",
+  "cs",
+  "cpp",
+  "cc",
+  "c",
+  "h",
+  "hpp",
+  "swift",
+  "scala",
+  "sh",
+  "bash",
+  "zsh",
+  "sql",
+  "prisma",
+  "graphql",
+  "gql",
+  "yml",
+  "yaml",
+  "toml",
+  "json",
+  "jsonc",
+  "xml",
+  "html",
+  "css",
+  "scss",
+  "sass",
+  "less",
+  "vue",
+  "svelte",
+  "astro",
+  "md",
+  "mdx",
+  "tf",
+  "hcl",
+  "proto",
+  "ini",
+  "cfg",
+  "conf",
+]);
+
+const NON_REPO_PATH_PREFIX_RE = /^(?:https?(?::\/\/|\/)|api\/)/i;
+
 function extractCitedFilePaths(body: string): string[] {
   const out: string[] = [];
   const matches = body.match(/`([^`\n]{3,120})`/g) ?? [];
   for (const raw of matches) {
     const inner = raw.slice(1, -1).trim();
-    if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}$/.test(inner)) {
-      if (!out.includes(inner)) out.push(inner);
-    }
+    if (NON_REPO_PATH_PREFIX_RE.test(inner)) continue;
+    const match = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+\.([A-Za-z0-9]{1,8})$/.exec(inner);
+    if (!match) continue;
+    if (!RECOGNIZED_FILE_EXTENSIONS.has(match[1]!.toLowerCase())) continue;
+    if (!out.includes(inner)) out.push(inner);
   }
   return out;
 }
@@ -375,12 +434,32 @@ export type CompleteFn = (
   options: SimpleStreamOptions,
 ) => Promise<AssistantMessage>;
 
+const REJECTION_CODES = new Set([
+  "unconfirmed_trigger",
+  "already_covered",
+  "guarded",
+  "unreachable",
+  "out_of_contract",
+  "wrong_anchor",
+  "library_misread",
+] as const);
+
+type VerifierRejectionCode =
+  | "unconfirmed_trigger"
+  | "already_covered"
+  | "guarded"
+  | "unreachable"
+  | "out_of_contract"
+  | "wrong_anchor"
+  | "library_misread";
+
 type VerifierDecision = {
   keep: boolean;
   severity?: Finding["severity"];
   confidence?: FindingConfidence;
   reason?: string;
   evidenceStatus?: string;
+  rejectionCode?: VerifierRejectionCode;
 };
 
 // Helper kept explicit so callers receive a Map keyed by candidate index.
@@ -408,12 +487,21 @@ function mapDecisions(text: string): Map<number, VerifierDecision> {
         item.confidence === "low" || item.confidence === "medium" || item.confidence === "high"
           ? item.confidence
           : undefined;
+      const rawRejectionCode =
+        typeof item.rejection_code === "string"
+          ? item.rejection_code.trim().toLowerCase()
+          : undefined;
+      const rejectionCode =
+        rawRejectionCode && REJECTION_CODES.has(rawRejectionCode as VerifierRejectionCode)
+          ? (rawRejectionCode as VerifierRejectionCode)
+          : undefined;
       decisionByIndex.set(item.index, {
         keep,
         severity: sev,
         confidence,
         ...(typeof item.reason === "string" ? { reason: item.reason.slice(0, 200) } : {}),
         ...(evidenceStatus ? { evidenceStatus: evidenceStatus.slice(0, 40) } : {}),
+        ...(rejectionCode ? { rejectionCode } : {}),
       });
     }
   }
@@ -466,8 +554,36 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
     )
     .join("\n\n");
 
+  const conventionsSection = snapshot.trustedInstructions.trim()
+    ? `<trusted_repo_conventions>\n${sliceCodePoints(snapshot.trustedInstructions.trim(), 4_000)}\n</trusted_repo_conventions>`
+    : "";
+
   const rulesSection = snapshot.memory?.repoRules.length
-    ? `\n<learned_repo_memory>\n${snapshot.memory.repoRules.map((r) => `- [${r.kind}] ${r.ruleText}`).join("\n")}\n</learned_repo_memory>`
+    ? `<learned_repo_memory>\n${snapshot.memory.repoRules.map((r) => `- [${r.kind}] ${r.ruleText}`).join("\n")}\n</learned_repo_memory>`
+    : "";
+
+  const impactSection = snapshot.impactSummary?.trim()
+    ? `<change_impact_summary>\n${neutralizeTagOpeners(sliceCodePoints(snapshot.impactSummary.trim(), 2_500))}\n</change_impact_summary>`
+    : "";
+
+  const priorFindingsSection = snapshot.memory?.prFindings.length
+    ? `<prior_pr_findings>\n${snapshot.memory.prFindings
+        .slice(0, 20)
+        .map(
+          (f) =>
+            `- [${f.status}/${f.severity}] ${neutralizeTagOpeners(f.path)}:${f.line} — ${neutralizeTagOpeners(f.body.slice(0, 220))}`,
+        )
+        .join("\n")}\n</prior_pr_findings>`
+    : "";
+
+  const priorCommentsSection = snapshot.priorReviewComments?.length
+    ? `<prior_review_comments>\n${snapshot.priorReviewComments
+        .slice(-15)
+        .map((c) => {
+          const loc = c.path ? `${c.path}${c.line ? `:${c.line}` : ""}` : "general";
+          return `- (#${c.id}${c.inReplyToId ? ` reply->#${c.inReplyToId}` : ""}) ${neutralizeTagOpeners(c.author)} @ ${neutralizeTagOpeners(loc)}: ${neutralizeTagOpeners(c.body.replace(/\s+/g, " ").slice(0, 260))}`;
+        })
+        .join("\n")}\n</prior_review_comments>`
     : "";
 
   const evidenceSection = toolEvidence.length
@@ -479,7 +595,11 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
 
   const userPrompt = [
     `<candidates>\n${neutralizeTagOpeners(JSON.stringify(numberedCandidates, null, 2))}\n</candidates>`,
+    conventionsSection,
     rulesSection,
+    impactSection,
+    priorFindingsSection,
+    priorCommentsSection,
     evidenceSection,
     `<relevant_diffs>\n${patchSnippets}\n</relevant_diffs>`,
   ]
@@ -534,7 +654,9 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
       const repairMessages = enforceContextBudget({
         systemPrompt: buildVerifySystemPrompt(),
         messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-        maxInputBytes: reviewBudget(activeModel.contextWindow, activeModel.maxTokens).inputBytes,
+        maxInputBytes: reviewBudget(activeModel.contextWindow, activeModel.maxTokens, {
+          reasoning: activeModel.reasoning,
+        }).inputBytes,
       }).messages;
       const result = await activeComplete(
         activeModel,
@@ -572,6 +694,8 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
       return text;
     } catch {
       return null;
+    } finally {
+      repairScope?.dispose();
     }
   }
 
@@ -588,7 +712,11 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
       !Array.isArray((parsed as { decisions?: unknown }).decisions)
     )
       return null;
-    return mapDecisions(text);
+    const mapped = mapDecisions(text);
+    for (let i = 0; i < findings.length; i++) {
+      if (!mapped.has(i)) return null;
+    }
+    return mapped;
   }
 
   let firstText = await invokeOnce(userPrompt, Boolean(repoTools) && allowedTools.size > 0);
@@ -598,8 +726,8 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
   let decisions = firstText === null ? null : decisionMapFromText(firstText);
   if (!decisions) {
     if (firstText !== null) {
-      // Malformed verifier JSON: retry once with an explicit repair reminder.
-      const repaired = `${userPrompt}\n\nYour previous response was malformed. Return ONLY the valid JSON decision object described in the system prompt.`;
+      // Malformed or incomplete verifier JSON: retry once with an explicit repair reminder.
+      const repaired = `${userPrompt}\n\nYour previous response was malformed or omitted decisions for one or more candidate indices (0..${findings.length - 1}). Return ONLY the valid JSON decision object described in the system prompt with a decision entry for every candidate index.`;
       firstText = await invokeOnce(repaired, false, true);
       decisions = firstText === null ? null : decisionMapFromText(firstText);
     }
@@ -617,8 +745,13 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
   }
 
   const verified: Finding[] = [];
-  const droppedFindings: { path: string; line: number; reason: string; evidenceStatus?: string }[] =
-    [];
+  const droppedFindings: {
+    path: string;
+    line: number;
+    reason: string;
+    evidenceStatus?: string;
+    rejectionCode?: VerifierRejectionCode;
+  }[] = [];
   let droppedCount = 0;
   for (let i = 0; i < findings.length; i++) {
     const f = findings[i]!;
@@ -632,6 +765,7 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
           (decision as VerifierDecision & { reason?: unknown }).reason ?? "rejected",
         ).slice(0, 200),
         ...(decision.evidenceStatus ? { evidenceStatus: decision.evidenceStatus } : {}),
+        ...(decision.rejectionCode ? { rejectionCode: decision.rejectionCode } : {}),
       });
       continue;
     }

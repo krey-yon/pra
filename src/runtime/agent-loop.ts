@@ -20,7 +20,7 @@ import { createRunBudget, type RunBudget } from "./tools/budget.ts";
 import { executeToolCall } from "./tools/executor.ts";
 import { TOOL_LIMITS } from "./tools/limits.ts";
 import { isCompactedToolOutput, readableToolText, renderCompactedToolOutput, sliceCodePoints } from "./tools/render.ts";
-import { buildToolDeclarations, resolveToolAllowlist } from "./tools/registry.ts";
+import { buildToolDeclarations, getToolDefinition, resolveToolAllowlist } from "./tools/registry.ts";
 
 export type CompleteFn = (
   model: Model<Api>,
@@ -299,7 +299,8 @@ export async function runBoundedAgentLoop(options: {
   const toolsEnabled = repoTools !== undefined && toolDeclarations.length > 0;
   const effectiveMaxTurns = toolsEnabled ? Math.max(1, maxTurns) : 1;
   let currentMaxInputBytes =
-    options.maxInputBytes ?? reviewBudget(model.contextWindow, model.maxTokens).inputBytes;
+    options.maxInputBytes ??
+    reviewBudget(model.contextWindow, model.maxTokens, { reasoning: model.reasoning }).inputBytes;
   let totalOverflowRetries = 0;
 
   for (let turn = 0; turn < effectiveMaxTurns; turn++) {
@@ -460,28 +461,74 @@ export async function runBoundedAgentLoop(options: {
       messages.push(result);
 
       const budget = { remaining: TOOL_LIMITS.maxCallsPerTurn };
+      const reserveMs = TOOL_LIMITS.finalCallReserveMs;
+      const MAX_PARALLEL_TOOL_CALLS = 3;
+      const batches: ToolCall[][] = [];
       for (const call of toolCalls) {
-        const { message, outcome } = await executeToolCall({
-          call,
-          gateway: repoTools,
-          allowlist: allowedTools,
-          budget,
-          signal,
-          trace,
-          turn,
-          runBudget,
-          reserveMs: TOOL_LIMITS.finalCallReserveMs,
-        });
-        const resultText = message.content
-          .filter((c) => c.type === "text")
-          .map((c) => c.text)
-          .join("\n");
-        if (outcome.ok && toolEvidence.length < 16) {
-          if (resultText) toolEvidence.push(sliceCodePoints(resultText, 2_400));
+        const isParallel = getToolDefinition(call.name)?.executionMode === "parallel";
+        const prev = batches[batches.length - 1];
+        if (
+          isParallel &&
+          prev &&
+          prev.length < MAX_PARALLEL_TOOL_CALLS &&
+          getToolDefinition(prev[0]!.name)?.executionMode === "parallel"
+        ) {
+          prev.push(call);
+        } else {
+          batches.push([call]);
         }
-        messages.push(message);
       }
-      if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+      for (const batch of batches) {
+        const isParallelBatch =
+          batch.length > 1 && getToolDefinition(batch[0]!.name)?.executionMode === "parallel";
+        const executions = isParallelBatch
+          ? await Promise.all(
+              batch.map((call) => {
+                // Reserve slots in original call order before any async work runs.
+                const admitted =
+                  allowedTools.has(call.name) &&
+                  !signal.aborted &&
+                  runBudget.remainingMs() > reserveMs;
+                const reserved = admitted && budget.remaining > 0;
+                if (reserved) budget.remaining -= 1;
+                return executeToolCall({
+                  call,
+                  gateway: repoTools,
+                  allowlist: allowedTools,
+                  budget: { remaining: reserved ? 1 : 0 },
+                  signal,
+                  trace,
+                  turn,
+                  runBudget,
+                  reserveMs,
+                });
+              }),
+            )
+          : [
+              await executeToolCall({
+                call: batch[0]!,
+                gateway: repoTools,
+                allowlist: allowedTools,
+                budget,
+                signal,
+                trace,
+                turn,
+                runBudget,
+                reserveMs,
+              }),
+            ];
+        for (const { message, outcome } of executions) {
+          const resultText = message.content
+            .filter((c) => c.type === "text")
+            .map((c) => c.text)
+            .join("\n");
+          if (outcome.ok && toolEvidence.length < 32) {
+            if (resultText) toolEvidence.push(sliceCodePoints(resultText, 4_000));
+          }
+          messages.push(message);
+        }
+        if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+      }
       continue;
     }
 
