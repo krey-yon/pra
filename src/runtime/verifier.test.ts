@@ -243,7 +243,20 @@ test("malformed verifier JSON retries once and logs degraded when still invalid"
   expect(brokenComplete).toHaveBeenCalledTimes(2);
   expect(degraded.status).toBe("degraded");
   expect(degraded.degraded).toBe(true);
-  expect(degraded.findings).toEqual(original);
+  expect(degraded.findings).toEqual(
+    original.map((f) => ({
+      ...f,
+      issueId: expect.any(String),
+      origin: "model",
+      verificationDecision: "unavailable",
+    })),
+  );
+  expect(degraded.claimReviews).toEqual([
+    expect.objectContaining({
+      decision: "unavailable",
+      reasonCode: "verifier_malformed_output",
+    }),
+  ]);
 });
 
 test("verifier receives trusted conventions, impact summary, prior findings, and prior review comments", async () => {
@@ -400,7 +413,15 @@ test("missing candidate index triggers repair retry and degrades when still inco
   expect(stillMissingComplete).toHaveBeenCalledTimes(2);
   expect(degraded.status).toBe("degraded");
   expect(degraded.degraded).toBe(true);
-  expect(degraded.findings).toEqual(candidates);
+  expect(degraded.findings).toEqual(
+    candidates.map((f) => ({
+      ...f,
+      issueId: expect.any(String),
+      origin: "model",
+      verificationDecision: "unavailable",
+    })),
+  );
+  expect(degraded.claimReviews.every((r) => r.decision === "unavailable")).toBe(true);
 });
 
 test("verifyCitationsDeterministically ignores backticked API URL paths and unknown extensions", () => {
@@ -831,4 +852,67 @@ test("agreementCount greater than 1 is included in verifier candidates prompt", 
   const candidates = JSON.parse(match![1]!) as Array<Record<string, unknown>>;
   expect(candidates[0]?.agreementCount).toBe(2);
   expect(candidates[1]).not.toHaveProperty("agreementCount");
+});
+
+test("reflectOnFindings emits per-claim ClaimReview records for confirmed, refuted, and unavailable outcomes", async () => {
+  const mixedComplete = vi.fn(async () =>
+    assistant([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            { index: 0, keep: true, evidence_status: "confirmed", confidence: "high" },
+            { index: 1, keep: false, rejection_code: "guarded", reason: "Caller already checks" },
+          ],
+        }),
+      },
+    ]),
+  );
+  const mixed = await reflectOnFindings({
+    findings: [
+      { path: "src/a.ts", line: 1, body: "Confirmed issue", severity: "high" },
+      { path: "src/a.ts", line: 2, body: "Refuted issue", severity: "medium" },
+    ],
+    snapshot,
+    model,
+    complete: mixedComplete,
+    signal: AbortSignal.timeout(2_000),
+  });
+  expect(mixed.findings).toHaveLength(1);
+  expect(mixed.findings[0]).toMatchObject({
+    origin: "model",
+    verificationDecision: "confirmed",
+  });
+  expect(mixed.claimReviews).toHaveLength(2);
+  expect(mixed.claimReviews[0]).toMatchObject({
+    head: "head",
+    origin: "model",
+    decision: "confirmed",
+    reasonCode: "confirmed",
+  });
+  expect(mixed.claimReviews[1]).toMatchObject({
+    head: "head",
+    origin: "model",
+    decision: "refuted",
+    reasonCode: "guarded",
+    notice: "silent",
+  });
+
+  const malformedComplete = vi.fn(async () =>
+    assistant([{ type: "text", text: "not json at all" }]),
+  );
+  const degraded = await reflectOnFindings({
+    findings: [{ path: "src/a.ts", line: 1, body: "Unverified issue", severity: "high" }],
+    snapshot,
+    model,
+    complete: malformedComplete,
+    signal: AbortSignal.timeout(2_000),
+  });
+  expect(degraded.degraded).toBe(true);
+  expect(degraded.findings[0]?.verificationDecision).toBe("unavailable");
+  expect(degraded.claimReviews).toHaveLength(1);
+  expect(degraded.claimReviews[0]).toMatchObject({
+    decision: "unavailable",
+    reasonCode: "verifier_malformed_output",
+  });
 });

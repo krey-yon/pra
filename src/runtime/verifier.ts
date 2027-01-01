@@ -6,6 +6,7 @@ import type {
   Api,
 } from "@earendil-works/pi-ai";
 import type {
+  ClaimReview,
   Finding,
   FindingConfidence,
   ModelUsage,
@@ -732,10 +733,43 @@ export async function reflectOnFindings(options: {
   usageDelta?: ModelUsage | null;
   degraded: boolean;
   status: "applied" | "degraded" | "skipped";
+  claimReviews: ClaimReview[];
 }> {
   const { findings, snapshot, toolEvidence = [], model, complete, signal } = options;
-  if (findings.length === 0 || signal.aborted) {
-    return { findings, droppedCount: 0, usageDelta: null, degraded: false, status: "skipped" };
+  if (findings.length === 0) {
+    return {
+      findings,
+      droppedCount: 0,
+      usageDelta: null,
+      degraded: false,
+      status: "skipped",
+      claimReviews: [],
+    };
+  }
+  if (signal.aborted) {
+    const annotated = findings.map((f) => ({
+      ...f,
+      issueId: f.issueId ?? fingerprintFinding(f.path, f.body),
+      origin: f.origin ?? ("model" as const),
+      verificationDecision: "unavailable" as const,
+    }));
+    const claimReviews: ClaimReview[] = annotated.map((f) => ({
+      issueId: f.issueId,
+      head: snapshot.headSha,
+      origin: f.origin,
+      evidence: { trigger: [], causalStep: [], contrary: [] },
+      decision: "unavailable",
+      reasonCode: "verifier_aborted",
+      notice: "summary",
+    }));
+    return {
+      findings: annotated,
+      droppedCount: 0,
+      usageDelta: null,
+      degraded: true,
+      status: "degraded",
+      claimReviews,
+    };
   }
 
   const verifierModel = options.judgeModel ?? model;
@@ -957,7 +991,29 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
 
   let firstText = await invokeOnce(userPrompt, Boolean(repoTools) && allowedTools.size > 0);
   if (signal.aborted) {
-    return { findings, droppedCount: 0, usageDelta, degraded: true, status: "degraded" };
+    const annotated = findings.map((f) => ({
+      ...f,
+      issueId: f.issueId ?? fingerprintFinding(f.path, f.body),
+      origin: f.origin ?? ("model" as const),
+      verificationDecision: "unavailable" as const,
+    }));
+    const claimReviews: ClaimReview[] = annotated.map((f) => ({
+      issueId: f.issueId,
+      head: snapshot.headSha,
+      origin: f.origin,
+      evidence: { trigger: [], causalStep: [], contrary: [] },
+      decision: "unavailable",
+      reasonCode: "verifier_aborted",
+      notice: "summary",
+    }));
+    return {
+      findings: annotated,
+      droppedCount: 0,
+      usageDelta,
+      degraded: true,
+      status: "degraded",
+      claimReviews,
+    };
   }
   let decisions = firstText === null ? null : decisionMapFromText(firstText);
   if (!decisions) {
@@ -968,6 +1024,7 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
       decisions = firstText === null ? null : decisionMapFromText(firstText);
     }
     if (!decisions) {
+      const reasonCode = firstText === null ? "verifier_unavailable" : "verifier_malformed_output";
       logInfo("verifier_degraded:findings_published_unverified");
       emitTrace(trace, "verifier_decision", {
         degraded: true,
@@ -976,11 +1033,34 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
         dropped: 0,
         droppedFindings: [],
       });
-      return { findings, droppedCount: 0, usageDelta, degraded: true, status: "degraded" };
+      const annotated = findings.map((f) => ({
+        ...f,
+        issueId: f.issueId ?? fingerprintFinding(f.path, f.body),
+        origin: f.origin ?? ("model" as const),
+        verificationDecision: "unavailable" as const,
+      }));
+      const claimReviews: ClaimReview[] = annotated.map((f) => ({
+        issueId: f.issueId,
+        head: snapshot.headSha,
+        origin: f.origin,
+        evidence: { trigger: [], causalStep: [], contrary: [] },
+        decision: "unavailable",
+        reasonCode,
+        notice: "summary",
+      }));
+      return {
+        findings: annotated,
+        droppedCount: 0,
+        usageDelta,
+        degraded: true,
+        status: "degraded",
+        claimReviews,
+      };
     }
   }
 
   const verified: Finding[] = [];
+  const claimReviews: ClaimReview[] = [];
   const droppedFindings: {
     path: string;
     line: number;
@@ -989,8 +1069,12 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
     rejectionCode?: VerifierRejectionCode;
   }[] = [];
   let droppedCount = 0;
+  const degradedForMissingJointContext =
+    (options.jointSupportingBlocks?.length ?? 0) > 0 && hydratedEvidence.droppedJointBlock;
   for (let i = 0; i < findings.length; i++) {
     const f = findings[i]!;
+    const issueId = f.issueId ?? fingerprintFinding(f.path, f.body);
+    const origin = f.origin ?? "model";
     const decision = decisions.get(i);
     if (decision && !decision.keep) {
       droppedCount++;
@@ -1003,16 +1087,40 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
         ...(decision.evidenceStatus ? { evidenceStatus: decision.evidenceStatus } : {}),
         ...(decision.rejectionCode ? { rejectionCode: decision.rejectionCode } : {}),
       });
+      claimReviews.push({
+        issueId,
+        head: snapshot.headSha,
+        origin,
+        evidence: { trigger: [], causalStep: [], contrary: [] },
+        decision: "refuted",
+        reasonCode: decision.rejectionCode ?? "rejected",
+        notice: "silent",
+      });
       continue;
     }
-    const updated: Finding = { ...f };
+    const claimDecision = degradedForMissingJointContext ? "incomplete" : "confirmed";
+    const updated: Finding = {
+      ...f,
+      issueId,
+      origin,
+      verificationDecision: claimDecision,
+    };
     if (decision?.severity) updated.severity = decision.severity;
     if (decision?.confidence) updated.confidence = decision.confidence;
     if (decision?.confidenceScore !== undefined) updated.confidenceScore = decision.confidenceScore;
     verified.push(updated);
+    claimReviews.push({
+      issueId,
+      head: snapshot.headSha,
+      origin,
+      evidence: { trigger: [], causalStep: [], contrary: [] },
+      decision: claimDecision,
+      reasonCode: degradedForMissingJointContext
+        ? "joint_context_dropped"
+        : (decision?.evidenceStatus ?? "verified"),
+      notice: "summary",
+    });
   }
-  const degradedForMissingJointContext =
-    (options.jointSupportingBlocks?.length ?? 0) > 0 && hydratedEvidence.droppedJointBlock;
   emitTrace(trace, "verifier_decision", {
     degraded: degradedForMissingJointContext,
     candidates: findings.length,
@@ -1026,6 +1134,7 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
     usageDelta,
     degraded: degradedForMissingJointContext,
     status: degradedForMissingJointContext ? "degraded" : "applied",
+    claimReviews,
   };
 }
 

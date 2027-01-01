@@ -17,6 +17,7 @@ import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generati
 import { AppError } from "../errors/app-error.ts";
 import type {
   BundleCheckpoint,
+  ClaimReview,
   Finding,
   GeneratedOutput,
   GenerationGateway,
@@ -86,7 +87,9 @@ import {
 import { factories, normalizeModelBaseUrl, withModelCompat } from "./provider-catalog.ts";
 import { resolveModelCost, roundCostUsd } from "./pricing.ts";
 import { evaluateHygieneGates } from "./hygiene-gates.ts";
+import { fingerprintFinding } from "./memory.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
+import { findingCanonicalKey } from "./review-views.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
 import { adjudicateSarifAlerts } from "./sarif.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
@@ -1312,6 +1315,7 @@ async function generateReview(options: {
     ? undefined
     : "skipped";
   let degradedVerification = anyBundleDegradedEvidence;
+  let claimReviews: ClaimReview[] | undefined;
   if (policy.verifyFindings && findings.length > 0 && !signal.aborted) {
     const reflected = await reflectOnFindings({
       findings,
@@ -1334,12 +1338,23 @@ async function generateReview(options: {
       signal,
     });
     findings = reflected.findings;
+    claimReviews = reflected.claimReviews;
     totalUsage = addUsage(totalUsage, reflected.usageDelta);
     incrementalUsage = addUsage(incrementalUsage, reflected.usageDelta);
     if (reflected.status !== "skipped") {
       degradedVerification = degradedVerification || reflected.degraded;
       verificationStatus = degradedVerification ? "degraded" : "applied";
     }
+  } else if (!policy.verifyFindings && findings.length > 0) {
+    claimReviews = findings.map((f) => ({
+      issueId: f.issueId ?? fingerprintFinding(f.path, f.body),
+      head: snapshot.headSha,
+      origin: f.origin ?? "model",
+      evidence: { trigger: [], causalStep: [], contrary: [] },
+      decision: "incomplete",
+      reasonCode: "verification_skipped",
+      notice: "summary",
+    }));
   }
   if (degradedVerification && !verificationStatus) {
     verificationStatus = "degraded";
@@ -1352,6 +1367,24 @@ async function generateReview(options: {
   const observations = [...inlineCandidates, ...annotationFindings];
   const selection = selectPublications(inlineCandidates, snapshot, policy);
   findings = selection.publications;
+  if (claimReviews?.length) {
+    const inlineKeys = new Set(findings.map(findingCanonicalKey));
+    const inlineIds = new Set(findings.map((f) => f.issueId).filter(Boolean));
+    const annotationKeys = new Set(annotationFindings.map(findingCanonicalKey));
+    const annotationIds = new Set(annotationFindings.map((f) => f.issueId).filter(Boolean));
+    const obsIds = new Map(observations.map((f) => [f.issueId, findingCanonicalKey(f)]));
+    claimReviews = claimReviews.map((review) => {
+      if (review.decision === "refuted") return { ...review, notice: "silent" };
+      const key = obsIds.get(review.issueId);
+      if (inlineIds.has(review.issueId) || (key && inlineKeys.has(key))) {
+        return { ...review, notice: "inline" };
+      }
+      if (annotationIds.has(review.issueId) || (key && annotationKeys.has(key))) {
+        return { ...review, notice: "annotation" };
+      }
+      return { ...review, notice: "summary" };
+    });
+  }
 
   const uniqueSummaries = [...new Set(bundleSummaries.map((s) => s.trim()).filter(Boolean))];
   let body = cleanHtmlComments(uniqueSummaries.join("\n\n")).trim();
@@ -1411,6 +1444,7 @@ async function generateReview(options: {
     verdict,
     ...(verificationStatus ? { verificationStatus } : {}),
     ...(degradedVerification ? { degradedVerification: true } : {}),
+    ...(claimReviews?.length ? { claimReviews } : {}),
     ...(annotationFindings.length ? { annotationFindings } : {}),
     ...(sarifAdjudication ? { sarifAdjudication } : {}),
     mergeSignal,

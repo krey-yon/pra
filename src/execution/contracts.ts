@@ -30,6 +30,16 @@ export type RunInput = {
 };
 export type FailOnOrigin = "cli" | "env" | "repo_policy" | "command_default";
 export type FindingConfidence = "low" | "medium" | "high";
+export type ClaimReviewDecision = "confirmed" | "refuted" | "incomplete" | "unavailable";
+export type ClaimReview = {
+  issueId: string;
+  head: string;
+  origin: "model" | "deterministic";
+  evidence: { trigger: string[]; causalStep: string[]; contrary: string[] };
+  decision: ClaimReviewDecision;
+  reasonCode: string;
+  notice: "inline" | "annotation" | "summary" | "silent";
+};
 export type Finding = {
   issueId?: string;
   path: string;
@@ -43,6 +53,8 @@ export type Finding = {
   agreementCount?: number;
   startLine?: number;
   anchorScope?: "hunk" | "file";
+  origin?: "model" | "deterministic";
+  verificationDecision?: ClaimReviewDecision;
 };
 export type MergeSignalSummary = {
   score: number;
@@ -154,6 +166,7 @@ export type GeneratedOutput = {
   incrementalCostUsd?: number | null;
   verificationStatus?: "applied" | "degraded" | "skipped";
   degradedVerification?: boolean;
+  claimReviews?: ClaimReview[];
   annotationFindings?: Finding[];
   mergeSignal?: MergeSignalSummary;
   diagram?: DiagramOutput;
@@ -278,6 +291,8 @@ export type RememberedFinding = {
   resolutionNote?: string | null;
   codeLineHash?: string | null;
   ruleKey?: string | null;
+  confidence?: FindingConfidence | null;
+  decisionBasis?: "verified_model" | "deterministic" | "unverified_model" | "legacy" | null;
   externalCommentId?: string | null;
   threadNodeId?: string | null;
 };

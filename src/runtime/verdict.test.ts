@@ -6,6 +6,7 @@ import type {
   RepoPolicy,
 } from "../execution/contracts.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
+import { fingerprintFinding } from "./memory.ts";
 import { computeReviewVerdict } from "./verdict.ts";
 
 function policy(overrides: Partial<RepoPolicy> = {}): RepoPolicy {
@@ -234,9 +235,21 @@ test("does not block on findings or prior findings when failOn is none", () => {
   expect(verdict.reasons.some((reason) => reason.includes("No blocking threshold"))).toBe(true);
 });
 
-test("blocking verdict takes precedence over partial or incomplete state", () => {
-  const verdict = computeReviewVerdict({
+test("degraded verification holds unverified model blockers while preserving verified and deterministic blockers (Probe 4)", () => {
+  const held = computeReviewVerdict({
     findings: [highFinding],
+    partial: false,
+    degradedVerification: true,
+    policy: policy({ failOnSeverity: "high" }),
+  });
+  expect(held.decision).toBe("comment");
+  expect(held.checkConclusion).toBe("neutral");
+  expect(held.exitCode).toBe(0);
+  expect(held.blockingCount).toBe(0);
+  expect(held.reasons.some((reason) => reason.includes("held from blocking"))).toBe(true);
+
+  const verifiedStillBlocks = computeReviewVerdict({
+    findings: [{ ...highFinding, verificationDecision: "confirmed" }],
     partial: true,
     inventoryComplete: false,
     degradedVerification: true,
@@ -244,8 +257,70 @@ test("blocking verdict takes precedence over partial or incomplete state", () =>
     reviewedHeadSha: "old",
     policy: policy({ failOnSeverity: "high" }),
   });
+  expect(verifiedStillBlocks.decision).toBe("request_changes");
+  expect(verifiedStillBlocks.checkConclusion).toBe("failure");
+  expect(verifiedStillBlocks.exitCode).toBe(1);
+  expect(verifiedStillBlocks.blockingCount).toBe(1);
 
-  expect(verdict.decision).toBe("request_changes");
-  expect(verdict.checkConclusion).toBe("failure");
-  expect(verdict.exitCode).toBe(1);
+  const deterministicStillBlocks = computeReviewVerdict({
+    findings: [{ ...highFinding, origin: "deterministic", verificationDecision: "unavailable" }],
+    partial: false,
+    degradedVerification: true,
+    policy: policy({ failOnSeverity: "high" }),
+  });
+  expect(deterministicStillBlocks.decision).toBe("request_changes");
+  expect(deterministicStillBlocks.checkConclusion).toBe("failure");
+  expect(deterministicStillBlocks.exitCode).toBe(1);
+});
+
+test("explicit human dismissals suppress repeated blocks and prior low-confidence findings stay advisory", () => {
+  const dismissedPrior: RememberedFinding = {
+    fingerprint: fingerprintFinding(highFinding.path, highFinding.body),
+    path: highFinding.path,
+    line: highFinding.line,
+    severity: "high",
+    body: highFinding.body,
+    status: "dismissed",
+    headSha: "prev-sha",
+  };
+  const suppressed = computeReviewVerdict({
+    findings: [{ ...highFinding, verificationDecision: "confirmed" }],
+    priorFindings: [dismissedPrior],
+    partial: false,
+    policy: policy({ failOnSeverity: "high" }),
+    allowApprove: true,
+  });
+  expect(suppressed.decision).toBe("approve");
+  expect(suppressed.checkConclusion).toBe("success");
+  expect(suppressed.blockingCount).toBe(0);
+
+  const lowConfidencePrior: RememberedFinding = {
+    ...openPriorHigh,
+    confidence: "low",
+    decisionBasis: "verified_model",
+  };
+  const priorAdvisory = computeReviewVerdict({
+    findings: [],
+    priorFindings: [lowConfidencePrior],
+    partial: false,
+    policy: policy({ failOnSeverity: "high", minConfidence: "high" }),
+    allowApprove: true,
+  });
+  expect(priorAdvisory.decision).toBe("approve");
+  expect(priorAdvisory.openPriorBlockingCount).toBe(0);
+
+  const unverifiedPrior: RememberedFinding = {
+    ...openPriorHigh,
+    confidence: "high",
+    decisionBasis: "unverified_model",
+  };
+  const priorUnverified = computeReviewVerdict({
+    findings: [],
+    priorFindings: [unverifiedPrior],
+    partial: false,
+    policy: policy({ failOnSeverity: "high", minConfidence: "medium" }),
+    allowApprove: true,
+  });
+  expect(priorUnverified.decision).toBe("approve");
+  expect(priorUnverified.openPriorBlockingCount).toBe(0);
 });

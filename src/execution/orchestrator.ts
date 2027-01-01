@@ -7,7 +7,11 @@ import {
   findingMatchesPrior,
   partitionCheckAnnotations,
 } from "../runtime/review-views.ts";
-import { computeReviewVerdict } from "../runtime/verdict.ts";
+import {
+  computeReviewVerdict,
+  isFindingEligibleToBlock,
+  isPriorFindingEligibleToBlock,
+} from "../runtime/verdict.ts";
 import { PublicationNotSent, PublicationRejected } from "./publication-error.ts";
 import type {
   BudgetReservation,
@@ -582,20 +586,32 @@ export function buildCheckRunOutcome(
   const failOn = policy?.failOnSeverity ?? "none";
   const minConfidence = policy?.minConfidence ?? "low";
   const outcomeFindings = allObservations(output);
-  const blockingFindings =
+  const dismissedPriors = (memory?.prFindings ?? []).filter(
+    (prior) =>
+      prior.status === "dismissed" ||
+      prior.status === "false_positive" ||
+      prior.status === "wontfix",
+  );
+  const degraded = Boolean(output.degradedVerification);
+  const policyMatchingCurrent =
     failOn === "none"
       ? []
       : outcomeFindings.filter(
           (f) =>
-            severityAtLeast(f.severity, failOn) && confidenceAtLeast(f.confidence, minConfidence),
+            severityAtLeast(f.severity, failOn) &&
+            confidenceAtLeast(f.confidence, minConfidence) &&
+            !dismissedPriors.some((prior) => findingMatchesPrior(f, prior)),
         );
+  const blockingFindings = policyMatchingCurrent.filter((f) =>
+    isFindingEligibleToBlock(f, degraded),
+  );
+  const heldUnverifiedCount = policyMatchingCurrent.length - blockingFindings.length;
   const priorOnlyBlocking =
     failOn === "none"
       ? []
       : (memory?.prFindings ?? []).filter(
           (prior) =>
-            prior.status === "open" &&
-            severityAtLeast(prior.severity, failOn) &&
+            isPriorFindingEligibleToBlock(prior, failOn, minConfidence) &&
             !outcomeFindings.some((current) => findingMatchesPrior(current, prior)),
         );
   const hygieneFailures = output.hygiene?.checks.filter((c) => c.status === "fail") ?? [];
@@ -616,7 +632,9 @@ export function buildCheckRunOutcome(
         : priorOnlyBlocking.length > 0
           ? `${priorOnlyBlocking.length} unresolved issue${priorOnlyBlocking.length === 1 ? "" : "s"} from an earlier push`
           : total > 0
-            ? `${total} advisory finding${total === 1 ? "" : "s"}`
+            ? heldUnverifiedCount > 0
+              ? `${total} advisory finding${total === 1 ? "" : "s"} (${heldUnverifiedCount} unverified)`
+              : `${total} advisory finding${total === 1 ? "" : "s"}`
             : hygieneFailures.length > 0
               ? `${hygieneFailures.length} hygiene gate failure${hygieneFailures.length === 1 ? "" : "s"}`
               : "No findings";

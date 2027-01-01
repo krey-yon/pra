@@ -201,17 +201,19 @@ export class PostgresAgentMemory implements MemoryGateway {
         resolution_note: string | null;
         code_line_hash: string | null;
         rule_key: string | null;
+        confidence: Finding["confidence"] | null;
+        decision_basis: RememberedFinding["decisionBasis"];
         external_comment_id: string | null;
         thread_node_id: string | null;
       }>(
-        `SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id,updated_at
+        `SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,confidence,decision_basis,external_comment_id,thread_node_id,updated_at
          FROM (
-           (SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id,updated_at
+           (SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,confidence,decision_basis,external_comment_id,thread_node_id,updated_at
             FROM strivon.pr_finding_memory
             WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5 AND status='open'
             ORDER BY updated_at DESC)
            UNION ALL
-           (SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,external_comment_id,thread_node_id,updated_at
+           (SELECT fingerprint,file_path,line,severity,body,status,head_sha,resolution_note,code_line_hash,rule_key,confidence,decision_basis,external_comment_id,thread_node_id,updated_at
             FROM strivon.pr_finding_memory
             WHERE source_host=$1 AND installation_id=$2 AND owner=$3 AND repository=$4 AND pr_number=$5 AND status<>'open'
             ORDER BY updated_at DESC LIMIT 40)
@@ -245,6 +247,8 @@ export class PostgresAgentMemory implements MemoryGateway {
         resolutionNote: row.resolution_note,
         codeLineHash: row.code_line_hash,
         ruleKey: row.rule_key,
+        confidence: row.confidence,
+        decisionBasis: row.decision_basis,
         externalCommentId: row.external_comment_id,
         threadNodeId: row.thread_node_id,
       })),
@@ -322,11 +326,22 @@ export class PostgresAgentMemory implements MemoryGateway {
               bodyTokenOverlap(row.body, f.body) >= 0.55),
         );
 
+      const decisionBasis: RememberedFinding["decisionBasis"] =
+        f.origin === "deterministic"
+          ? "deterministic"
+          : f.verificationDecision === "confirmed"
+            ? "verified_model"
+            : f.verificationDecision === "unavailable" || f.verificationDecision === "incomplete"
+              ? "unverified_model"
+              : null;
+
       if (matched) {
         await this.pool.query(
           `UPDATE strivon.pr_finding_memory
            SET run_id=$2,file_path=$3,line=$4,severity=$5,body=$6,head_sha=$7,
                code_line_hash=$8,rule_key=$9,
+               confidence=COALESCE($10,confidence),
+               decision_basis=COALESCE($11,decision_basis),
                status=CASE WHEN status IN ('dismissed', 'false_positive', 'wontfix') THEN status ELSE 'open' END,
                resolution_note=CASE WHEN status='resolved' THEN NULL ELSE resolution_note END,
                updated_at=clock_timestamp()
@@ -341,6 +356,8 @@ export class PostgresAgentMemory implements MemoryGateway {
             headSha,
             identity.codeLineHash,
             identity.ruleKey,
+            f.confidence ?? null,
+            decisionBasis,
           ],
         );
         continue;
@@ -348,8 +365,8 @@ export class PostgresAgentMemory implements MemoryGateway {
 
       await this.pool.query(
         `INSERT INTO strivon.pr_finding_memory
-         (source_host,installation_id,owner,repository,pr_number,run_id,fingerprint,file_path,line,severity,body,head_sha,status,code_line_hash,rule_key)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'open',$13,$14)
+         (source_host,installation_id,owner,repository,pr_number,run_id,fingerprint,file_path,line,severity,body,head_sha,status,code_line_hash,rule_key,confidence,decision_basis)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'open',$13,$14,$15,$16)
          ON CONFLICT ON CONSTRAINT pr_finding_memory_identity DO UPDATE SET
            run_id=EXCLUDED.run_id,
            file_path=EXCLUDED.file_path,
@@ -359,6 +376,8 @@ export class PostgresAgentMemory implements MemoryGateway {
            head_sha=EXCLUDED.head_sha,
            code_line_hash=EXCLUDED.code_line_hash,
            rule_key=EXCLUDED.rule_key,
+           confidence=COALESCE(EXCLUDED.confidence,strivon.pr_finding_memory.confidence),
+           decision_basis=COALESCE(EXCLUDED.decision_basis,strivon.pr_finding_memory.decision_basis),
            status=CASE
              WHEN strivon.pr_finding_memory.status IN ('dismissed', 'false_positive', 'wontfix')
                THEN strivon.pr_finding_memory.status
@@ -376,6 +395,8 @@ export class PostgresAgentMemory implements MemoryGateway {
           headSha,
           identity.codeLineHash,
           identity.ruleKey,
+          f.confidence ?? null,
+          decisionBasis,
         ],
       );
     }
