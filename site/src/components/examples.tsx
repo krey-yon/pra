@@ -6,55 +6,95 @@ import { Section, SectionHeading } from "@/components/section";
 const CASES = [
   {
     tab: "/review",
-    command: "/review",
+    command: "/review · /review full",
     title: "Verified findings anchored to changed lines",
     description:
-      "Line-numbered diff hunks pass through a bounded ReAct loop with read-only repo tools. Before posting, a verification gate checks anchors and runs an adversarial reflection pass.",
+      "Line-numbered diff hunks pass through symbol-impact expansion and a bounded ReAct loop. Before posting, findings clear citation verification, reflection, optional consensus, and Check Run gating.",
     bullets: [
-      "Deterministic noise filter skips lockfiles and generated assets",
-      "Reads full files, callers, and directory trees before commenting",
-      "Deduplicates against existing PR comments and prior review threads",
-      "Runs automatically on PR open/push or on demand via /review",
+      "Skips lockfiles, generated artifacts, drafts, and bot PRs before LLM spend",
+      "Redacts secrets and strips invisible Unicode/bidi controls pre-LLM",
+      "Includes Prompt To Fix With AI toggles & Fix in Claude / Codex links",
+      "Deduplicates comments on re-push and emits Strivon Review Check Runs",
     ],
     mock: {
-      heading: "Strivon review",
-      body: "Concurrent reads can miss the settings lock in src/config.ts; guarded and verified against hunk lines.",
+      heading: "Strivon review · Grade B+",
+      body: "Concurrent reads can miss the settings lock in src/config.ts; verified against hunk lines.",
       rows: [
         { tone: "high", line: "src/config.ts:84", text: "Race on the shared settings cache before mutex acquisition." },
-        { tone: "medium", line: "src/worker.ts:41", text: "Graceful shutdown path lacks a drained-queue test case." },
+        { tone: "medium", line: "migrations/0026.sql:2", text: "CREATE INDEX without CONCURRENTLY locks table writes." },
+      ],
+    },
+  },
+  {
+    tab: "/diagram",
+    command: "/diagram [focus]",
+    title: "Mermaid architecture graphs with source links",
+    description:
+      "Generate a GitDiagram-style Mermaid flow diagram and mdxcn module tree mapping how the pull request connects across modules, with clickable file links.",
+    bullets: [
+      "Focus on a subsystem with /diagram auth or /diagram worker",
+      "Renders Mermaid graphs directly inside GitHub PR comments",
+      "Pairs diagrams with an ASCII module tree and source blob links",
+    ],
+    mock: {
+      heading: "PR Architecture Diagram",
+      body: "Maps webhook intake through fenced queue execution to the verifier gate.",
+      rows: [
+        { tone: "mermaid", line: "Flow", text: "Webhook -> Admission -> pg-boss -> ReAct -> Verifier -> Review" },
+        { tone: "links", line: "Files", text: "src/execution/admission.ts · src/runtime/verifier.ts" },
+      ],
+    },
+  },
+  {
+    tab: "/checks",
+    command: "/checks [focus]",
+    title: "Automated CI failure diagnosis",
+    description:
+      "When a GitHub Actions workflow fails, Strivon reads check annotations and tail-sliced Actions logs to explain the concrete root cause and suggest a minimal fix.",
+    bullets: [
+      "Runs automatically on failed workflow_run events or via /checks",
+      "Cross-references failing log tails against the current PR diff",
+      "Frames CI logs inside untrusted envelopes to block prompt injection",
+    ],
+    mock: {
+      heading: "CI Failure Diagnosis",
+      body: "typecheck-and-lint failed in src/cli/review.ts after introducing a new optional flag.",
+      rows: [
+        { tone: "root_cause", line: "src/cli/review.ts:128", text: "Missing null guard on parsed timeout before AbortSignal.timeout()." },
+        { tone: "fix", line: "Suggestion", text: "Validate integer range 1..3600 in parsePositiveTimeoutSeconds." },
       ],
     },
   },
   {
     tab: "/improve",
     command: "/improve",
-    title: "Targeted code improvements on demand",
+    title: "Targeted reliability fixes on demand",
     description:
-      "Run /improve to focus Strivon on concrete code quality, edge-case hardening, and maintainability suggestions scoped strictly to the PR diff.",
+      "Run /improve to focus Strivon on concrete reliability improvements, edge-case hardening, and committable suggestion blocks scoped strictly to the PR diff.",
     bullets: [
-      "Enforces repository conventions from .strivon.yml and AGENTS.md",
-      "Respects memory rules saved with /remember or dismissed threads",
+      "Enforces conventions from .strivon.yml, AGENTS.md, CLAUDE.md & Cursor/Copilot rules",
+      "Respects team memory saved with /remember and /dismiss",
       "Skips stylistic nitpicks that fail the reflection confidence check",
     ],
     mock: {
       heading: "Strivon improve",
-      body: "Suggested simplification in src/runtime/prompt.ts keeps hunk numbering monotonic across multi-file patches.",
+      body: "Suggested fix keeps hunk numbering monotonic across multi-file patches.",
       rows: [
-        { tone: "suggestion", line: "src/runtime/prompt.ts:62", text: "Extract shared anchor validator helper for review & describe." },
-        { tone: "info", line: "tests/prompt.test.ts:19", text: "Add boundary assertion for zero-context diff headers." },
+        { tone: "suggestion", line: "src/runtime/line-anchor.ts:62", text: "Guard start_line < line before emitting multi-line review anchor." },
+        { tone: "info", line: "src/runtime/line-anchor.test.ts:19", text: "Add boundary test for single-line replacement ranges." },
       ],
     },
   },
   {
     tab: "/describe",
     command: "/describe",
-    title: "Structured summary in the pull request body",
+    title: "Structured summary & change walkthrough",
     description:
-      "Populates pull request descriptions with a concise summary, change type classification, risk notes, and a grouped file walkthrough.",
+      "Generates a scannable PR overview with change classification, Important Files Changed grades, risk tags, and walkthrough blocks.",
     bullets: [
       "Runs on pull request open or whenever you comment /describe",
-      "Can refresh the pull request title when policy enables title rewrite",
-      "Configurable per repository via the web console",
+      "Supports sticky comment updates or fenced PR body mode",
+      "Configurable per repository in .strivon.yml",
     ],
     mock: {
       heading: "PR description",
@@ -68,17 +108,17 @@ const CASES = [
   {
     tab: "/ask",
     command: "/ask <question>",
-    title: "Direct answers in the thread or inline comment",
+    title: "Cited answers in conversation or inline threads",
     description:
-      "Comment /ask in the PR conversation—or reply directly on any inline review comment—and Strivon answers with cited diff lines and repository context.",
+      "Comment /ask in the PR conversation—or reply directly on any inline review comment—and Strivon answers with exact file lines and repository context.",
     bullets: [
-      "Cites exact file ranges and commit context from read-only inspection",
-      "Works both in top-level PR comments and nested review threads",
-      "Redacts matched secret patterns before posting any reply",
+      "Cites exact file ranges from read-only repository inspection",
+      "Works in both top-level PR comments and nested review threads",
+      "Redacts matched secret patterns before sending context to models",
     ],
     mock: {
       heading: "/ask why is the lock needed here?",
-      body: "Two concurrent workers can read a cold key simultaneously and overwrite initialized state. Serializing the read-init path prevents torn updates.",
+      body: "Two concurrent workers can read a cold key simultaneously and overwrite initialized state. Serializing initialization prevents torn updates.",
       rows: [
         { tone: "info", line: "Evidence", text: "src/config.ts:71-92" },
         { tone: "info", line: "Thread", text: "Replied inline on src/config.ts:84" },
@@ -87,14 +127,14 @@ const CASES = [
   },
   {
     tab: "/remember",
-    command: "/remember · /forget",
-    title: "Persistent team memory in PostgreSQL",
+    command: "/remember · /forget · /dismiss",
+    title: "Persistent team memory & multi-tool rules",
     description:
-      "Teach Strivon codebase conventions once using /remember or /forget, or simply dismiss a noisy inline review comment to record a lasting rule.",
+      "Teach Strivon codebase conventions once using /remember, remove rules with /forget, or record false_positive vs wontfix feedback with /dismiss.",
     bullets: [
-      "Persists rules in PostgreSQL (migrations/0005_agent_memory.sql)",
-      "Automatically merges base-branch .strivon.yml, AGENTS.md, and CLAUDE.md",
-      "Recalls relevant rules on future commits and pull requests",
+      "Persists rules in PostgreSQL (path-scoped memory & finding lifecycle)",
+      "Auto-loads AGENTS.md, CLAUDE.md, .github/copilot-instructions.md, .cursorrules & .cursor/rules/*.mdc",
+      "Recalls relevant rules across future commits and pull requests",
     ],
     mock: {
       heading: "Repository memory updated",

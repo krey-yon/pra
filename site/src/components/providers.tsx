@@ -5,6 +5,7 @@ const PROVIDERS = [
   "DeepSeek",
   "OpenRouter",
   "Groq",
+  "Ollama / vLLM",
 ] as const;
 
 export function Providers() {
@@ -16,11 +17,15 @@ export function Providers() {
     >
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h2 id="providers-heading" className="font-mono text-xs font-semibold tracking-wide text-text uppercase">
-            PROVIDER_CONFIG // Bring your own model keys
+          <h2
+            id="providers-heading"
+            className="font-mono text-xs font-semibold tracking-wide text-text uppercase"
+          >
+            PROVIDER_CONFIG // BYOK, local models &amp; GHES
           </h2>
           <p className="mt-1 text-xs text-text-secondary">
-            Switch providers in the web console. Your GitHub workflow and webhook stay unchanged.
+            Switch providers in the Console or pass flags in CI. Local Ollama/vLLM opt-in via{" "}
+            <code className="font-mono text-accent-text">STRIVON_ALLOW_LOCAL_MODELS=true</code>.
           </p>
         </div>
         <ul
@@ -28,10 +33,7 @@ export function Providers() {
           aria-label="Supported model providers"
         >
           {PROVIDERS.map((name) => (
-            <li
-              key={name}
-              className="border border-line bg-surface px-2.5 py-1 text-text"
-            >
+            <li key={name} className="border border-line bg-surface px-2.5 py-1 text-text">
               {name}
             </li>
           ))}

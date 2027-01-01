@@ -15,9 +15,9 @@ export function Features() {
       <SectionHeading
         id="features-heading"
         eyebrow="[01] EXECUTION PIPELINE"
-        meta="WEBHOOK INTAKE -> REACT LOOP -> GATE"
-        title="How a pull request gets its first pass"
-        description="Deploy once. Every pull request clears deterministic noise filtering, bounded ReAct code inspection, and a verification gate before comments post."
+        meta="HYGIENE -> SYMBOL IMPACT -> REACT -> VERIFIER"
+        title="How every pull request gets verified"
+        description="Run in CI, locally, or on your own server. Every diff clears deterministic hygiene gates, symbol-impact context expansion, secret/Unicode sanitization, and evidence verification before anything posts."
         action={
           <ButtonLink
             href={DOCS_URL}

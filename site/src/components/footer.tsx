@@ -10,16 +10,17 @@ const GROUPS = [
     links: [
       { href: "/#features", label: "Execution pipeline" },
       { href: "/#examples", label: "Slash commands" },
-      { href: "/#pricing", label: "Cost structure" },
+      { href: "/#pricing", label: "Cost & license" },
+      { href: "/#compare", label: "Compare tools" },
     ],
   },
   {
     title: "Resources",
     links: [
       { href: "/docs", label: "Documentation" },
-      { href: "/#usage", label: "Installation" },
-      { href: "/#faq", label: "Deployment FAQ" },
-      { href: "/#compare", label: "Compare tools" },
+      { href: "/docs#action-cli", label: "GitHub Action & CLI" },
+      { href: "/docs#policy", label: "Policy (.strivon.yml)" },
+      { href: "https://github.com/krey-yon/pra", label: "GitHub" },
       { href: "/privacy", label: "Privacy" },
       { href: "/terms", label: "Terms" },
     ],
@@ -43,9 +44,9 @@ export function Footer() {
               <span>{PRODUCT_NAME}</span>
             </Link>
             <p>
-              An agentic review worker on your side.
+              Open-source (ISC) agentic PR reviewer.
               <br />
-              Running on servers and keys you control.
+              Action, CLI, or self-hosted on keys you own.
             </p>
             <a className="footer-contact" href="mailto:hello@strivon.dev">
               hello@strivon.dev <ArrowUpRight className="size-3.5" />
@@ -68,12 +69,12 @@ export function Footer() {
           <div className="footer-note">
             <ArrowUpRight className="footer-note-mark" />
             <p>
-              Verified inline comments.
+              Verified inline comments &amp; SARIF.
               <br />
-              Persistent repo memory. Zero seat fees.
+              Repo memory. Zero seat fees. No AGPL.
             </p>
             <Link href="/#usage">
-              Deploy self-hosted <ArrowUpRight className="size-3.5" />
+              Get started <ArrowUpRight className="size-3.5" />
             </Link>
           </div>
         </div>
@@ -91,8 +92,8 @@ export function Footer() {
         </div>
 
         <div className="footer-bottom">
-          <span>&copy; 2026 {PRODUCT_NAME}</span>
-          <span>BUILT FOR GITHUB · POSTGRES + CADDY · BYOK</span>
+          <span>&copy; 2026–2027 {PRODUCT_NAME} · ISC LICENSE</span>
+          <span>GITHUB &amp; GHES · ACTION / CLI / POSTGRES + CADDY · BYOK</span>
           <a href="#main-content">
             Back to top <ArrowUpRight className="size-3.5" />
           </a>

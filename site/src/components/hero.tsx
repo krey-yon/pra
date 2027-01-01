@@ -8,7 +8,7 @@ export function Hero() {
   return (
     <section aria-labelledby="hero-heading" className="product-hero hero-layout">
       <div className="hero-copy">
-        <div className="hero-eyebrow">[00] SYSTEM OVERVIEW // AGENTIC CODE REVIEW</div>
+        <div className="hero-eyebrow">[00] OPEN SOURCE (ISC) // ACTION · CLI · SELF-HOSTED</div>
         <h1 id="hero-heading" className="hero-title">
           Every pull request.
           <br />
@@ -17,9 +17,12 @@ export function Hero() {
         <p className="hero-support">{HERO_SUPPORT}</p>
         <div className="hero-actions">
           <ButtonLink href="#usage" className="h-11 px-5" trailingIcon={<ArrowUpRight className="size-4" />}>
-            Deploy your agent
+            Get started
           </ButtonLink>
-          <CopyButton text={SETUP_PROMPT} label="Copy setup prompt" variant="secondary" iconAfter />
+          <ButtonLink href="/docs" variant="secondary" className="h-11 px-5">
+            Read docs
+          </ButtonLink>
+          <CopyButton text={SETUP_PROMPT} label="Copy setup prompt" variant="ghost" iconAfter />
         </div>
         <p className="hero-footnote">{HERO_CTA_NOTE}</p>
       </div>

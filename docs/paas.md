@@ -22,7 +22,11 @@ Strivon supports two deployment models:
 
 ## Railway, Render, Fly.io, Dokploy, or Cloud Run
 
-You can deploy directly from [`Dockerfile`](../Dockerfile) (or pull `ghcr.io/krey-yon/pra:main` once published by `.github/workflows/publish-image.yml`) alongside any PostgreSQL 16+ database (managed Postgres, Neon, Supabase, RDS, or Cloud SQL).
+You can deploy directly from [`Dockerfile`](../Dockerfile) (or pull the multi-arch GHCR image published by `.github/workflows/publish-image.yml`) alongside any PostgreSQL 16+ database (managed Postgres, Neon, Supabase, RDS, or Cloud SQL). Ready-to-customize starter manifests are included at the repository root:
+
+- **Railway:** [`railway.json`](../railway.json)
+- **Render:** [`render.yaml`](../render.yaml)
+- **Fly.io:** [`fly.toml`](../fly.toml)
 
 ### Single-Container Mode (Simplest)
 
@@ -39,6 +43,9 @@ DATABASE_URL=postgresql://...
 WEBHOOK_SECRET=...
 ENCRYPTION_KEY=<64 hex chars>
 BOOTSTRAP_TOKEN=<64 hex chars>
+# Optional:
+# GITHUB_API_URL=https://ghe.example.com/api/v3
+# STRIVON_ALLOW_LOCAL_MODELS=true
 ```
 
 ### Split Web + Worker Mode (Recommended at Scale)
@@ -63,3 +70,5 @@ If another Caddy, Traefik, or Nginx instance already owns ports `80` and `443` o
 ## Headless Mode (`CONFIG_MODE=host`)
 
 If you manage GitHub App and AI provider secrets via Kubernetes Secrets, Vault, or AWS Secrets Manager rather than the web UI, set `CONFIG_MODE=host` on the worker and provide `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (or `_FILE`), `MODEL_PROVIDER`, `MODEL_ID`, and `MODEL_API_KEY` (or `_FILE`). See [`config/worker.env.example`](../config/worker.env.example).
+
+For server-free CI execution, see [`docs/github-action-and-cli.md`](github-action-and-cli.md) and [`deploy/ci/`](../deploy/ci/).

@@ -1,38 +1,29 @@
-# Strivon readiness — 2026-11-30
+# Strivon readiness — updated 2027-01-01
 
-The core self-hosted workflow is implemented: install → private setup link → owner account → GitHub → model/key → repositories → dashboard → worker. The admin UI uses the current landing page's owl, Geist/Geist Mono, Vitrum artwork, cream/copper palette and compact controls. Start it with `bash scripts/install.sh`; use `bash scripts/try-strivon.sh` for a local trial.
+Strivon has grown from the initial self-hosted onboarding flow into a multi-mode PR review platform covering a **composite GitHub Action**, a **local CLI**, and a **full self-hosted Docker + PostgreSQL + Admin Console** stack. Start locally with `bash scripts/try-strivon.sh`, in production with `bash scripts/install.sh`, or in CI with [`action.yml`](../action.yml).
 
-## Verified implementation
+## Verified capabilities on `main`
 
-| Requirement | Implementation | Evidence |
-| --- | --- | --- |
-| One install command and dashboard port | Docker-only host, generated secrets, migrations/readiness, persisted port/bind/proxy preferences | Installer safety/default tests; actual trial image/start/restart |
-| First owner account | Private bootstrap claim, singleton owner, hashed password, HTTP-only sessions, CSRF and origin checks | Real PostgreSQL identity/API tests; Chrome signup/login/reload flow |
-| GitHub configuration in UI | App verification, installation/repository discovery, PEM encryption, copied webhook URL/secret | Connector contracts and scoped API/browser tests |
-| Provider catalog | 17 API-key providers plus Custom; supported exact models with sufficient context | Every native catalog constructs the actual worker runtime; live key test required before save |
-| Multiple saved keys/models | Encrypted saved connections, explicit active model, edit/activate/remove | PostgreSQL API tests, legacy connection preservation and Chrome flow |
-| Repository selection | Enabled repositories drive worker admission; settings changes load without restart | PostgreSQL worker-runtime tests and browser onboarding |
-| Domain management | Primary URL, aliases, DNS comparison, persisted host access, IP/local recovery | Network validation/API/restart/host/TLS-permission regressions |
-| HTTPS proxy | Production installer starts Caddy on 80/443; certificate permission checks saved domains | Actual Caddy image validates config; live issuance needs a real domain |
-| Admin design | Dashboard, reviews, findings, repository code browser, activity, settings; provider grid and key drawer | Chrome screenshots at 375/768/1440px; no page overflow |
-| Operational data | Persisted KPIs, daily volumes, finding severities and current queue; search/repo/status/severity filters | Scoped PostgreSQL aggregates and browser filter checks |
+| Area | Status & Evidence |
+| --- | --- |
+| Self-hosted installer & Console | Docker-only host, generated secrets, migrations (`0001`–`0025`), owner setup claim, RBAC/team migrations (`0019_team.sql`), provider grid, domains/Caddy TLS |
+| Durable execution & cost controls | `pg-boss` + fenced `ExecutionStore`, worker heartbeats (`0018`), fork approval (`0017`), spend caps (`0013`), fallback chains (`0014`), utility routing (`0015`), bundle checkpoints (`0024`), usage attempt journal (`0025`) |
+| Review & verification engine | Bounded ReAct loop, symbol impact pre-pass, asymmetric hunk expansion, cross-bundle joint review, deterministic citation verifier, adversarial reflection, optional `consensus_passes` |
+| Policy, memory & rules | `.strivon.yml` + `schema/strivon.schema.json`, `strictness` presets, owner `.github/.strivon.yml`, `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.strivon/rules/*.md`, cross-run Postgres memory |
+| Hygiene & SARIF | Diff limits, lockfile sync, changelog gate, opt-in SQL migration safety (`hygiene.check_migrations`), SARIF import/adjudication (`--sarif`), SARIF 2.1.0 export (`--sarif-out`) |
+| GitHub Action & CLI | `action.yml` with PR comment posting, fingerprint dedupe, HTTP 422 fallback, dependency caching, `$GITHUB_STEP_SUMMARY`, Action outputs, `--timeout`, `--max-cost-usd`, and GHES `GITHUB_API_URL` |
+| Providers, local models & GHES | 17 native API-key providers, Ollama/vLLM presets (`STRIVON_ALLOW_LOCAL_MODELS=true`), `STRIVON_ALLOW_PRIVATE_MODEL_HOSTS`, custom HTTPS endpoints, `resolveGithubApiOrigin` for GHES |
+| Security hardening & eval harness | AES-256-GCM secrets, SSRF DNS pinning, pre-LLM `redactSecrets`, `stripInvisibleUnicode`, tag-opener neutralization, non-root `USER pra`, 20 core + 12 adversarial offline eval cases (`eval/baseline.json`) |
+| CI & packaging | GitHub Actions runs `typecheck-and-lint`, `unit-tests` (incl. `eval:gate`), `postgres-integration` (Postgres 16), `site-build`, and `docker-smoke`; multi-arch GHCR publishing in `.github/workflows/publish-image.yml`; starter manifests `railway.json`, `render.yaml`, `fly.toml`, `deploy/ci/` |
 
-## Verification results
+## Historical baseline record (2026-11-30)
 
-- 542 tests passed across 184 files with PostgreSQL enabled; no skipped suites.
-- TypeScript, native Node runtime imports and repository-wide lint pass.
-- Chrome account/onboarding/settings/filter flow passes with real PostgreSQL and isolated external-connector fixtures; dashboard/model settings checked at 375, 768 and 1440 pixels.
-- Actual Docker trial image, migrations and startup pass; existing secrets are retained. Actual Caddy image validates the bundled configuration.
-- Reproduce: `npm run typecheck`, `npm run check:runtime`, `npm run lint`, `TEST_DATABASE_URL=… npm test`, and `TEST_DATABASE_URL=… node scripts/console-browser-smoke.mjs` (Chrome required; optional `CHROME_BIN`).
+- The earlier `2026-11-30` milestone recorded 542 tests passing across 184 files with PostgreSQL enabled, Chrome onboarding/filter smoke tests at 375/768/1440px, and real Caddy/Docker trial checks.
+- Current PR CI (e.g., PR #26 merged `2027-01-01`) passes all five CI jobs (`typecheck-and-lint`, `unit-tests`, `postgres-integration`, `site-build`, `docker-smoke`) plus Vercel preview builds.
 
-## Scope of the execution plans
+## What still requires live acceptance or future tracks
 
-The sixty HTML plans are historical proposals with GO/HOLD/CUT decisions. They are not sixty completed features. The current implementation supersedes the old domain/TLS exclusion and the sample-only dashboard. The latest user request authorized domain management and landing-page continuity. See [traceability](architecture/production/traceability.md) and [implementation status](architecture/production/implementation-status.json).
-
-Remaining production-roadmap work includes configurable durable monetary quotas, Copilot/OAuth and automatic fallback, commit-scoped cross-file indexing, finding lifecycle/incremental reconciliation, independent verification/quality evaluation, team invitations/SSO, CLI/Action/MCP clients, deploy signing and backup/restore/failure drills. These features are not exposed as working controls. Custom private/keyless model endpoints are also not enabled.
-
-## Live acceptance still required
-
-Local verification does not establish public DNS/firewall reachability, ACME certificate issuance, GitHub App authorization for your account, or paid provider access. Browser tests use isolated GitHub/model fixtures; they do not post to GitHub. A controlled live PR review with the owner's actual configuration and a domain/TLS check remain release gates. Estimated model cost is unavailable until pricing coverage is implemented; the dashboard does not invent it.
-
-The project is ready for continued development and local evaluation of the self-hosted flow. `releaseReady` stays false for the full production roadmap. See [installation](install.md) for the actual command and setup requirements.
+- **Live benchmarks:** `eval/baseline.json` is strictly an offline deterministic fixture CI gate (`1.0 / 1.0 / 0.0`). Reproducible live-model benchmark runs across Martian and `corpus-v3` require real API keys and have not been published yet.
+- **Live host checks:** Public DNS/firewall reachability, ACME TLS issuance, and end-to-end GitHub App installation checks remain deployment-time checks.
+- **Multi-PR roadmap tracks:** GitLab/Gitea/Bitbucket/Azure DevOps SCM adapters, `node:sqlite` single-container mode, Tree-sitter WASM AST graph, `pgvector` embeddings, MCP server, and Console analytics/memory screens are tracked honestly in [`docs/roadmap-status.md`](roadmap-status.md).
+- **Design/plan archives:** Historical planning documents live in [`docs/architecture/production/`](architecture/production/). See [`docs/security-architecture.md`](security-architecture.md) for current security boundaries.

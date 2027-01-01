@@ -7,9 +7,9 @@ export function Alternatives() {
       <SectionHeading
         id="compare-heading"
         eyebrow="[04] ARCHITECTURE MATRIX"
-        meta="DEPLOYMENT & KEYS"
-        title="Strivon compared to hosted reviewers"
-        description="Every tool reviews pull requests. They differ in where code runs and who controls keys and memory."
+        meta="LICENSE, DEPLOYMENT & KEYS"
+        title="Strivon compared to OSS & hosted reviewers"
+        description="Honest architectural tradeoffs across licensing, where code runs, and who owns keys and memory."
       />
 
       <div className="mt-6 overflow-x-auto border border-line">
@@ -17,8 +17,9 @@ export function Alternatives() {
           <thead>
             <tr className="border-b border-line bg-bg font-mono text-[11px] tracking-wider text-text-tertiary uppercase">
               <th className="border-r border-line px-4 py-3 font-medium">Tool</th>
+              <th className="border-r border-line px-4 py-3 font-medium">License</th>
               <th className="border-r border-line px-4 py-3 font-medium">Deployment</th>
-              <th className="px-4 py-3 font-medium">Difference</th>
+              <th className="px-4 py-3 font-medium">Key Difference</th>
             </tr>
           </thead>
           <tbody>
@@ -37,6 +38,9 @@ export function Alternatives() {
                     }`}
                   >
                     {row.tool}
+                  </td>
+                  <td className="border-r border-line px-4 py-3.5 font-mono text-xs text-text-secondary">
+                    {row.license}
                   </td>
                   <td className="border-r border-line px-4 py-3.5 text-text-secondary">
                     {row.deployment}

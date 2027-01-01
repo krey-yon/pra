@@ -15,14 +15,15 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://strivon.dev"),
-  title: "Strivon | AI PR reviews on your own servers",
+  title: "Strivon | Open-source agentic PR reviewer — Action, CLI & Self-Hosted",
   description:
-    "Strivon reviews GitHub pull requests on servers you run. No per-seat fee, bring your own model keys.",
+    "ISC-licensed PR review agent with codebase inspection, citation verification, repository memory, SARIF, local Ollama/vLLM, and GHES support. Run via GitHub Action, CLI, or self-hosted Docker & Postgres with $0 seat fees.",
   applicationName: "Strivon",
   manifest: "/site.webmanifest",
   openGraph: {
-    title: "Strivon",
-    description: "Self-hosted AI PR reviews for GitHub.",
+    title: "Strivon — Open-Source Agentic PR Reviewer",
+    description:
+      "Verified PR reviews, repo memory, SARIF export, and Check Runs — via GitHub Action, CLI, or self-hosted Docker & PostgreSQL.",
     url: "https://strivon.dev",
     siteName: "Strivon",
     type: "website",
@@ -30,8 +31,9 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary",
-    title: "Strivon",
-    description: "Self-hosted AI PR reviews for GitHub.",
+    title: "Strivon — Open-Source Agentic PR Reviewer",
+    description:
+      "ISC-licensed, zero-seat-fee PR reviews via GitHub Action, local CLI, or self-hosted Docker & PostgreSQL.",
     images: ["/icon.png"],
   },
   alternates: {
