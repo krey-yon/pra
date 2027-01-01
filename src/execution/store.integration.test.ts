@@ -918,6 +918,144 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
       code: "lease_lost",
     });
   });
+
+  test("usage_attempt journal reconciles idempotently, preserves exact monthly spend across failed/completed and UTC boundaries", async () => {
+    await setBudget(10, "hold");
+    const runId = await run({ ...fixture("usage-journal-1"), prNumber: 210 });
+    const lease = await claim(runId);
+    const res = await store.reserveBudget(lease.run, 0.25);
+    expect(res.allowed).toBe(true);
+    const reservationId = res.reservationId!;
+
+    const baseEv = {
+      runId,
+      callId: "call-1",
+      logicalStepId: "b0:turn:0",
+      routeKey: "openai/gpt-4o/openai-completions:abc",
+      phase: "review" as const,
+      requestBytes: 4_000,
+      predictedInput: 1_500,
+      outputLimit: 512,
+      measuredInput: null,
+      ordinary: null,
+      read: null,
+      write: null,
+      generated: null,
+      costMicros: null,
+      status: "sent" as const,
+      pricingVersion: "v1",
+    };
+
+    // First call records sent ($0.05 reserved hold) -> settles known ($0.03).
+    await store.recordUsageAttemptSent(lease, reservationId, baseEv, "50000");
+    // Duplicate pre-send intent is ignored.
+    await store.recordUsageAttemptSent(lease, reservationId, baseEv, "99000");
+    await store.settleUsageAttempt(runId, "call-1", {
+      status: "known",
+      measuredInput: 1_200,
+      ordinary: 1_000,
+      read: 200,
+      write: 0,
+      generated: 100,
+      costMicros: "30000",
+      pricingVersion: "v1",
+    });
+    // Duplicate completion event cannot overwrite terminal known cost.
+    await store.settleUsageAttempt(runId, "call-1", {
+      status: "known",
+      costMicros: "999999",
+    });
+
+    // While reservation is active ($0.25) and call-1 is $0.03, total stays $0.25 (no double-count).
+    const activeCheck = await store.checkBudgetCap(lease.run);
+    expect(activeCheck.spentUsd).toBeCloseTo(0.25, 6);
+
+    // Second call crashes after send -> uncertain ($0.04 hold), then reconciles known ($0.02).
+    await store.recordUsageAttemptSent(
+      lease,
+      reservationId,
+      { ...baseEv, callId: "call-2", logicalStepId: "b1:turn:0" },
+      "40000",
+    );
+    await store.settleUsageAttempt(runId, "call-2", { status: "uncertain" });
+    await store.settleBudget(reservationId, null);
+
+    // Run fails before completion: journal counts $0.03 known + $0.04 uncertain hold = $0.07.
+    await store.finish(lease, "failed", "worker_crash");
+    const afterCrash = await store.checkBudgetCap(lease.run);
+    expect(afterCrash.spentUsd).toBeCloseTo(0.07, 6);
+
+    // Reconcile uncertain call-2 to known $0.02 -> total $0.05 (matches invoice).
+    await store.settleUsageAttempt(runId, "call-2", {
+      status: "known",
+      measuredInput: 800,
+      costMicros: "20000",
+    });
+    const summary = await store.loadRunUsageJournalSummary(runId);
+    expect(summary).toEqual({
+      attemptCount: 2,
+      knownMicros: "50000",
+      uncertainHoldMicros: "0",
+    });
+
+    // Even when status changes to completed with output.usage.costUsd = 0.05, journal run is counted ONCE.
+    await pool.query(
+      `UPDATE strivon.review_run
+       SET status='completed', output=$2::jsonb
+       WHERE id=$1`,
+      [
+        runId,
+        JSON.stringify({
+          body: "Done",
+          findings: [],
+          partial: false,
+          usage: {
+            provider: "openai",
+            model: "gpt-4o",
+            resolvedModel: "gpt-4o",
+            inputTokens: 2000,
+            outputTokens: 200,
+            cacheReadTokens: 200,
+            cacheWriteTokens: 0,
+            costUsd: 0.05,
+          },
+        }),
+      ],
+    );
+    const afterComplete = await store.checkBudgetCap(lease.run);
+    expect(afterComplete.spentUsd).toBeCloseTo(0.05, 6);
+
+    // Pre-dispatch abort (sent -> released) adds $0.00.
+    await store.recordUsageAttemptSent(
+      lease,
+      null,
+      { ...baseEv, callId: "call-aborted", logicalStepId: "b2:turn:0" },
+      "50000",
+    ).catch(async () => {
+      // Expected lease rejection after finish; re-test on an active run below.
+    });
+    const abortRunId = await run({ ...fixture("usage-journal-abort"), prNumber: 211 });
+    const abortLease = await claim(abortRunId);
+    await store.recordUsageAttemptSent(
+      abortLease,
+      null,
+      { ...baseEv, runId: abortRunId, callId: "call-rel", logicalStepId: "b0:turn:0" },
+      "50000",
+    );
+    await store.settleUsageAttempt(abortRunId, "call-rel", { status: "released" });
+    const afterRelease = await store.checkBudgetCap(abortLease.run);
+    expect(afterRelease.spentUsd).toBeCloseTo(0.05, 6);
+
+    // UTC billing-month boundary: previous-month queued_at is excluded from current month.
+    await pool.query(
+      `UPDATE strivon.review_run
+       SET queued_at = (date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - interval '1 minute'
+       WHERE id = $1`,
+      [runId],
+    );
+    const afterMonthShift = await store.checkBudgetCap(abortLease.run);
+    expect(afterMonthShift.spentUsd).toBeCloseTo(0, 6);
+  });
 });
 const output: GeneratedOutput = {
   body: "Verified result",

@@ -2291,3 +2291,95 @@ test("orchestrator does not attach snapshot.checkpoints on non-review commands",
   expect(loadBundleCheckpoints).not.toHaveBeenCalled();
   expect(saveBundleCheckpoint).not.toHaveBeenCalled();
 });
+
+test("orchestrator settles unknown cost as null, uses incrementalCostUsd on replay, and wires usageJournal", async () => {
+  // 1. Unknown pricing (costUsd: null) must settle as null, never 0.
+  const unknown = makeStore(testRun("run-cost-null"));
+  const settleUnknown = vi.fn(async () => {});
+  const recordSent = vi.fn(async () => {});
+  const settleAttempt = vi.fn(async () => {});
+  Object.assign(unknown.store, {
+    reserveBudget: vi.fn(async () => ({
+      allowed: true,
+      policy: "hold" as const,
+      reservationId: "res-null",
+    })),
+    settleBudget: settleUnknown,
+    releaseBudget: vi.fn(async () => {}),
+    recordUsageAttemptSent: recordSent,
+    settleUsageAttempt: settleAttempt,
+  });
+  let seenJournal = false;
+  await executeRun(unknown.store, "run-cost-null", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-null"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: {
+      generate: vi.fn(async (_r, snap) => {
+        seenJournal = Boolean(snap.usageJournal);
+        return {
+          body: "Review",
+          findings: [],
+          partial: false,
+          usage: {
+            provider: "custom",
+            model: "m",
+            resolvedModel: "m",
+            inputTokens: 100,
+            outputTokens: 50,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: null,
+          },
+        };
+      }),
+    },
+  });
+  expect(seenJournal).toBe(true);
+  expect(settleUnknown).toHaveBeenCalledWith("res-null", null);
+
+  // 2. Replayed checkpoint settles incrementalCostUsd (0.02) rather than logical total (0.05).
+  const replay = makeStore(testRun("run-cost-replay"));
+  const settleReplay = vi.fn(async () => {});
+  Object.assign(replay.store, {
+    reserveBudget: vi.fn(async () => ({
+      allowed: true,
+      policy: "hold" as const,
+      reservationId: "res-replay",
+    })),
+    settleBudget: settleReplay,
+    releaseBudget: vi.fn(async () => {}),
+  });
+  await executeRun(replay.store, "run-cost-replay", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-replay"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: {
+      generate: vi.fn(async () => ({
+        body: "Review",
+        findings: [],
+        partial: false,
+        usage: {
+          provider: "custom",
+          model: "m",
+          resolvedModel: "m",
+          inputTokens: 500,
+          outputTokens: 100,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.05,
+        },
+        incrementalCostUsd: 0.02,
+      })),
+    },
+  });
+  expect(settleReplay).toHaveBeenCalledWith("res-replay", 0.02);
+});

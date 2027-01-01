@@ -2119,3 +2119,103 @@ test("checkpoint manifest enforces legacy miss, policyHash, modelRoute, snapshot
     }),
   ).toBe(1);
 });
+
+test("replayed $0.03 checkpoint plus $0.02 new bundle reports logical costUsd 0.05 and incrementalCostUsd 0.02", async () => {
+  const files = [
+    { path: "src/modA/first.ts", patch: "@@ -1,1 +1,1 @@\n+export const first = 1;", changedLines: [1] },
+    ...Array.from({ length: 9 }, (_, i) => ({
+      path: `src/modA/pad_${i}.ts`,
+      patch: `@@ -1,1 +1,1 @@\n+export const pad_${i} = ${i};`,
+      changedLines: [1],
+    })),
+    { path: "src/modB/second.ts", patch: "@@ -1,1 +1,1 @@\n+export const second = 2;", changedLines: [1] },
+  ];
+  const repoTools = {
+    readFile: async () => ({
+      ok: false as const,
+      code: "not_found" as const,
+      message: "missing",
+      retryable: false,
+    }),
+    searchCode: async () => ({
+      ok: true as const,
+      items: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    }),
+    listDirectory: async () => ({
+      ok: true as const,
+      path: "",
+      ref: "head" as const,
+      refSha: "head",
+      snapshotId: "head:head",
+      entries: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    }),
+  };
+
+  let stored: BundleCheckpoint[] = [];
+  let firstCall = 0;
+  await createGeneration(config, async () => {
+    firstCall++;
+    const cost = firstCall === 1 ? 0.03 : 0.02;
+    return {
+      ...response(JSON.stringify({ summary: `Bundle ${firstCall}`, findings: [] })),
+      usage: {
+        input: 100,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 120,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
+      },
+    } as AssistantMessage;
+  }).generate(
+    run,
+    {
+      ...snapshot,
+      files,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+      checkpoints: {
+        load: async () => stored,
+        save: async (cp) => {
+          stored = [...stored.filter((e) => e.bundleIndex !== cp.bundleIndex), cp];
+        },
+      },
+    },
+    AbortSignal.timeout(2_000),
+  );
+  expect(firstCall).toBe(2);
+
+  // Resume keeping only bundle 0 checkpoint; bundle 1 runs fresh at $0.02.
+  const onlyBundle0 = stored.filter((cp) => cp.bundleIndex === 0);
+  const secondComplete = vi.fn(async () => ({
+    ...response(JSON.stringify({ summary: "Fresh bundle 2", findings: [] })),
+    usage: {
+      input: 100,
+      output: 20,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 120,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.02 },
+    },
+  })) as unknown as Completion;
+
+  const resumed = await createGeneration(config, secondComplete).generate(
+    run,
+    {
+      ...snapshot,
+      files,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+      checkpoints: {
+        load: async () => onlyBundle0,
+        save: async () => {},
+      },
+    },
+    AbortSignal.timeout(2_000),
+  );
+  expect(secondComplete).toHaveBeenCalledTimes(1);
+  expect(resumed.usage?.costUsd).toBe(0.05);
+  expect(resumed.incrementalCostUsd).toBe(0.02);
+});

@@ -13,6 +13,7 @@ import type {
   RunInput,
   RunLease,
   RunStatus,
+  UsageEvent,
 } from "./contracts.ts";
 import { sanitizeTracePayload, traceEventNames } from "../runtime/trace.ts";
 import type { PublicationRejected } from "./publication-error.ts";
@@ -970,6 +971,122 @@ export class ExecutionStore {
     );
   }
 
+  /** Records a durable pre-dispatch attempt intent bound to the current run lease. */
+  async recordUsageAttemptSent(
+    lease: RunLease,
+    reservationId: string | null,
+    event: UsageEvent,
+    reservedMicros: string,
+  ): Promise<void> {
+    const safeReserved = /^\d+$/.test(reservedMicros) ? reservedMicros : "0";
+    await inTransaction(this.pool, async (client) => {
+      await requireLease(client, lease);
+      await client.query(
+        `INSERT INTO strivon.usage_attempt
+         (run_id,call_id,logical_step_id,reservation_id,lease_epoch,route_key,phase,
+          request_bytes,predicted_input,output_limit,reserved_micros,pricing_version,status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint,$12,'sent')
+         ON CONFLICT (run_id,call_id) DO NOTHING`,
+        [
+          lease.run.id,
+          event.callId,
+          event.logicalStepId,
+          reservationId,
+          lease.fence,
+          event.routeKey,
+          event.phase,
+          Math.max(0, Math.trunc(event.requestBytes)),
+          Math.max(0, Math.trunc(event.predictedInput)),
+          Math.max(0, Math.trunc(event.outputLimit)),
+          safeReserved,
+          event.pricingVersion ?? null,
+        ],
+      );
+    });
+  }
+
+  /**
+   * Idempotently settles a usage attempt. `known` and `released` are terminal;
+   * `uncertain` may transition once to `known` during reconciliation.
+   */
+  async settleUsageAttempt(
+    runId: string,
+    callId: string,
+    update: {
+      status: "known" | "uncertain" | "released";
+      measuredInput?: number | null;
+      ordinary?: number | null;
+      read?: number | null;
+      write?: number | null;
+      generated?: number | null;
+      costMicros?: string | null;
+      pricingVersion?: string | null;
+    },
+  ): Promise<void> {
+    const safeCost =
+      update.costMicros !== null &&
+      update.costMicros !== undefined &&
+      /^\d+$/.test(update.costMicros)
+        ? update.costMicros
+        : null;
+    const allowedFrom =
+      update.status === "known"
+        ? `status IN ('reserved','sent','uncertain')`
+        : `status IN ('reserved','sent')`;
+    await this.pool.query(
+      `UPDATE strivon.usage_attempt
+       SET status=$3,
+           measured_input=COALESCE($4, measured_input),
+           ordinary_tokens=COALESCE($5, ordinary_tokens),
+           cache_read_tokens=COALESCE($6, cache_read_tokens),
+           cache_write_tokens=COALESCE($7, cache_write_tokens),
+           generated_tokens=COALESCE($8, generated_tokens),
+           cost_micros=COALESCE($9::bigint, cost_micros),
+           pricing_version=COALESCE($10, pricing_version),
+           settled_at=clock_timestamp()
+       WHERE run_id=$1 AND call_id=$2 AND ${allowedFrom}`,
+      [
+        runId,
+        callId,
+        update.status,
+        update.measuredInput ?? null,
+        update.ordinary ?? null,
+        update.read ?? null,
+        update.write ?? null,
+        update.generated ?? null,
+        safeCost,
+        update.pricingVersion ?? null,
+      ],
+    );
+  }
+
+  /** Summarizes durable attempt counts and integer microdollar totals for a run. */
+  async loadRunUsageJournalSummary(runId: string): Promise<{
+    attemptCount: number;
+    knownMicros: string;
+    uncertainHoldMicros: string;
+  }> {
+    const result = await this.pool.query<{
+      attempt_count: string;
+      known_micros: string;
+      uncertain_hold_micros: string;
+    }>(
+      `SELECT
+         count(*)::text AS attempt_count,
+         COALESCE(sum(CASE WHEN status='known' THEN COALESCE(cost_micros, reserved_micros) ELSE 0 END), 0)::text AS known_micros,
+         COALESCE(sum(CASE WHEN status IN ('sent','uncertain') THEN reserved_micros ELSE 0 END), 0)::text AS uncertain_hold_micros
+       FROM strivon.usage_attempt
+       WHERE run_id=$1`,
+      [runId],
+    );
+    const row = result.rows[0];
+    return {
+      attemptCount: Number(row?.attempt_count ?? 0),
+      knownMicros: row?.known_micros ?? "0",
+      uncertainHoldMicros: row?.uncertain_hold_micros ?? "0",
+    };
+  }
+
   /** Persists a bounded, redacted turn/tool/verifier trace event for the Console timeline. */
   async recordRunEvent(
     runId: string,
@@ -1276,15 +1393,35 @@ async function queryMonthlySpentUsd(
   const costExpr = `CASE WHEN (r.output->'usage'->>'costUsd') ~ '^[0-9]+(\\.[0-9]+)?$'
     THEN (r.output->'usage'->>'costUsd')::numeric ELSE 0 END`;
   const monthStart = `date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
-  const monthFilter = `r.source_host='github.com' AND r.status='completed' AND r.queued_at >= ${monthStart}`;
+  const journalSumForRun = `(SELECT COALESCE(sum(
+      CASE
+        WHEN ua.status = 'known' THEN COALESCE(ua.cost_micros, ua.reserved_micros)
+        WHEN ua.status IN ('sent', 'uncertain') THEN ua.reserved_micros
+        ELSE 0
+      END
+    ), 0) / 1000000.0 FROM strivon.usage_attempt ua WHERE ua.run_id = r.id)`;
+  const journalSumForReservation = `(SELECT COALESCE(sum(
+      CASE
+        WHEN ua.status = 'known' THEN COALESCE(ua.cost_micros, ua.reserved_micros)
+        WHEN ua.status IN ('sent', 'uncertain') THEN ua.reserved_micros
+        ELSE 0
+      END
+    ), 0) / 1000000.0 FROM strivon.usage_attempt ua WHERE ua.reservation_id = b.id)`;
+  const runBranchExpr = `CASE
+      WHEN EXISTS (SELECT 1 FROM strivon.usage_attempt ua WHERE ua.run_id = r.id)
+        THEN ${journalSumForRun}
+      WHEN r.status = 'completed' THEN ${costExpr}
+      ELSE 0
+    END`;
+  const monthFilter = `r.source_host='github.com' AND r.queued_at >= ${monthStart}`;
   const completedQuery = scope.usingRepoBudget
     ? client.query<{ spent: string }>(
-        `SELECT COALESCE(sum(${costExpr}),0)::text AS spent FROM strivon.review_run r
+        `SELECT COALESCE(sum(${runBranchExpr}),0)::text AS spent FROM strivon.review_run r
          WHERE r.installation_id=$1 AND r.owner=$2 AND r.repository=$3 AND ${monthFilter}`,
         [scope.installationId, scope.owner, scope.repository],
       )
     : client.query<{ spent: string }>(
-        `SELECT COALESCE(sum(${costExpr}),0)::text AS spent FROM strivon.review_run r
+        `SELECT COALESCE(sum(${runBranchExpr}),0)::text AS spent FROM strivon.review_run r
          JOIN strivon.console_repository cr ON cr.org_id=$1 AND cr.installation_id=r.installation_id
            AND cr.owner=r.owner AND cr.name=r.repository
          WHERE ${monthFilter}`,
@@ -1300,6 +1437,12 @@ async function queryMonthlySpentUsd(
   const reserved = await client.query<{ spent: string }>(
     `SELECT COALESCE(sum(
        CASE
+         WHEN EXISTS (SELECT 1 FROM strivon.usage_attempt ua WHERE ua.run_id = r.id) THEN
+           CASE
+             WHEN b.status='reserved' AND b.expires_at > clock_timestamp() AND r.queued_at >= ${monthStart}
+               THEN GREATEST(0, b.reserved_usd - ${journalSumForReservation})
+             ELSE 0
+           END
          WHEN b.status='reserved' AND b.expires_at > clock_timestamp() THEN b.reserved_usd
          WHEN b.status='settled' AND r.status <> 'completed' AND b.created_at >= ${monthStart}
            THEN COALESCE(b.actual_usd, b.reserved_usd)

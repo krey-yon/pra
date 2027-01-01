@@ -357,6 +357,35 @@ async function performRun(
           save: (checkpoint) => store.saveBundleCheckpoint!(lease, checkpoint).catch(() => {}),
         };
       }
+      if (store.recordUsageAttemptSent && store.settleUsageAttempt) {
+        snapshot.usageJournal = {
+          onBeforeSend: (event, reservedMicros) =>
+            store
+              .recordUsageAttemptSent!(lease, reservationId ?? null, event, reservedMicros)
+              .catch(() => {}),
+          onSettled: (event) => {
+            if (
+              event.status !== "known" &&
+              event.status !== "uncertain" &&
+              event.status !== "released"
+            ) {
+              return;
+            }
+            return store
+              .settleUsageAttempt!(event.runId || run.id, event.callId, {
+                status: event.status,
+                measuredInput: event.measuredInput,
+                ordinary: event.ordinary,
+                read: event.read,
+                write: event.write,
+                generated: event.generated,
+                costMicros: event.costMicros,
+                pricingVersion: event.pricingVersion ?? null,
+              })
+              .catch(() => {});
+          },
+        };
+      }
       try {
         generated = await deps.generation.generate(run, snapshot, signal);
       } catch (error) {
@@ -370,7 +399,12 @@ async function performRun(
         throw error;
       }
       if (reservationId) {
-        await store.settleBudget?.(reservationId, generated.usage?.costUsd ?? 0).catch(() => {});
+        // Never treat unknown pricing (null) as $0.00; preserve the conservative reserve.
+        const settleUsd =
+          generated.incrementalCostUsd !== undefined
+            ? generated.incrementalCostUsd
+            : (generated.usage?.costUsd ?? null);
+        await store.settleBudget?.(reservationId, settleUsd).catch(() => {});
       }
       emitStage("generation", generationStartedAt, {
         findings: generated.findings.length,

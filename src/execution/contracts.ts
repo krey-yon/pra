@@ -1,4 +1,5 @@
 import type { CheckpointEvidenceManifest } from "../runtime/evidence-receipts.ts";
+import type { UsageEvent, UsageJournalSink } from "../runtime/usage-observer.ts";
 export type Command = "review" | "describe" | "ask" | "diagram" | "checks";
 export type RunStatus =
   | "queued"
@@ -138,6 +139,8 @@ export type GeneratedOutput = {
   observations?: Finding[];
   partial: boolean;
   usage: ModelUsage | null;
+  /** Newly incurred spend for this invocation excluding replayed checkpoints; null if rate unknown. */
+  incrementalCostUsd?: number | null;
   verificationStatus?: "applied" | "degraded" | "skipped";
   degradedVerification?: boolean;
   annotationFindings?: Finding[];
@@ -399,6 +402,7 @@ export type Snapshot = {
   memory?: PrMemoryContext;
   repoTools?: RepoToolGateway;
   checkpoints?: BundleCheckpointStore;
+  usageJournal?: UsageJournalSink;
   externalAlerts?: ExternalStaticAlert[];
   trace?: (event: string, payload: Record<string, unknown>) => void;
 };
@@ -447,6 +451,7 @@ export type CheckRunOutcome = {
   summary: string;
   annotations?: CheckAnnotation[];
 };
+export type { UsageEvent, UsageJournalSink };
 export interface ScmGateway {
   snapshot(run: Run, signal: AbortSignal): Promise<Snapshot>;
   canExecute(run: Run, signal: AbortSignal): Promise<boolean>;

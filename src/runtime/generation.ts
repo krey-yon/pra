@@ -365,6 +365,7 @@ export function createGeneration(
         observeCompletion(fn, {
           calibrator,
           onEvent: options.onUsageEvent,
+          journal: snapshot.usageJournal,
           defaultRunId: run.id,
           defaultPhase,
         });
