@@ -3,7 +3,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrations.ts";
 import { acceptWebhookDelivery } from "../db/webhook-inbox.ts";
-import type { GeneratedOutput, RunInput, RunLease } from "./contracts.ts";
+import type { BundleCheckpoint, GeneratedOutput, RunInput, RunLease } from "./contracts.ts";
 import { PublicationRejected } from "./publication-error.ts";
 import { ExecutionStore } from "./store.ts";
 
@@ -791,6 +791,83 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     await store.releaseBudget(smallRes.reservationId!);
     const afterRelease = await store.checkBudgetCap(nextLease.run);
     expect(afterRelease).toMatchObject({ allowed: true, spentUsd: 0.25, limitUsd: 0.4 });
+  });
+
+  test("bundle checkpoints round-trip ordered, isolate stale heads, upsert idempotently, and enforce leases", async () => {
+    const id = await run(fixture("checkpoint-run"));
+    const first = await claim(id);
+    const cp1: BundleCheckpoint = {
+      bundleIndex: 1,
+      headSha: "sha-a",
+      bundleKey: "bundle-1",
+      body: "Second bundle",
+      findings: [
+        {
+          path: "src/b.ts",
+          line: 12,
+          body: "Check null",
+          severity: "medium",
+        },
+      ],
+      partial: false,
+      usage: {
+        provider: "anthropic",
+        model: "claude",
+        resolvedModel: "claude-sonnet",
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        costUsd: 0.01,
+      },
+      toolEvidence: ["read src/b.ts:1-20"],
+    };
+    const cp0: BundleCheckpoint = {
+      bundleIndex: 0,
+      headSha: "sha-a",
+      bundleKey: "bundle-0",
+      body: "First bundle",
+      findings: [],
+      partial: true,
+      usage: null,
+      toolEvidence: [],
+    };
+
+    await store.saveBundleCheckpoint(first, cp1);
+    await store.saveBundleCheckpoint(first, cp0);
+
+    // Round-trip returns ordered by bundleIndex ASC.
+    expect(await store.loadBundleCheckpoints(id, "sha-a")).toEqual([cp0, cp1]);
+
+    // Stale/different headSha returns [].
+    expect(await store.loadBundleCheckpoints(id, "sha-other")).toEqual([]);
+
+    // Upsert idempotency on same (run_id, bundle_index).
+    const cp0Updated: BundleCheckpoint = {
+      ...cp0,
+      bundleKey: "bundle-0-v2",
+      body: "First bundle updated",
+      partial: false,
+    };
+    await store.saveBundleCheckpoint(first, cp0Updated);
+    expect(await store.loadBundleCheckpoints(id, "sha-a")).toEqual([cp0Updated, cp1]);
+
+    // Oversized checkpoint rejected before persisting.
+    await expect(
+      store.saveBundleCheckpoint(first, {
+        ...cp0,
+        body: "x".repeat(256_001),
+      }),
+    ).rejects.toMatchObject({ code: "invalid_checkpoint" });
+
+    // Lost-lease rejection.
+    await pool.query(
+      "UPDATE strivon.review_run SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+      [id],
+    );
+    await expect(store.saveBundleCheckpoint(first, cp0)).rejects.toMatchObject({
+      code: "lease_lost",
+    });
   });
 });
 const output: GeneratedOutput = {

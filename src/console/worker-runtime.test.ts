@@ -108,11 +108,11 @@ const dummySnapshot: Snapshot = {
   trustedInstructions: "",
 };
 
-test("createDatabaseRuntime forwards publishCheckRun for in_progress and completed states", async () => {
+test("createDatabaseRuntime forwards publishCheckRun and returns checkRunId for in_progress and completed states", async () => {
   const key = randomBytes(32).toString("hex");
   const pool = makeMockPool({ key, orgId: "org-1", enabled: true });
   const publishCheckRun = vi.fn<NonNullable<RuntimeDependencies["scm"]["publishCheckRun"]>>(
-    async () => {},
+    async () => "check-run-42",
   );
   const runtime = createDatabaseRuntime(pool, key, () => ({
     generation: { generate: async () => ({ body: "ok", findings: [], partial: false, usage: null }) },
@@ -136,12 +136,62 @@ test("createDatabaseRuntime forwards publishCheckRun for in_progress and complet
     summary: "Strivon review completed.",
   };
 
-  await runtime.scm.publishCheckRun!(run, "in_progress", undefined, signal);
-  await runtime.scm.publishCheckRun!(run, "completed", outcome, signal);
+  await expect(runtime.scm.publishCheckRun!(run, "in_progress", undefined, signal)).resolves.toBe(
+    "check-run-42",
+  );
+  await expect(runtime.scm.publishCheckRun!(run, "completed", outcome, signal)).resolves.toBe(
+    "check-run-42",
+  );
 
   expect(publishCheckRun).toHaveBeenCalledTimes(2);
   expect(publishCheckRun).toHaveBeenNthCalledWith(1, run, "in_progress", undefined, signal);
   expect(publishCheckRun).toHaveBeenNthCalledWith(2, run, "completed", outcome, signal);
+});
+
+test("createDatabaseRuntime forwards dismissReview and skips when repository is disabled", async () => {
+  const key = randomBytes(32).toString("hex");
+  const enabledPool = makeMockPool({ key, orgId: "org-1", enabled: true });
+  const dismissReview = vi.fn<NonNullable<RuntimeDependencies["scm"]["dismissReview"]>>(
+    async () => {},
+  );
+  const runtime = createDatabaseRuntime(enabledPool, key, () => ({
+    generation: { generate: async () => ({ body: "ok", findings: [], partial: false, usage: null }) },
+    scm: {
+      snapshot: async () => dummySnapshot,
+      canExecute: async () => true,
+      currentHead: async () => ({ headSha: "head-sha", open: true, isFork: false }),
+      publish: async () => "remote-id",
+      reconcile: async () => ({ kind: "absent" }),
+      dismissReview,
+    },
+  }));
+
+  const run = makeRun();
+  const signal = AbortSignal.timeout(1000);
+  await runtime.scm.dismissReview!(run, "review-99", "Superseded by newer review", signal);
+  expect(dismissReview).toHaveBeenCalledTimes(1);
+  expect(dismissReview).toHaveBeenCalledWith(run, "review-99", "Superseded by newer review", signal);
+
+  const disabledPool = makeMockPool({ key, orgId: "org-1", enabled: false });
+  const disabledDismiss = vi.fn<NonNullable<RuntimeDependencies["scm"]["dismissReview"]>>(
+    async () => {},
+  );
+  const disabledRuntime = createDatabaseRuntime(disabledPool, key, () => ({
+    generation: { generate: async () => ({ body: "ok", findings: [], partial: false, usage: null }) },
+    scm: {
+      snapshot: async () => dummySnapshot,
+      canExecute: async () => true,
+      currentHead: async () => ({ headSha: "head-sha", open: true, isFork: false }),
+      publish: async () => "remote-id",
+      reconcile: async () => ({ kind: "absent" }),
+      dismissReview: disabledDismiss,
+    },
+  }));
+
+  await expect(
+    disabledRuntime.scm.dismissReview!(run, "review-99", "Superseded by newer review", signal),
+  ).resolves.toBeUndefined();
+  expect(disabledDismiss).not.toHaveBeenCalled();
 });
 
 test("createDatabaseRuntime does not forward publishCheckRun when repository is disabled", async () => {

@@ -4,6 +4,7 @@ import { AppError } from "../errors/app-error.ts";
 import { inTransaction } from "../db/transaction.ts";
 import type {
   BudgetReservation,
+  BundleCheckpoint,
   GeneratedOutput,
   OutboxClaim,
   Publication,
@@ -466,6 +467,71 @@ export class ExecutionStore {
     );
     lease.run.output = output;
     lease.run.status = "prepared";
+  }
+
+  async loadBundleCheckpoints(runId: string, headSha: string): Promise<BundleCheckpoint[]> {
+    const result = await this.pool.query<{
+      bundle_index: number;
+      head_sha: string;
+      bundle_key: string;
+      result: unknown;
+    }>(
+      `SELECT bundle_index,head_sha,bundle_key,result
+       FROM strivon.review_bundle_checkpoint
+       WHERE run_id=$1 AND head_sha=$2
+       ORDER BY bundle_index ASC`,
+      [runId, headSha],
+    );
+    return result.rows.map((row) => {
+      const data =
+        row.result && typeof row.result === "object" && !Array.isArray(row.result)
+          ? (row.result as Record<string, unknown>)
+          : {};
+      return {
+        bundleIndex: Number(row.bundle_index),
+        headSha: row.head_sha,
+        bundleKey: row.bundle_key,
+        body: typeof data.body === "string" ? data.body : "",
+        findings: Array.isArray(data.findings)
+          ? (data.findings as BundleCheckpoint["findings"])
+          : [],
+        partial: Boolean(data.partial),
+        usage:
+          data.usage && typeof data.usage === "object" && !Array.isArray(data.usage)
+            ? (data.usage as BundleCheckpoint["usage"])
+            : null,
+        toolEvidence: Array.isArray(data.toolEvidence)
+          ? data.toolEvidence.filter((entry): entry is string => typeof entry === "string")
+          : [],
+      };
+    });
+  }
+
+  async saveBundleCheckpoint(lease: RunLease, checkpoint: BundleCheckpoint): Promise<void> {
+    const payload = JSON.stringify({
+      body: checkpoint.body,
+      findings: checkpoint.findings,
+      partial: checkpoint.partial,
+      usage: checkpoint.usage,
+      toolEvidence: checkpoint.toolEvidence,
+    });
+    if (Buffer.byteLength(payload, "utf8") > 256_000) {
+      throw new AppError("invalid_checkpoint", "bundle checkpoint exceeds size limit");
+    }
+    await inTransaction(this.pool, async (client) => {
+      await requireLease(client, lease);
+      await client.query(
+        `INSERT INTO strivon.review_bundle_checkpoint
+         (run_id,bundle_index,head_sha,bundle_key,result,created_at)
+         VALUES ($1,$2,$3,$4,$5::jsonb,clock_timestamp())
+         ON CONFLICT (run_id,bundle_index) DO UPDATE
+           SET head_sha=EXCLUDED.head_sha,
+               bundle_key=EXCLUDED.bundle_key,
+               result=EXCLUDED.result,
+               created_at=clock_timestamp()`,
+        [lease.run.id, checkpoint.bundleIndex, checkpoint.headSha, checkpoint.bundleKey, payload],
+      );
+    });
   }
 
   async finish(

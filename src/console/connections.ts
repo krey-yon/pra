@@ -767,6 +767,7 @@ export type ManagedGenerationOptions = {
   fallbackConnections?: ModelConfig[];
   contextFallbackConnection?: ModelConfig;
   utilityModel?: ModelConfig;
+  judgeModel?: ModelConfig;
   initialCooldowns?: Record<string, number>;
   onConnectionFailure?: (connection: ModelConfig, error: unknown) => void | Promise<void>;
   onConnectionSuccess?: (connection: ModelConfig) => void | Promise<void>;
@@ -982,13 +983,20 @@ export function createManagedGeneration(
   const utilityCompletion = options.utilityModel
     ? makeRouter(options.utilityModel, options.fallbackConnections ?? [], undefined)
     : undefined;
+  const judgeConnection = options.judgeModel ? getConnection(options.judgeModel) : undefined;
   const generationOptions: {
     utilityModelConfig?: ModelConfig;
     utilityComplete?: Completion;
+    judgeModelConfig?: ModelConfig;
+    judgeComplete?: Completion;
   } = {};
   if (options.utilityModel && utilityCompletion) {
     generationOptions.utilityModelConfig = options.utilityModel;
     generationOptions.utilityComplete = utilityCompletion;
+  }
+  if (judgeConnection) {
+    generationOptions.judgeModelConfig = judgeConnection.config;
+    generationOptions.judgeComplete = (_m, ctx, opts) => invoke(judgeConnection, ctx, opts);
   }
   return createGeneration(input, primaryCompletion, generationOptions);
 }

@@ -28,6 +28,7 @@ const migrationFiles = [
   "0021_reconciliation_schedule.sql",
   "0022_run_starts.sql",
   "0023_check_run_and_budget_reservations.sql",
+  "0024_bundle_checkpoints.sql",
 ] as const;
 const migrationLock = "736498237401";
 
@@ -105,6 +106,7 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     await pool.query("SELECT id FROM strivon.outbox_message LIMIT 0");
     await pool.query("SELECT id,check_run_id FROM strivon.review_run LIMIT 0");
     await pool.query("SELECT id FROM strivon.budget_reservation LIMIT 0");
+    await pool.query("SELECT run_id,bundle_index FROM strivon.review_bundle_checkpoint LIMIT 0");
     await pool.query("SELECT id FROM strivon.publication_intent LIMIT 0");
     await pool.query("SELECT id FROM strivon.console_user LIMIT 0");
     await pool.query("SELECT org_id FROM strivon.app_configuration LIMIT 0");

@@ -49,16 +49,26 @@ export function createDatabaseRuntime(
         void store.recordConnectionSuccess(settings.orgId, config).catch(() => {});
       },
     };
+    const judgeCandidates = [
+      ...fallbackConnections,
+      ...(utilityModel ? [utilityModel] : []),
+    ];
+    const judgeModel = selectJudgeModel(settings.model!, judgeCandidates);
     const managed = createManagedGeneration(settings.model!, {
       fallbackConnections,
       contextFallbackConnection: contextModel,
       ...(utilityModel ? { utilityModel } : {}),
+      ...(judgeModel ? { judgeModel } : {}),
       initialCooldowns,
       ...callbacks,
     });
+    const contextJudgeModel = contextModel
+      ? selectJudgeModel(contextModel, judgeCandidates)
+      : undefined;
     const contextManaged = contextModel
       ? createManagedGeneration(contextModel, {
           ...(utilityModel ? { utilityModel } : {}),
+          ...(contextJudgeModel ? { judgeModel: contextJudgeModel } : {}),
           initialCooldowns: Object.fromEntries(
             Object.entries(initialCooldowns).filter(
               ([keyName]) => keyName === connectionKey(contextModel),
@@ -207,7 +217,15 @@ export function createDatabaseRuntime(
         (await resolve(run)).scm.reconcile(run, marker, signal),
       publishCheckRun: async (run, status, outcome, signal) => {
         try {
-          await (await resolve(run)).scm.publishCheckRun?.(run, status, outcome, signal);
+          return await (await resolve(run)).scm.publishCheckRun?.(run, status, outcome, signal);
+        } catch (error) {
+          if (isUnavailableRuntimeError(error)) return;
+          throw error;
+        }
+      },
+      dismissReview: async (run, reviewId, message, signal) => {
+        try {
+          await (await resolve(run)).scm.dismissReview?.(run, reviewId, message, signal);
         } catch (error) {
           if (isUnavailableRuntimeError(error)) return;
           throw error;
@@ -240,4 +258,31 @@ function isUnavailableRuntimeError(error: unknown): boolean {
     error instanceof AppError &&
     ["repository_disabled", "setup_incomplete"].includes(error.code)
   );
+}
+
+function inferFamily(config: ModelConfig): string {
+  const hint = `${config.provider} ${config.modelId}`.toLowerCase();
+  if (hint.includes("claude") || hint.includes("anthropic")) return "anthropic";
+  if (
+    hint.includes("openai") ||
+    /\b(gpt|o1|o3|o4|codex)\b/.test(hint) ||
+    hint.includes("gpt-")
+  ) {
+    return "openai";
+  }
+  if (hint.includes("gemini") || hint.includes("google")) return "google";
+  if (hint.includes("deepseek")) return "deepseek";
+  if (hint.includes("qwen")) return "qwen";
+  if (hint.includes("llama") || hint.includes("meta")) return "meta";
+  if (hint.includes("mistral")) return "mistral";
+  if (hint.includes("grok") || hint.includes("xai")) return "xai";
+  return config.provider.toLowerCase();
+}
+
+function selectJudgeModel(
+  primary: ModelConfig,
+  candidates: readonly ModelConfig[],
+): ModelConfig | undefined {
+  const primaryFamily = inferFamily(primary);
+  return candidates.find((candidate) => inferFamily(candidate) !== primaryFamily);
 }
