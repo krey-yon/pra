@@ -33,7 +33,9 @@ import { permuteFilesForPass, runConsensusPasses } from "./consensus.ts";
 import { generatePrDiagram } from "./diagram/generator.ts";
 import {
   buildBundlePlan,
+  buildInitialShadowComparison,
   computePlanCoverage,
+  finalizeShadowComparison,
   ProviderSemaphore,
   rankPendingCandidates,
   resolveEffectiveSchedulerConfig,
@@ -1102,17 +1104,54 @@ async function generateReview(options: {
       };
     }
   } else {
+    const shouldShadowCompare = effectiveScheduler.mode === "shadow" && bundlePlan.candidates.length > 1;
+    const preRestoredByIndex = new Map<number, BundleRunResult>();
+    if (shouldShadowCompare) {
+      for (let i = 0; i < bundleSpecs.length; i++) {
+        const spec = bundleSpecs[i]!;
+        const bundleKey = computeBundleKey(spec.bundleFiles);
+        const snapshotContentId =
+          snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
+        const restored = await tryRestoreBundleCheckpoint(spec, bundleKey, snapshotContentId);
+        if (restored) preRestoredByIndex.set(spec.planIndex, restored);
+      }
+    }
+    const priorUsedMicros =
+      snapshot.priorUsageMicros && /^\d+$/.test(snapshot.priorUsageMicros)
+        ? BigInt(snapshot.priorUsageMicros)
+        : 0n;
+    const shadowSnapshot = shouldShadowCompare
+      ? buildInitialShadowComparison({
+          plan: bundlePlan,
+          restoredPlanIndexes: [...preRestoredByIndex.keys()],
+          priorUsedMicros,
+          remainingMs: runBudget.remainingMs(),
+          scheduler: effectiveScheduler,
+          legacyMaxBundles: 4,
+        })
+      : null;
+    const shadowStartMs = performance.now();
+    const shadowAttemptedIds: string[] = [];
+    const shadowCompletedIds: string[] = [];
+    let shadowSpentMicros = priorUsedMicros;
+
     for (let i = 0; i < bundleSpecs.length; i++) {
       const spec = bundleSpecs[i]!;
       const bundleKey = computeBundleKey(spec.bundleFiles);
       const snapshotContentId =
         snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
-      let result = await tryRestoreBundleCheckpoint(spec, bundleKey, snapshotContentId);
+      let result = shouldShadowCompare
+        ? (preRestoredByIndex.get(spec.planIndex) ?? null)
+        : await tryRestoreBundleCheckpoint(spec, bundleKey, snapshotContentId);
       let fromCheckpoint = result !== null;
       if (!result) {
+        shadowAttemptedIds.push(String(spec.planIndex));
         result = await runAndPersistBundle(spec, bundleKey, snapshotContentId);
         fromCheckpoint = false;
+        const incMicros = usdToMicros(result.usage?.costUsd);
+        if (incMicros !== null) shadowSpentMicros += BigInt(incMicros);
       }
+      shadowCompletedIds.push(String(spec.planIndex));
       totalUsage = addUsage(totalUsage, result.usage);
       if (fromCheckpoint) {
         usedCachedCheckpoint = true;
@@ -1126,44 +1165,34 @@ async function generateReview(options: {
       bundleSummaries.push(result.body);
       rawFindings.push(...result.findings);
     }
-  }
 
-  if (effectiveScheduler.mode === "shadow" && bundlePlan.candidates.length > 1) {
-    const ranked = rankPendingCandidates(bundlePlan.candidates);
-    const spendable =
-      effectiveScheduler.maxRunMicros !== null
-        ? BigInt(effectiveScheduler.maxRunMicros) > BigInt(effectiveScheduler.finalReserveMicros)
-          ? BigInt(effectiveScheduler.maxRunMicros) - BigInt(effectiveScheduler.finalReserveMicros)
-          : 0n
-        : null;
-    const shadowDecision = selectCandidates(
-      ranked.map((candidate) => ({
-        id: String(candidate.planIndex),
-        reserveMicros: candidate.reserveMicros,
-        predictedMs: candidate.predictedMs,
-        priority: candidate.priority,
-      })),
-      {
-        spendableMicros: spendable,
-        workTimeMs: Math.max(0, runBudget.remainingMs() - effectiveScheduler.finalReserveMs),
-        maxBundles: effectiveScheduler.maxBundles,
-      },
-    );
-    const deferredByReason: Partial<Record<SkipReason, number>> = {};
-    for (const gap of shadowDecision.gaps) {
-      deferredByReason[gap.reason] = (deferredByReason[gap.reason] ?? 0) + 1;
+    if (shadowSnapshot) {
+      const shadowReport = finalizeShadowComparison(shadowSnapshot, {
+        attemptedIds: shadowAttemptedIds,
+        completedIds: shadowCompletedIds,
+        elapsedMs: performance.now() - shadowStartMs,
+        spentMicros: shadowSpentMicros,
+      });
+      const coverage = computePlanCoverage(bundlePlan, deliveredRunReceipts);
+      emitTrace(snapshot.trace, "stage_completed", {
+        stage: "scheduling",
+        mode: "shadow",
+        candidates: bundlePlan.candidates.length,
+        wouldAdmit: shadowReport.projected.schedulerAdmittedIds.length,
+        legacyWouldAdmit: shadowReport.projected.legacyAdmittedIds.length,
+        pending: shadowReport.projected.pendingIds.length,
+        restored: shadowReport.projected.restoredIds.length,
+        initialRemainingMs: shadowReport.projected.initialRemainingMs,
+        attempted: shadowReport.observed.attemptedIds.length,
+        completed: shadowReport.observed.completedIds.length,
+        unexecutedProjected: shadowReport.observed.unexecutedSchedulerAdmittedIds.length,
+        elapsedMs: shadowReport.observed.elapsedMs,
+        spentMicros: shadowReport.observed.spentMicros.toString(),
+        deferredByReason: shadowReport.projected.deferredByReason,
+        remainingMs: Math.round(runBudget.remainingMs()),
+        coverageRatio: coverage.coverageRatio,
+      });
     }
-    const coverage = computePlanCoverage(bundlePlan, deliveredRunReceipts);
-    emitTrace(snapshot.trace, "stage_completed", {
-      stage: "scheduling",
-      mode: "shadow",
-      candidates: bundlePlan.candidates.length,
-      wouldAdmit: shadowDecision.accepted.length,
-      attempted: bundleSpecs.length,
-      deferredByReason,
-      remainingMs: Math.round(runBudget.remainingMs()),
-      coverageRatio: coverage.coverageRatio,
-    });
   }
 
   const jointReviewMode: JointReviewMode = options.jointReviewMode ?? "observe";

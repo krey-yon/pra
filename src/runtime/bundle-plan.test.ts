@@ -3,7 +3,9 @@ import { describe, expect, test } from "vitest";
 import type { SnapshotFile } from "../execution/contracts.ts";
 import {
   buildBundlePlan,
+  buildInitialShadowComparison,
   computePlanCoverage,
+  finalizeShadowComparison,
   ProviderSemaphore,
   rankPendingCandidates,
   resolveEffectiveSchedulerConfig,
@@ -233,5 +235,85 @@ describe("bundle-plan pure admission and invariants", () => {
     );
     expect(peak).toBe(2);
     expect(sem.inFlight).toBe(0);
+  });
+
+  test("shadow comparison snapshots initial remaining time, restored items, and prior spend before work (Probe 9)", () => {
+    const fourFiles = Array.from({ length: 4 }, (_, i) => file(`src/m${i}/f.ts`, 4));
+    const plan = buildBundlePlan({
+      files: fourFiles,
+      maxBundleBytes: 100,
+      maxFilesPerBundle: 1,
+      hasTools: true,
+      requiredPasses: 1,
+      baseSha: "b",
+      headSha: "h",
+      modelRoute: "m",
+      promptVersion: "v1",
+      policyHash: "p",
+      predictedBundleMs: () => 10_000,
+      computeBundleKey: keyOf,
+    });
+    const scheduler = resolveEffectiveSchedulerConfig({
+      mode: "shadow",
+      maxBundles: 8,
+      maxRunMicros: null,
+      finalReserveMs: 15_000,
+    });
+    const initial = buildInitialShadowComparison({
+      plan,
+      restoredPlanIndexes: [],
+      priorUsedMicros: 0n,
+      remainingMs: 60_000,
+      scheduler,
+    });
+    expect(initial.schedulerAdmittedIds).toHaveLength(4);
+    expect(initial.initialRemainingMs).toBe(60_000);
+
+    // Even if 40 seconds elapse during execution, projected stays 4 and unexecuted items stay explicit.
+    const report = finalizeShadowComparison(initial, {
+      attemptedIds: ["0", "1"],
+      completedIds: ["0", "1"],
+      elapsedMs: 40_000,
+      spentMicros: 20_000n,
+    });
+    expect(report.projected.schedulerAdmittedIds).toHaveLength(4);
+    expect(report.observed.unexecutedSchedulerAdmittedIds).toEqual(["2", "3"]);
+
+    // Five-group replay with 1 restored checkpoint and priorUsedMicros deducting headroom.
+    const fiveFiles = Array.from({ length: 5 }, (_, i) => file(`src/p${i}/f.ts`, 4));
+    const fivePlan = buildBundlePlan({
+      files: fiveFiles,
+      maxBundleBytes: 100,
+      maxFilesPerBundle: 1,
+      hasTools: true,
+      requiredPasses: 1,
+      baseSha: "b",
+      headSha: "h",
+      modelRoute: "m",
+      promptVersion: "v1",
+      policyHash: "p",
+      modelRates: { input: 2, output: 8, cacheRead: 0, cacheWrite: 0 },
+      maxTokens: 1_000,
+      predictedBundleMs: () => 5_000,
+      computeBundleKey: keyOf,
+    });
+    const pricedScheduler = resolveEffectiveSchedulerConfig({
+      mode: "shadow",
+      maxBundles: 8,
+      maxRunMicros: "100000",
+      finalReserveMicros: "50000",
+      finalReserveMs: 10_000,
+    });
+    const withPrior = buildInitialShadowComparison({
+      plan: fivePlan,
+      restoredPlanIndexes: [0],
+      priorUsedMicros: 45_000n,
+      remainingMs: 60_000,
+      scheduler: pricedScheduler,
+    });
+    expect(withPrior.restoredIds).toEqual(["0"]);
+    expect(withPrior.pendingIds).toEqual(["1", "2", "3", "4"]);
+    expect(withPrior.schedulerAdmittedIds).toEqual([]);
+    expect(withPrior.deferredByReason.budget).toBe(4);
   });
 });

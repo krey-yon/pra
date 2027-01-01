@@ -466,6 +466,119 @@ export function selectCandidates(
   return { accepted, gaps, remainingMicros, remainingMs };
 }
 
+export type ShadowComparisonSnapshot = Readonly<{
+  initialRemainingMs: number;
+  priorUsedMicros: bigint;
+  restoredIds: readonly string[];
+  pendingIds: readonly string[];
+  legacyAdmittedIds: readonly string[];
+  schedulerAdmittedIds: readonly string[];
+  deferredByReason: Partial<Record<SkipReason, number>>;
+}>;
+
+export type ShadowComparisonReport = Readonly<{
+  projected: ShadowComparisonSnapshot;
+  observed: Readonly<{
+    attemptedIds: readonly string[];
+    completedIds: readonly string[];
+    unexecutedSchedulerAdmittedIds: readonly string[];
+    elapsedMs: number;
+    spentMicros: bigint;
+  }>;
+}>;
+
+/**
+ * Snapshots both legacy and scheduler admission decisions on the exact same
+ * pre-dispatch state (pending items, restored checkpoints, prior spend, and clock).
+ */
+export function buildInitialShadowComparison(options: {
+  plan: BundlePlan;
+  restoredPlanIndexes: readonly number[];
+  priorUsedMicros: bigint;
+  remainingMs: number;
+  scheduler: SchedulerConfig;
+  legacyMaxBundles?: number;
+}): ShadowComparisonSnapshot {
+  const restoredSet = new Set(options.restoredPlanIndexes);
+  const restoredIds = options.plan.candidates
+    .filter((c) => restoredSet.has(c.planIndex))
+    .map((c) => String(c.planIndex));
+  const pendingCandidates = options.plan.candidates.filter((c) => !restoredSet.has(c.planIndex));
+  const pendingIds = pendingCandidates.map((c) => String(c.planIndex));
+  const remainingSlots = Math.max(0, options.scheduler.maxBundles - restoredSet.size);
+  const legacyMax = Math.min(options.legacyMaxBundles ?? 4, remainingSlots);
+  const legacyAdmittedIds = pendingIds.slice(0, legacyMax);
+
+  const capMicros =
+    options.scheduler.maxRunMicros !== null ? BigInt(options.scheduler.maxRunMicros) : null;
+  const finalReserveMicros = BigInt(options.scheduler.finalReserveMicros);
+  const spendableMicros =
+    capMicros !== null
+      ? capMicros > options.priorUsedMicros + finalReserveMicros
+        ? capMicros - options.priorUsedMicros - finalReserveMicros
+        : 0n
+      : null;
+  const workTimeMs = Math.max(0, options.remainingMs - options.scheduler.finalReserveMs);
+
+  const ranked = rankPendingCandidates(pendingCandidates);
+  const decision = selectCandidates(
+    ranked.map((candidate) => ({
+      id: String(candidate.planIndex),
+      reserveMicros: candidate.reserveMicros,
+      predictedMs: candidate.predictedMs,
+      priority: candidate.priority,
+    })),
+    {
+      spendableMicros,
+      workTimeMs,
+      maxBundles: remainingSlots,
+    },
+  );
+  const deferredByReason: Partial<Record<SkipReason, number>> = {};
+  for (const gap of decision.gaps) {
+    deferredByReason[gap.reason] = (deferredByReason[gap.reason] ?? 0) + 1;
+  }
+
+  return {
+    initialRemainingMs: Math.max(0, Math.round(options.remainingMs)),
+    priorUsedMicros: options.priorUsedMicros,
+    restoredIds,
+    pendingIds,
+    legacyAdmittedIds,
+    schedulerAdmittedIds: decision.accepted,
+    deferredByReason,
+  };
+}
+
+/**
+ * Pairs projected admission against observed execution without crediting
+ * unexecuted scheduler-projected bundles as completed.
+ */
+export function finalizeShadowComparison(
+  snapshot: ShadowComparisonSnapshot,
+  observed: {
+    attemptedIds: readonly string[];
+    completedIds: readonly string[];
+    elapsedMs: number;
+    spentMicros: bigint;
+  },
+): ShadowComparisonReport {
+  const completedSet = new Set(observed.completedIds);
+  const unexecutedSchedulerAdmittedIds = snapshot.schedulerAdmittedIds.filter(
+    (id) => !completedSet.has(id),
+  );
+  return {
+    projected: snapshot,
+    observed: {
+      attemptedIds: [...observed.attemptedIds],
+      completedIds: [...observed.completedIds],
+      unexecutedSchedulerAdmittedIds,
+      elapsedMs: Math.max(0, Math.round(observed.elapsedMs)),
+      spentMicros: observed.spentMicros,
+    },
+  };
+}
+
 /** Counts distinct eligible changed RIGHT lines covered by completed receipts. */
 export function computePlanCoverage(
   plan: BundlePlan,
