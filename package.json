@@ -28,7 +28,7 @@
     "build": "tsc --noEmit && tsc -p tsconfig.console.json --noEmit && vite build --config vite.console.config.ts",
     "build:console": "vite build --config vite.console.config.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.console.json --noEmit",
-    "lint": "oxlint --deny-warnings --ignore-pattern 'themes/**' --ignore-pattern 'src/themes/**' --ignore-pattern 'src/console/assets/console.js'",
+    "lint": "oxlint --deny-warnings --ignore-pattern 'themes/**' --ignore-pattern 'src/themes/**' --ignore-pattern 'src/console/assets/console.js' src eval scripts dev config vite.console.config.ts vitest.config.ts",
     "fmt": "oxfmt",
     "dev:local": "node dev/boot-local.ts",
     "print:webhook": "node dev/print-public-webhook-url.ts",
