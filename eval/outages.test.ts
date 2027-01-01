@@ -186,9 +186,9 @@ test("six clean-case outages invalidate a full run even with all bug findings co
     expect(outage.result.stdout).not.toContain("Baseline OK");
     const report = readReport(outage.reportPath).specs[0]!;
     expect(report).toMatchObject({
-      valid: false, coverage: { requested: 26, scored: 20, errors: 6, excludedCases: 0 },
+      valid: false, coverage: { requested: 32, scored: 26, errors: 6, excludedCases: 0 },
       metrics: { casesPassed: 14, casesTotal: 14, bootstrap: null },
-      adversarial: { cases: 6, passed: 6 },
+      adversarial: { cases: 12, passed: 12 },
     });
     expect(report.attempts.filter((a) => a.status === "error").map((a) => a.id))
       .toEqual(EVAL_CASES.filter((c) => c.category === "clean_pr").map((c) => c.id));

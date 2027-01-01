@@ -31,7 +31,14 @@ import { createRunBudget } from "../runtime/tools/budget.ts";
 import { windowLines } from "../runtime/tools/lines.ts";
 import { TOOL_LIMITS } from "../runtime/tools/limits.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "../runtime/repo-policy.ts";
-import { parseRuleMarkdown, ruleAppliesToPaths } from "../runtime/rules.ts";
+import {
+  BASE_INSTRUCTION_FILES,
+  SCOPED_RULE_DIRS,
+  parseRuleMarkdown,
+  ruleAppliesToPaths,
+} from "../runtime/rules.ts";
+import { fingerprintFinding } from "../runtime/memory.ts";
+import { resolveGithubApiOrigin } from "../github/api-origin.ts";
 import { renderInlineFindingComment, renderPrComment } from "../runtime/comment-renderer.ts";
 
 const execFileAsync = promisify(execFile);
@@ -517,36 +524,41 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
       }
     }
     let trustedInstructions = "";
-    const pathsToRead = ["AGENTS.md", "CLAUDE.md", ".strivon/rules.md"];
-    for (const path of pathsToRead) {
+    for (const path of BASE_INSTRUCTION_FILES) {
       const content = await textOrNull(readBaseFile(baseSha, options.baseRef ?? "HEAD", path));
       if (content?.trim()) {
         trustedInstructions += `\n[${path}]\n${content.slice(0, 8_000)}`;
       }
     }
-    try {
-      const entriesFs = (
-        await git(["ls-tree", "--name-only", baseSha + ":.strivon/rules"], root)
-      ).split("\n");
-      let budget = 6_000;
-      for (const name of entriesFs.filter((n) => n.endsWith(".md")).slice(0, 20)) {
-        if (budget <= 0) break;
-        const content = await textOrNull(readGitFile(baseSha, ".strivon/rules/" + name));
-        if (!content?.trim()) continue;
-        const rule = parseRuleMarkdown(`.strivon/rules/${name}`, content);
-        if (
-          !ruleAppliesToPaths(
-            rule,
-            allFiles.map((file) => file.path),
+    let ruleBudget = 6_000;
+    for (const { dir, extensions } of SCOPED_RULE_DIRS) {
+      if (ruleBudget <= 0) break;
+      try {
+        const entriesFs = (await git(["ls-tree", "--name-only", `${baseSha}:${dir}`], root)).split(
+          "\n",
+        );
+        const matching = entriesFs
+          .filter((name) => extensions.some((ext) => name.toLowerCase().endsWith(ext)))
+          .slice(0, 20);
+        for (const name of matching) {
+          if (ruleBudget <= 0) break;
+          const content = await textOrNull(readGitFile(baseSha, `${dir}/${name}`));
+          if (!content?.trim()) continue;
+          const rule = parseRuleMarkdown(`${dir}/${name}`, content);
+          if (
+            !ruleAppliesToPaths(
+              rule,
+              allFiles.map((file) => file.path),
+            )
           )
-        )
-          continue;
-        const clipped = rule.body.slice(0, budget);
-        budget -= clipped.length;
-        trustedInstructions += `\n[${rule.path}]\n${clipped}`;
+            continue;
+          const clipped = rule.body.slice(0, ruleBudget);
+          ruleBudget -= clipped.length;
+          trustedInstructions += `\n[${rule.path}]\n${clipped}`;
+        }
+      } catch {
+        // Directory not present on base branch.
       }
-    } catch {
-      // No local rules directory.
     }
     if (repoPolicy.extraInstructions) {
       trustedInstructions += `\n[.strivon.yml]\n${repoPolicy.extraInstructions}`;
@@ -779,6 +791,7 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
           "Set GITHUB_TOKEN, GITHUB_REPOSITORY, and GITHUB_PR_NUMBER to post to GitHub.",
         );
       }
+      const apiOrigin = resolveGithubApiOrigin(env);
       const snapshot = await buildSnapshot();
       const body = renderPrComment({
         run,
@@ -789,58 +802,110 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
         marker,
       });
       const budget = createRunBudget({ deadlineMs: 15_000, maxHttpAttempts: 4 });
-      let response: Response;
+      const headers = {
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.github+json",
+        "content-type": "application/json",
+        "x-github-api-version": "2022-11-28",
+      };
+      const existingFingerprints = new Set<string>();
+      const existingTitleKeys = new Set<string>();
       try {
+        if (budget.reserveHttpAttempt()) {
+          const scopedGet = budget.scoped(5_000, signal);
+          try {
+            const existingRes = await fetchImpl(
+              `${apiOrigin}/repos/${repoSlug}/pulls/${prNumber}/comments?per_page=100`,
+              { method: "GET", redirect: "error", signal: scopedGet.signal, headers },
+            );
+            if (existingRes.ok) {
+              const existing = (await existingRes.json()) as unknown;
+              if (Array.isArray(existing)) {
+                for (const item of existing) {
+                  if (!item || typeof item !== "object") continue;
+                  const rec = item as { path?: unknown; line?: unknown; body?: unknown };
+                  if (typeof rec.body !== "string") continue;
+                  const fpMatch = /<!--\s*strivon:fp:([^\s>]+)\s*-->/.exec(rec.body);
+                  if (fpMatch?.[1]) existingFingerprints.add(fpMatch[1]);
+                  if (typeof rec.path === "string" && typeof rec.line === "number") {
+                    existingTitleKeys.add(`${rec.path}\0${rec.line}\0${rec.body}`);
+                  }
+                }
+              }
+            } else {
+              await existingRes.body?.cancel();
+            }
+          } finally {
+            scopedGet.dispose();
+          }
+        }
+      } catch {
+        // Best-effort dedupe read; continue publishing if existing comments cannot be fetched.
+      }
+      const reviewComments = output.findings.flatMap((finding) => {
+        if (
+          !safeLocalPath(finding.path) ||
+          !Number.isSafeInteger(finding.line) ||
+          finding.line < 1
+        ) {
+          return [];
+        }
+        const fp = fingerprintFinding(finding.path, finding.body);
+        if (existingFingerprints.has(fp)) return [];
+        const title = finding.title?.trim();
+        if (
+          title &&
+          [...existingTitleKeys].some((entry) => {
+            const [p, l, b] = entry.split("\0");
+            return p === finding.path && Number(l) === finding.line && Boolean(b?.includes(title));
+          })
+        ) {
+          return [];
+        }
+        return [
+          {
+            path: finding.path,
+            line: finding.line,
+            side: "RIGHT",
+            ...(typeof finding.startLine === "number" && finding.startLine < finding.line
+              ? { start_line: finding.startLine, start_side: "RIGHT" }
+              : {}),
+            body: `${renderInlineFindingComment({
+              run,
+              finding,
+              headBranch: snapshot.headBranch,
+            })}\n<!-- strivon:fp:${fp} -->`,
+          },
+        ];
+      });
+      const postReview = async (comments: typeof reviewComments): Promise<Response> => {
         if (!budget.reserveHttpAttempt()) {
           throw new AppError("scm_rate_limit", "Local publish HTTP budget exhausted");
         }
         const scoped = budget.scoped(15_000, signal);
         try {
-          response = await fetchImpl(
-            `https://api.github.com/repos/${repoSlug}/pulls/${prNumber}/reviews`,
-            {
-              method: "POST",
-              redirect: "error",
-              signal: scoped.signal,
-              headers: {
-                authorization: `Bearer ${token}`,
-                accept: "application/vnd.github+json",
-                "content-type": "application/json",
-                "x-github-api-version": "2022-11-28",
-              },
-              body: JSON.stringify({
-                commit_id: snapshot.headSha,
-                body,
-                event: "COMMENT",
-                comments: output.findings.flatMap((finding) => {
-                  if (
-                    !safeLocalPath(finding.path) ||
-                    !Number.isSafeInteger(finding.line) ||
-                    finding.line < 1
-                  ) {
-                    return [];
-                  }
-                  return [
-                    {
-                      path: finding.path,
-                      line: finding.line,
-                      side: "RIGHT",
-                      ...(typeof finding.startLine === "number" && finding.startLine < finding.line
-                        ? { start_line: finding.startLine, start_side: "RIGHT" }
-                        : {}),
-                      body: renderInlineFindingComment({
-                        run,
-                        finding,
-                        headBranch: snapshot.headBranch,
-                      }),
-                    },
-                  ];
-                }),
-              }),
-            },
-          );
+          return await fetchImpl(`${apiOrigin}/repos/${repoSlug}/pulls/${prNumber}/reviews`, {
+            method: "POST",
+            redirect: "error",
+            signal: scoped.signal,
+            headers,
+            body: JSON.stringify({
+              commit_id: snapshot.headSha,
+              body,
+              event: "COMMENT",
+              comments,
+            }),
+          });
         } finally {
           scoped.dispose();
+        }
+      };
+      let response: Response;
+      try {
+        response = await postReview(reviewComments);
+        if (response.status === 422 && reviewComments.length > 0) {
+          await response.body?.cancel();
+          response = await postReview([]);
         }
       } finally {
         budget.dispose();

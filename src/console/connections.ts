@@ -19,6 +19,7 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { mintGithubAppJwt } from "../github/auth/github-app-jwt.ts";
+import { resolveGithubApiOrigin } from "../github/api-origin.ts";
 import type { GenerationGateway } from "../execution/contracts.ts";
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
@@ -147,12 +148,23 @@ function model(input: ModelConfig): Model<Api> {
 
 export type PrivateHostEntry = { host: string; port?: string };
 
-/** Hosts explicitly allowlisted by the operator via STRIVON_ALLOW_PRIVATE_MODEL_HOSTS. */
+const LOCAL_MODEL_HOSTS: readonly PrivateHostEntry[] = [
+  { host: "localhost" },
+  { host: "127.0.0.1" },
+  { host: "::1" },
+  { host: "host.docker.internal" },
+];
+
+/** Hosts explicitly allowlisted by the operator via STRIVON_ALLOW_PRIVATE_MODEL_HOSTS or STRIVON_ALLOW_LOCAL_MODELS. */
 export function parsePrivateHostAllowlist(
   env: NodeJS.ProcessEnv = process.env,
 ): PrivateHostEntry[] {
-  const raw = env.STRIVON_ALLOW_PRIVATE_MODEL_HOSTS ?? "";
   const entries: PrivateHostEntry[] = [];
+  const allowLocalRaw = (env.STRIVON_ALLOW_LOCAL_MODELS ?? "").trim().toLowerCase();
+  if (allowLocalRaw === "true" || allowLocalRaw === "1") {
+    entries.push(...LOCAL_MODEL_HOSTS);
+  }
+  const raw = env.STRIVON_ALLOW_PRIVATE_MODEL_HOSTS ?? "";
   for (const token of raw.split(/[,\s]+/)) {
     const cleaned = token.trim().toLowerCase();
     if (!cleaned) continue;
@@ -251,10 +263,18 @@ export async function publicModelEndpoint(
   const allowlist = parsePrivateHostAllowlist(env);
   const privateAllowed = hostAllowlisted(allowlist, host, url.port, url.protocol);
   if (!privateAllowed) {
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host === "host.docker.internal" ||
+      allowedLocalAddress(host)
+    )
+      throw invalid(
+        "Private model endpoints are not enabled by this host. Set STRIVON_ALLOW_LOCAL_MODELS=true (or add the host to STRIVON_ALLOW_PRIVATE_MODEL_HOSTS) and restart.",
+      );
     if (url.protocol !== "https:" || (url.port && url.port !== "443"))
       throw invalid("Model endpoints must use public HTTPS without embedded credentials.");
-    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local"))
-      throw invalid("Private model endpoints are not enabled by this host.");
   } else if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw invalid("Allowlisted private model endpoints must use HTTP or HTTPS.");
   }
@@ -269,7 +289,9 @@ export async function publicModelEndpoint(
       privateAllowed ? !allowedAllowlistedAddress(a.address) : !publicAddress(a.address),
     )
   )
-    throw invalid("Private model endpoints are not enabled by this host.");
+    throw invalid(
+      "Private model endpoints are not enabled by this host. Set STRIVON_ALLOW_LOCAL_MODELS=true (or add the host to STRIVON_ALLOW_PRIVATE_MODEL_HOSTS) and restart.",
+    );
   let ca: Buffer | undefined;
   if (privateAllowed && url.protocol === "https:") {
     const caPath = env.STRIVON_MODEL_CA_BUNDLE_PATH?.trim();
@@ -409,6 +431,7 @@ function pinnedFetch(endpoint: Awaited<ReturnType<typeof publicModelEndpoint>>):
 export function createConnectionServices(
   fetcher: typeof fetch = globalThis.fetch,
 ): ConnectionServices {
+  const githubApiOrigin = resolveGithubApiOrigin();
   async function githubJson(
     path: string,
     token: string,
@@ -418,7 +441,7 @@ export function createConnectionServices(
   ): Promise<unknown> {
     let response: Response;
     try {
-      response = await fetcher(`https://api.github.com${path}`, {
+      response = await fetcher(`${githubApiOrigin}${path}`, {
         method,
         redirect: "error",
         signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),

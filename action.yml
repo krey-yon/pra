@@ -1,5 +1,5 @@
 name: "Strivon Review"
-description: "Run Strivon's PR review engine directly against the local git diff with zero database or webhook infrastructure."
+description: "Run Strivon's PR review engine directly against the local git diff with inline PR comments, SARIF output, and zero database or webhook infrastructure."
 branding:
   icon: "shield"
   color: "orange"
@@ -26,6 +26,58 @@ inputs:
     description: "Custom or local model base URL"
     required: false
     default: ""
+  github-token:
+    description: "GitHub token used to post PR review comments when post-review is true"
+    required: false
+    default: ""
+  post-review:
+    description: "Post inline PR review comments and a summary comment back to the pull request"
+    required: false
+    default: "false"
+  sarif-output:
+    description: "Optional path to write a SARIF 2.1.0 report for GitHub Code Scanning upload"
+    required: false
+    default: ""
+  max-cost-usd:
+    description: "Optional spend ceiling in USD; exits non-zero when known run spend exceeds it"
+    required: false
+    default: ""
+  timeout-seconds:
+    description: "Review timeout in seconds (1..3600)"
+    required: false
+    default: "180"
+  github-api-url:
+    description: "Optional GitHub API origin for GitHub Enterprise Server (defaults to GITHUB_API_URL)"
+    required: false
+    default: ""
+outputs:
+  findings-count:
+    description: "Total findings reported by Strivon"
+    value: ${{ steps.review.outputs.findings-count }}
+  high-count:
+    description: "High-severity findings count"
+    value: ${{ steps.review.outputs.high-count }}
+  medium-count:
+    description: "Medium-severity findings count"
+    value: ${{ steps.review.outputs.medium-count }}
+  low-count:
+    description: "Low-severity findings count"
+    value: ${{ steps.review.outputs.low-count }}
+  verdict:
+    description: "Computed Check Run conclusion (success, failure, action_required, neutral)"
+    value: ${{ steps.review.outputs.verdict }}
+  decision:
+    description: "Computed review decision (approve, request_changes, comment)"
+    value: ${{ steps.review.outputs.decision }}
+  partial:
+    description: "Whether diff or context limits produced a partial review"
+    value: ${{ steps.review.outputs.partial }}
+  cost-usd:
+    description: "Observed run cost in USD when model pricing is known"
+    value: ${{ steps.review.outputs.cost-usd }}
+  sarif-path:
+    description: "Resolved path to the generated SARIF 2.1.0 file, when requested"
+    value: ${{ steps.review.outputs.sarif-path }}
 runs:
   using: "composite"
   steps:
@@ -33,10 +85,18 @@ runs:
       uses: actions/setup-node@v4
       with:
         node-version: "24.22.2"
+    - name: Cache review engine dependencies
+      id: cache-deps
+      uses: actions/cache@v4
+      with:
+        path: ${{ github.action_path }}/node_modules
+        key: ${{ runner.os }}-strivon-node24-${{ hashFiles(format('{0}/package-lock.json', github.action_path)) }}
     - name: Install review engine
+      if: steps.cache-deps.outputs.cache-hit != 'true'
       shell: bash
       run: npm ci --prefix "$GITHUB_ACTION_PATH" --ignore-scripts --omit=dev
     - name: Run Strivon review
+      id: review
       shell: bash
       env:
         BASE_REF: ${{ inputs.base }}
@@ -45,5 +105,33 @@ runs:
         MODEL_ID: ${{ inputs.model-id }}
         MODEL_API_KEY: ${{ inputs.model-api-key }}
         MODEL_BASE_URL: ${{ inputs.model-base-url }}
+        POST_REVIEW: ${{ inputs.post-review }}
+        SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        MAX_COST_USD: ${{ inputs.max-cost-usd }}
+        TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_GITHUB_API_URL: ${{ inputs.github-api-url }}
       run: |
-        node "$GITHUB_ACTION_PATH/src/cli/review.ts" ci --base "$BASE_REF" --fail-on "$FAIL_ON"
+        args=(ci --base "$BASE_REF" --fail-on "$FAIL_ON" --timeout "$TIMEOUT_SECONDS")
+        if [[ -n "$SARIF_OUTPUT" ]]; then
+          args+=(--sarif-out "$SARIF_OUTPUT")
+        fi
+        if [[ -n "$MAX_COST_USD" ]]; then
+          args+=(--max-cost-usd "$MAX_COST_USD")
+        fi
+        if [[ -n "$INPUT_GITHUB_API_URL" ]]; then
+          export GITHUB_API_URL="$INPUT_GITHUB_API_URL"
+        fi
+        if [[ "$POST_REVIEW" == "true" ]]; then
+          if [[ -n "$INPUT_GITHUB_TOKEN" ]]; then
+            export GITHUB_TOKEN="$INPUT_GITHUB_TOKEN"
+          fi
+          if [[ -z "${GITHUB_PR_NUMBER:-}" && -n "${GITHUB_EVENT_PATH:-}" && -f "$GITHUB_EVENT_PATH" ]]; then
+            PR_NUM="$(node -e 'const fs=require("node:fs"); const ev=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,"utf8")); console.log(ev.pull_request?.number ?? "");')"
+            if [[ -n "$PR_NUM" ]]; then
+              export GITHUB_PR_NUMBER="$PR_NUM"
+            fi
+          fi
+          args+=(--post)
+        fi
+        node "$GITHUB_ACTION_PATH/src/cli/review.ts" "${args[@]}"

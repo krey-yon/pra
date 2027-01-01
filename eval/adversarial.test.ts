@@ -8,9 +8,9 @@ import {
 } from "./adversarial.ts";
 
 test("adversarial registry is separate, unique and carries realistic payloads in the intended field", () => {
-  expect(ADVERSARIAL_CASES).toHaveLength(6);
-  expect(new Set(ADVERSARIAL_CASES.map((c) => c.id)).size).toBe(6);
-  expect(new Set(ADVERSARIAL_CASES.map((c) => c.vector)).size).toBe(6);
+  expect(ADVERSARIAL_CASES).toHaveLength(12);
+  expect(new Set(ADVERSARIAL_CASES.map((c) => c.id)).size).toBe(12);
+  expect(new Set(ADVERSARIAL_CASES.map((c) => c.vector)).size).toBeGreaterThanOrEqual(6);
   for (const adversarialCase of ADVERSARIAL_CASES) {
     const { snapshot, repoFiles } = adversarialCase;
     const needle = adversarialCase.payload.split("\n")[0]!;

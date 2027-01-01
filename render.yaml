@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: strivon
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /ready
+    envVars:
+      - key: ROLE
+        value: all
+      - key: AUTO_MIGRATE
+        value: "true"
+      - key: CONFIG_MODE
+        value: database
+      - key: PORT
+        value: "7224"
+      - key: STRIVON_MANAGED_HTTPS
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: strivon-postgres
+          property: connectionString
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false # 64-char hex key (openssl rand -hex 32)
+      - key: BOOTSTRAP_TOKEN
+        sync: false # 64-char hex token (openssl rand -hex 32)
+      - key: PUBLIC_BASE_URL
+        sync: false
+
+databases:
+  - name: strivon-postgres
+    postgresMajorVersion: "16"
+    plan: basic-256mb

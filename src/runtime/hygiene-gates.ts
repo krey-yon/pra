@@ -188,10 +188,116 @@ export function evaluateHygieneGates(
     });
   }
 
+  if (hygiene.checkMigrations === true) {
+    const sqlMigrations = snapshot.files.filter(
+      (file) => file.status !== "removed" && isSqlMigrationPath(file.path),
+    );
+    if (sqlMigrations.length > 0) {
+      const issues = findUnsafeMigrationStatements(sqlMigrations);
+      const passed = issues.length === 0;
+      checks.push({
+        id: "migration_safety",
+        label: "Migration safety",
+        status: passed ? "pass" : "warn",
+        detail: passed
+          ? `Checked ${sqlMigrations.length} SQL migration file(s); no risky locking DDL found`
+          : issues.slice(0, 5).join("; "),
+      });
+    }
+  }
+
   return {
     checks,
     failedCount: checks.filter((c) => c.status === "fail").length,
     warnCount: checks.filter((c) => c.status === "warn").length,
     bypassed,
   };
+}
+
+function isSqlMigrationPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").toLowerCase();
+  if (!normalized.endsWith(".sql")) return false;
+  return (
+    normalized.includes("migrations/") ||
+    normalized.includes("migrate/") ||
+    normalized.includes("/db/") ||
+    normalized.startsWith("db/")
+  );
+}
+
+const SQL_MIGRATION_RULES: readonly { id: string; pattern: RegExp; hint: string }[] = [
+  {
+    id: "create_index_locking",
+    pattern: /\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+CONCURRENTLY\b)/i,
+    hint: "CREATE INDEX without CONCURRENTLY locks writes",
+  },
+  {
+    id: "drop_index_locking",
+    pattern: /\bDROP\s+INDEX\b(?!\s+CONCURRENTLY\b)/i,
+    hint: "DROP INDEX without CONCURRENTLY locks writes",
+  },
+  {
+    id: "drop_table",
+    pattern: /\bDROP\s+TABLE\b/i,
+    hint: "DROP TABLE is destructive",
+  },
+  {
+    id: "drop_column",
+    pattern: /\bALTER\s+TABLE\b[\s\S]{0,120}\bDROP\s+COLUMN\b/i,
+    hint: "DROP COLUMN can break running app instances",
+  },
+  {
+    id: "truncate_table",
+    pattern: /\bTRUNCATE\b/i,
+    hint: "TRUNCATE removes data destructively",
+  },
+  {
+    id: "alter_column_type",
+    pattern: /\bALTER\s+COLUMN\b[\s\S]{0,80}\bTYPE\b/i,
+    hint: "ALTER COLUMN TYPE may rewrite table under lock",
+  },
+  {
+    id: "rename_object",
+    pattern: /\bRENAME\s+(?:COLUMN|TO)\b/i,
+    hint: "RENAME breaks running app queries during rollout",
+  },
+];
+
+function stripSqlLineComments(sql: string): string {
+  return sql.replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ");
+}
+
+function addedLinesFromPatch(patch: string): string {
+  const added: string[] = [];
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      added.push(line.slice(1));
+    }
+  }
+  return added.join("\n");
+}
+
+function findUnsafeMigrationStatements(files: readonly Snapshot["files"][number][]): string[] {
+  const issues: string[] = [];
+  for (const file of files) {
+    const cleaned = stripSqlLineComments(addedLinesFromPatch(file.patch));
+    if (!cleaned.trim()) continue;
+    for (const statement of cleaned.split(";")) {
+      const normalized = statement.replace(/\s+/g, " ").trim();
+      if (!normalized) continue;
+      for (const rule of SQL_MIGRATION_RULES) {
+        if (rule.pattern.test(normalized)) {
+          issues.push(`${file.path}: ${rule.hint}`);
+        }
+      }
+      if (
+        /\bADD\s+COLUMN\b/i.test(normalized) &&
+        /\bNOT\s+NULL\b/i.test(normalized) &&
+        !/\bDEFAULT\b/i.test(normalized)
+      ) {
+        issues.push(`${file.path}: ADD COLUMN NOT NULL without DEFAULT locks/fails on existing rows`);
+      }
+    }
+  }
+  return [...new Set(issues)];
 }

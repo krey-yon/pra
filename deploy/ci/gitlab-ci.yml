@@ -1,0 +1,22 @@
+# Example GitLab CI template running Strivon CLI in merge request pipelines.
+# Configure MODEL_PROVIDER, MODEL_ID, and MODEL_API_KEY in CI/CD variables.
+
+strivon_review:
+  image: node:24-bookworm-slim
+  stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: "0"
+    STRIVON_VERSION: "main"
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+    - git clone --depth 1 --branch "$STRIVON_VERSION" https://github.com/krey-yon/pra.git /opt/strivon
+    - npm ci --prefix /opt/strivon --ignore-scripts --omit=dev
+  script:
+    - node /opt/strivon/src/cli/review.ts ci --cwd "$CI_PROJECT_DIR" --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --fail-on high --sarif-out strivon.sarif --json > strivon-report.json
+  artifacts:
+    when: always
+    paths:
+      - strivon-report.json
+      - strivon.sarif

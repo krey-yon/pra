@@ -8,7 +8,8 @@ import {
   type PromptSidecar,
 } from "./evidence-receipts.ts";
 import { formatSarifAlertsForPrompt } from "./sarif.ts";
-import { neutralizeTagOpeners } from "./tools/render.ts";
+import { redactSecrets } from "../log/redact.ts";
+import { neutralizeTagOpeners, stripInvisibleUnicode } from "./tools/render.ts";
 
 const UNTRUSTED_DATA_BOUNDARY = [
   "SECURITY & DATA BOUNDARY:",
@@ -198,6 +199,12 @@ export function formatContextPrompt(options: {
     });
   }
 
+  const shouldRedactSecrets = snapshot.repoPolicy?.redactSecrets !== false;
+  const sanitizeUntrusted = (value: string): string => {
+    const cleaned = stripInvisibleUnicode(value);
+    return neutralizeTagOpeners(shouldRedactSecrets ? redactSecrets(cleaned) : cleaned);
+  };
+
   const metaLines = [
     `<pr_metadata>`,
     `repository: ${run.owner}/${run.repository}#${run.prNumber}`,
@@ -207,15 +214,15 @@ export function formatContextPrompt(options: {
           `incremental_from_sha: ${snapshot.incrementalFromSha} (reviewing only commits since prior review)`,
         ]
       : []),
-    `title: ${neutralizeTagOpeners(snapshot.title.slice(0, 1_000))}`,
+    `title: ${sanitizeUntrusted(snapshot.title.slice(0, 1_000))}`,
     snapshot.body.trim()
-      ? `description:\n${neutralizeTagOpeners(snapshot.body.slice(0, 4_000))}`
+      ? `description:\n${sanitizeUntrusted(snapshot.body.slice(0, 4_000))}`
       : `description: (empty)`,
     ...(snapshot.commitMessages?.length
       ? [
           `commits:\n${snapshot.commitMessages
             .slice(0, 15)
-            .map((m) => `- ${neutralizeTagOpeners(m)}`)
+            .map((m) => `- ${sanitizeUntrusted(m)}`)
             .join("\n")}`,
         ]
       : []),
@@ -232,14 +239,16 @@ export function formatContextPrompt(options: {
   }
 
   if (snapshot.linkedIssues?.length) {
-    const issueText = snapshot.linkedIssues
-      .slice(0, 2)
-      .map(
-        (issue) =>
-          `### Issue #${issue.number}: ${issue.title}\nstate: ${issue.state ?? "unknown"}\n${issue.body}`,
-      )
-      .join("\n\n")
-      .slice(0, 2_048);
+    const issueText = sanitizeUntrusted(
+      snapshot.linkedIssues
+        .slice(0, 2)
+        .map(
+          (issue) =>
+            `### Issue #${issue.number}: ${issue.title}\nstate: ${issue.state ?? "unknown"}\n${issue.body}`,
+        )
+        .join("\n\n")
+        .slice(0, 2_048),
+    );
     sections.push({
       tier: 1,
       dropOrder: 1,
@@ -278,7 +287,7 @@ export function formatContextPrompt(options: {
   if (snapshot.priorReviewComments?.length) {
     const comments = snapshot.priorReviewComments.slice(-20).map((c) => {
       const loc = c.path ? `${c.path}${c.line ? `:${c.line}` : ""}` : "general";
-      return `- (#${c.id}${c.inReplyToId ? ` reply->#${c.inReplyToId}` : ""}) ${c.author} @ ${loc}: ${c.body.replace(/\s+/g, " ").slice(0, 260)}`;
+      return `- (#${c.id}${c.inReplyToId ? ` reply->#${c.inReplyToId}` : ""}) ${c.author} @ ${loc}: ${sanitizeUntrusted(c.body.replace(/\s+/g, " ").slice(0, 260))}`;
     });
     sections.push({
       tier: 2,
@@ -299,28 +308,31 @@ export function formatContextPrompt(options: {
   }
 
   if (snapshot.ciFailures?.length) {
-    const failures = snapshot.ciFailures
-      .slice(0, 4)
-      .map((failure) => {
-        const parts = [`### Check: ${failure.name} (${failure.conclusion})`];
-        if (failure.title) parts.push(`title: ${failure.title}`);
-        if (failure.summary) parts.push(`summary:\n${failure.summary.slice(0, 1_200)}`);
-        if (failure.annotations?.length) {
-          parts.push(
-            `annotations:\n${failure.annotations
-              .slice(0, 20)
-              .map((annotation) => `- ${annotation.slice(0, 300)}`)
-              .join("\n")}`,
-          );
-        }
-        if (failure.logTail) parts.push(`log_tail:\n${failure.logTail.slice(-4_000)}`);
-        return parts.join("\n");
-      })
-      .join("\n\n");
+    const failures = sanitizeUntrusted(
+      snapshot.ciFailures
+        .slice(0, 4)
+        .map((failure) => {
+          const parts = [`### Check: ${failure.name} (${failure.conclusion})`];
+          if (failure.title) parts.push(`title: ${failure.title}`);
+          if (failure.summary) parts.push(`summary:\n${failure.summary.slice(0, 1_200)}`);
+          if (failure.annotations?.length) {
+            parts.push(
+              `annotations:\n${failure.annotations
+                .slice(0, 20)
+                .map((annotation) => `- ${annotation.slice(0, 300)}`)
+                .join("\n")}`,
+            );
+          }
+          if (failure.logTail) parts.push(`log_tail:\n${failure.logTail.slice(-4_000)}`);
+          return parts.join("\n");
+        })
+        .join("\n\n")
+        .slice(0, 12_000),
+    );
     sections.push({
       tier: run.command === "checks" ? 0 : 1,
       dropOrder: 2,
-      text: `<ci_failures>\n${failures.slice(0, 12_000)}\n</ci_failures>`,
+      text: `<ci_failures>\n${failures}\n</ci_failures>`,
     });
   }
 
@@ -366,7 +378,7 @@ export function formatContextPrompt(options: {
     return [
       `### File: ${file.path}${file.status ? ` (${file.status})` : ""}`,
       `\`\`\`diff`,
-      neutralizeTagOpeners(numbered),
+      sanitizeUntrusted(numbered),
       `\`\`\``,
     ].join("\n");
   };

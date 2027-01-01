@@ -1,64 +1,90 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
-type Variant = "primary" | "secondary" | "ghost";
+export type ButtonVariant = "primary" | "secondary" | "ghost";
 
-type Common = {
-  readonly variant?: Variant;
+interface BaseActionProps {
+  readonly variant?: ButtonVariant;
   readonly className?: string;
-  readonly trailingIcon?: ReactNode;
   readonly leadingIcon?: ReactNode;
+  readonly trailingIcon?: ReactNode;
   readonly children: ReactNode;
-};
-
-function classes({ variant = "primary", className, trailingIcon, leadingIcon }: Common): string {
-  return [
-    "btn",
-    `btn-${variant}`,
-    trailingIcon ? "btn-trailing" : "",
-    leadingIcon ? "btn-leading" : "",
-    className ?? "",
-  ]
-    .filter(Boolean)
-    .join(" ");
 }
 
-type ButtonLinkProps = Common & {
+function buildActionClassName(props: BaseActionProps): string {
+  const variant = props.variant ?? "primary";
+  const parts = ["btn", `btn-${variant}`];
+  if (props.leadingIcon) parts.push("btn-leading");
+  if (props.trailingIcon) parts.push("btn-trailing");
+  if (props.className) parts.push(props.className);
+  return parts.join(" ");
+}
+
+function ActionInner({
+  leadingIcon,
+  trailingIcon,
+  children,
+}: Pick<BaseActionProps, "leadingIcon" | "trailingIcon" | "children">) {
+  return (
+    <>
+      {leadingIcon ?? null}
+      <span>{children}</span>
+      {trailingIcon ?? null}
+    </>
+  );
+}
+
+export interface ButtonLinkProps extends BaseActionProps {
   readonly href: string;
   readonly external?: boolean;
   readonly onClick?: () => void;
-};
+}
 
-export function ButtonLink({ href, external = false, onClick, ...rest }: ButtonLinkProps) {
-  const externalProps = external ? { target: "_blank", rel: "noopener noreferrer" } : {};
+export function ButtonLink({
+  href,
+  external = false,
+  onClick,
+  variant,
+  className,
+  leadingIcon,
+  trailingIcon,
+  children,
+}: ButtonLinkProps) {
   return (
-    <a href={href} className={classes(rest)} onClick={onClick} {...externalProps}>
-      {rest.leadingIcon}
-      <span>{rest.children}</span>
-      {rest.trailingIcon}
+    <a
+      href={href}
+      onClick={onClick}
+      className={buildActionClassName({ variant, className, leadingIcon, trailingIcon, children })}
+      target={external ? "_blank" : undefined}
+      rel={external ? "noopener noreferrer" : undefined}
+    >
+      <ActionInner leadingIcon={leadingIcon} trailingIcon={trailingIcon}>
+        {children}
+      </ActionInner>
     </a>
   );
 }
 
-type ButtonProps = Common & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className" | "children">;
+export type ButtonProps = BaseActionProps &
+  Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className" | "children">;
 
 export function Button({
+  type = "button",
   variant,
   className,
-  trailingIcon,
   leadingIcon,
+  trailingIcon,
   children,
-  type = "button",
-  ...rest
+  ...buttonAttributes
 }: ButtonProps) {
   return (
     <button
+      {...buttonAttributes}
       type={type}
-      className={classes({ variant, className, trailingIcon, leadingIcon, children })}
-      {...rest}
+      className={buildActionClassName({ variant, className, leadingIcon, trailingIcon, children })}
     >
-      {leadingIcon}
-      <span>{children}</span>
-      {trailingIcon}
+      <ActionInner leadingIcon={leadingIcon} trailingIcon={trailingIcon}>
+        {children}
+      </ActionInner>
     </button>
   );
 }

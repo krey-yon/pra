@@ -47,8 +47,14 @@ import { TOOL_LIMITS } from "./tools/limits.ts";
 import { windowLines } from "./tools/lines.ts";
 import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
 import { DEFAULT_REPO_POLICY, parseRepoPolicyYaml } from "./repo-policy.ts";
-import { parseRuleMarkdown, ruleAppliesToPaths } from "./rules.ts";
+import {
+  BASE_INSTRUCTION_FILES,
+  SCOPED_RULE_DIRS,
+  parseRuleMarkdown,
+  ruleAppliesToPaths,
+} from "./rules.ts";
 import { boundLinkedIssues, extractIssueReferences } from "./linked-issues.ts";
+import { resolveGithubApiOrigin } from "../github/api-origin.ts";
 import { isPublicCamoReachableUrl } from "./visuals/badges.ts";
 import { actionsLogMaxBytes, readActionsLog } from "../github/surface/actions-log.ts";
 import { redactSecrets } from "../log/redact.ts";
@@ -56,6 +62,7 @@ import { redactSecrets } from "../log/redact.ts";
 export type GithubConfig = {
   appId: string;
   privateKey: string;
+  apiOrigin?: string;
   publicBaseUrl?: string | null;
   triggerSecret?: string | null;
   getPublicBaseUrl?: () => Promise<string | null | undefined>;
@@ -67,7 +74,6 @@ export type GithubConfig = {
   ) => Promise<{ path: string; fragment: string }[]>;
 };
 export type Fetch = typeof globalThis.fetch;
-const origin = "https://api.github.com";
 const maxResponseBytes = 2_097_152;
 const maxPatchCharsPerFile = 40_000;
 const maxTotalPatchBytes = 420_000;
@@ -163,6 +169,9 @@ async function validationFields(response: Response): Promise<string[]> {
 }
 
 export function createGithub(config: GithubConfig, request: Fetch = globalThis.fetch): ScmGateway {
+  const origin = config.apiOrigin
+    ? resolveGithubApiOrigin({ GITHUB_API_URL: config.apiOrigin })
+    : resolveGithubApiOrigin();
   const tokens = new Map<string, { token: string; expires: number }>();
   const orgPolicies = new Map<string, { policy: RepoPolicy; expires: number }>();
   let botLogin: string | undefined;
@@ -1196,9 +1205,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       ].slice(0, 2);
 
       const instructionPaths = [
-        "AGENTS.md",
-        "CLAUDE.md",
-        ".strivon/rules.md",
+        ...BASE_INSTRUCTION_FILES,
         ...touchedDirs.map((d) => `${d}/AGENTS.md`),
       ];
       for (const path of instructionPaths) {
@@ -1216,26 +1223,31 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
         trustedInstructions += `\n[.strivon.yml @ ${current.baseSha.slice(0, 7)}]\n${repoPolicy.extraInstructions}`;
       }
 
-      // Path-scoped rules from baseSha `.strivon/rules/*.md` (frontmatter globs/alwaysApply).
+      // Path-scoped rules from baseSha `.strivon/rules/*.md` and `.cursor/rules/*.mdc` (frontmatter globs/alwaysApply).
       const changedPaths = files.map((file) => file.path);
       if (changedPaths.length > 0) {
-        const ruleEntries = (
-          await listBaseDirectory(run, ".strivon/rules", current.baseSha, signal)
-        )
-          .filter((entry) => entry.type === "file" && entry.name.toLowerCase().endsWith(".md"))
-          .slice(0, 20);
         let ruleBudget = 6_000;
-        for (const entry of ruleEntries) {
+        for (const { dir, extensions } of SCOPED_RULE_DIRS) {
           if (ruleBudget <= 0) break;
-          const rulePath = `.strivon/rules/${entry.name}`;
-          const res = await readBaseTextFile(run, rulePath, current.baseSha, signal, 8_000);
-          if (!res || res.oversized || !res.content.trim()) continue;
-          const rule = parseRuleMarkdown(rulePath, res.content);
-          if (!ruleAppliesToPaths(rule, changedPaths)) continue;
-          const clipped = rule.body.slice(0, ruleBudget);
-          ruleBudget -= clipped.length;
-          if (clipped.trim()) {
-            trustedInstructions += `\n[${rule.path} @ ${current.baseSha.slice(0, 7)}]\n${clipped}`;
+          const ruleEntries = (await listBaseDirectory(run, dir, current.baseSha, signal))
+            .filter(
+              (entry) =>
+                entry.type === "file" &&
+                extensions.some((ext) => entry.name.toLowerCase().endsWith(ext)),
+            )
+            .slice(0, 20);
+          for (const entry of ruleEntries) {
+            if (ruleBudget <= 0) break;
+            const rulePath = `${dir}/${entry.name}`;
+            const res = await readBaseTextFile(run, rulePath, current.baseSha, signal, 8_000);
+            if (!res || res.oversized || !res.content.trim()) continue;
+            const rule = parseRuleMarkdown(rulePath, res.content);
+            if (!ruleAppliesToPaths(rule, changedPaths)) continue;
+            const clipped = rule.body.slice(0, ruleBudget);
+            ruleBudget -= clipped.length;
+            if (clipped.trim()) {
+              trustedInstructions += `\n[${rule.path} @ ${current.baseSha.slice(0, 7)}]\n${clipped}`;
+            }
           }
         }
       }

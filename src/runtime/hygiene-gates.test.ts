@@ -220,3 +220,50 @@ test("hasHygieneBypassKeyword is opt-in and matches whole tokens case-insensitiv
     ),
   ).toBe(true);
 });
+
+test("checkMigrations flags risky locking DDL in added SQL lines and passes safe migrations", () => {
+  const policy = withHygiene({ checkMigrations: true });
+  const risky = evaluateHygieneGates(
+    makeSnapshot({
+      files: [
+        {
+          path: "migrations/0026_add_idx.sql",
+          patch: [
+            "@@ -0,0 +1,4 @@",
+            "+-- CREATE INDEX old_commented ON t(a);",
+            "+CREATE INDEX idx_users_email ON users(email);",
+            "+ALTER TABLE users ADD COLUMN tenant_id text NOT NULL;",
+          ].join("\n"),
+          changedLines: [1, 2, 3],
+        },
+      ],
+    }),
+    policy,
+  );
+  expect(risky.warnCount).toBe(1);
+  expect(risky.failedCount).toBe(0);
+  expect(risky.checks[0]?.id).toBe("migration_safety");
+  expect(risky.checks[0]?.status).toBe("warn");
+  expect(risky.checks[0]?.detail).toContain("CONCURRENTLY");
+  expect(risky.checks[0]?.detail).toContain("ADD COLUMN NOT NULL");
+  expect(risky.checks[0]?.detail).not.toContain("old_commented");
+
+  const safe = evaluateHygieneGates(
+    makeSnapshot({
+      files: [
+        {
+          path: "migrations/0027_safe.sql",
+          patch: [
+            "@@ -0,0 +1,2 @@",
+            "+CREATE INDEX CONCURRENTLY idx_users_email ON users(email);",
+            "+ALTER TABLE users ADD COLUMN role text NOT NULL DEFAULT 'member';",
+          ].join("\n"),
+          changedLines: [1, 2],
+        },
+      ],
+    }),
+    policy,
+  );
+  expect(safe.warnCount).toBe(0);
+  expect(safe.checks[0]).toMatchObject({ id: "migration_safety", status: "pass" });
+});

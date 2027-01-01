@@ -78,10 +78,18 @@ export type HygienePolicy = {
   minDescriptionChars?: number;
   requireLockfileSync?: boolean;
   requireChangelog?: boolean;
+  checkMigrations?: boolean;
   bypassKeyword?: string;
 };
 export type HygieneCheckResult = {
-  id: "diff_lines" | "diff_files" | "description" | "lockfile_sync" | "changelog" | "bypass";
+  id:
+    | "diff_lines"
+    | "diff_files"
+    | "description"
+    | "lockfile_sync"
+    | "changelog"
+    | "migration_safety"
+    | "bypass";
   label: string;
   status: "pass" | "warn" | "fail";
   detail: string;
@@ -220,9 +228,12 @@ export type CiFailureContext = {
   logTail?: string;
   jobUrl?: string;
 };
+export type PolicyStrictness = "quiet" | "balanced" | "thorough";
 export type PolicyPreset = "preset:strict" | "preset:security";
 export type RepoPolicy = {
   extends?: PolicyPreset[];
+  strictness?: PolicyStrictness;
+  redactSecrets?: boolean;
   ignorePatterns: string[];
   ignoreAuthors?: string[];
   ignoreLabels?: string[];

@@ -19,6 +19,14 @@ export function encodeEnvelopeJson(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
+const INVISIBLE_CONTROL_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F]/g;
+
+/** Strips zero-width, bidi override/isolate, and Unicode tag characters used in hidden prompt injections. */
+export function stripInvisibleUnicode(text: string): string {
+  return text.replace(INVISIBLE_CONTROL_RE, "");
+}
+
 function envelope(record: Record<string, unknown>): string {
   return `${OPEN_TAG}\n${encodeEnvelopeJson(record)}\n${CLOSE_TAG}`;
 }

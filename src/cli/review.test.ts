@@ -682,3 +682,171 @@ test("runLocalReview rejects missing, directory, and malformed SARIF inputs", as
     runLocalReview({ cwd, generation, sarifPaths: ["bad.sarif"] }),
   ).rejects.toMatchObject({ code: "invalid_sarif" });
 });
+
+test("CLI writes SARIF output, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, and enforces max-cost-usd", async ({
+  onTestFinished,
+}) => {
+  const { readFileSync } = await import("node:fs");
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write(".github/copilot-instructions.md", "copilot base rule");
+  write(".cursorrules", "cursor base rule");
+  write(".cursor/rules/api.mdc", "---\nglobs: src/**/*.ts\n---\ncursor mdc rule");
+  write("src/app.ts", "export const v = 1;\n");
+  git("add", ".");
+  commit("base");
+  write("src/app.ts", "export const v = 2;\n");
+
+  const ghOutputPath = join(cwd, "gh-output.txt");
+  const ghSummaryPath = join(cwd, "gh-summary.md");
+  const parsed = parseCliArgs([
+    "ci",
+    "--base",
+    "HEAD",
+    "--sarif-out",
+    "reports/out.sarif",
+    "--max-cost-usd",
+    "0.05",
+    "--timeout",
+    "90",
+  ]);
+  expect(parsed).toMatchObject({
+    sarifOut: "reports/out.sarif",
+    maxCostUsd: 0.05,
+    timeoutSeconds: 90,
+  });
+
+  const expensiveGen = {
+    async generate() {
+      return {
+        body: "Found a high severity issue.",
+        findings: [
+          { path: "src/app.ts", line: 1, severity: "high" as const, title: "Bug", body: "Broken." },
+        ],
+        partial: false,
+        usage: {
+          provider: "openai",
+          model: "gpt-5-mini",
+          resolvedModel: "gpt-5-mini",
+          inputTokens: 1000,
+          outputTokens: 200,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.12,
+        },
+      };
+    },
+  };
+
+  const result = await runLocalReview({
+    cwd,
+    generation: expensiveGen,
+    sarifOut: "reports/out.sarif",
+    maxCostUsd: 0.05,
+    failOn: "none",
+    env: {
+      GITHUB_OUTPUT: ghOutputPath,
+      GITHUB_STEP_SUMMARY: ghSummaryPath,
+    },
+  });
+
+  expect(result.snapshot.trustedInstructions).toContain("copilot base rule");
+  expect(result.snapshot.trustedInstructions).toContain("cursor base rule");
+  expect(result.snapshot.trustedInstructions).toContain("cursor mdc rule");
+  expect(result.costExceeded).toBe(true);
+  expect(result.exitCode).toBe(1);
+  expect(result.sarifPath).toBe(join(cwd, "reports/out.sarif"));
+
+  const sarif = JSON.parse(readFileSync(result.sarifPath!, "utf8"));
+  expect(sarif.version).toBe("2.1.0");
+  expect(sarif.runs[0].results).toHaveLength(1);
+
+  const ghOutput = readFileSync(ghOutputPath, "utf8");
+  expect(ghOutput).toContain("findings-count=1");
+  expect(ghOutput).toContain("high-count=1");
+  expect(ghOutput).toContain("cost-usd=0.120000");
+
+  const ghSummary = readFileSync(ghSummaryPath, "utf8");
+  expect(ghSummary).toContain("## Strivon PR Review");
+  expect(ghSummary).toContain("Budget warning:");
+  expect(ghSummary).toContain("src/app.ts:1");
+});
+
+test("local publish deduplicates existing fingerprint markers and falls back on HTTP 422", async ({
+  onTestFinished,
+}) => {
+  const { fingerprintFinding } = await import("../runtime/memory.ts");
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("src/a.ts", "export const a = 1;\n");
+  git("add", ".");
+  commit("base");
+  write("src/a.ts", "export const a = 2;\nexport const b = 3;\n");
+  git("add", ".");
+  commit("change");
+
+  const existingFp = fingerprintFinding("src/a.ts", "Already posted.");
+  const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  const fetchMock: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const parsedBody =
+      typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    calls.push({ url, method, body: parsedBody });
+    if (method === "GET") {
+      return new Response(
+        JSON.stringify([{ path: "src/a.ts", line: 1, body: `old\n<!-- strivon:fp:${existingFp} -->` }]),
+        { status: 200 },
+      );
+    }
+    if (Array.isArray(parsedBody?.comments) && parsedBody.comments.length > 0) {
+      return new Response(JSON.stringify({ message: "Validation Failed" }), { status: 422 });
+    }
+    return new Response(JSON.stringify({ id: 987 }), { status: 200 });
+  };
+
+  const scm = createLocalGitScmGateway({
+    cwd,
+    baseRef: "HEAD^",
+    fetch: fetchMock,
+    env: {
+      GITHUB_TOKEN: "ghp_test",
+      GITHUB_REPOSITORY: "acme/repo",
+      GITHUB_PR_NUMBER: "42",
+      GITHUB_API_URL: "https://ghe.internal/api/v3",
+    },
+  });
+  const run: Run = {
+    id: "r1",
+    sourceHost: "local",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 42,
+    command: "review",
+    requestedHead: null,
+    headSha: null,
+    actor: null,
+    question: null,
+    dedupeKey: "k1",
+    status: "running",
+    output: null,
+    attempts: 1,
+  };
+  const id = await scm.publish(
+    run,
+    {
+      body: "Summary",
+      findings: [
+        { path: "src/a.ts", line: 1, severity: "high", body: "Already posted." },
+        { path: "src/a.ts", line: 2, severity: "medium", body: "Fresh finding." },
+      ],
+      partial: false,
+      usage: null,
+    },
+    "<!-- strivon:cli -->",
+    AbortSignal.timeout(5_000),
+  );
+  expect(id).toBe("987");
+  expect(calls[0]?.url).toBe("https://ghe.internal/api/v3/repos/acme/repo/pulls/42/comments?per_page=100");
+  expect(calls[1]?.body?.comments).toHaveLength(1);
+  expect(calls[2]?.body?.comments).toEqual([]);
+});

@@ -246,3 +246,28 @@ test("parseRepoPolicyYaml parses and clamps optional scheduler narrowing block",
   );
   expect(invalid.scheduler).toBeUndefined();
 });
+
+test("parseRepoPolicyYaml parses strictness presets, redact_secrets, and hygiene.check_migrations", () => {
+  const quiet = parseRepoPolicyYaml("strictness: quiet\nmax_findings: 3\nredact_secrets: false\nhygiene:\n  check_migrations: true\n");
+  expect(quiet).toMatchObject({
+    strictness: "quiet",
+    minSeverity: "high",
+    minConfidence: "high",
+    maxFindings: 3,
+    verifyFindings: true,
+    redactSecrets: false,
+    hygiene: { checkMigrations: true },
+  });
+
+  const balanced = parseRepoPolicyYaml("strictness: balanced\n");
+  expect(balanced).toMatchObject({
+    strictness: "balanced",
+    minSeverity: "medium",
+    minConfidence: "medium",
+    maxFindings: 7,
+  });
+
+  const unknown = parseRepoPolicyYaml("strictness: ultra\n");
+  expect(unknown.strictness).toBeUndefined();
+  expect(unknown.maxFindings).toBe(DEFAULT_REPO_POLICY.maxFindings);
+});

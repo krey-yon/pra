@@ -16,6 +16,10 @@ const lockfileNames = new Set([
   "cargo.lock",
   "go.sum",
   "poetry.lock",
+  "uv.lock",
+  "pdm.lock",
+  "flake.lock",
+  "mix.lock",
   "gemfile.lock",
   "composer.lock",
   "pipfile.lock",
@@ -35,12 +39,21 @@ const generatedDirPrefixes = [
 
 const generatedSuffixes = [
   ".min.js",
+  ".min.mjs",
   ".min.css",
   ".bundle.js",
   ".js.map",
+  ".d.ts.map",
   ".css.map",
   ".snap",
   ".tsbuildinfo",
+  ".pb.go",
+  "_pb2.py",
+  ".g.dart",
+  ".freezed.dart",
+  ".generated.ts",
+  ".generated.js",
+  ".designer.cs",
 ];
 
 const binaryExtensions = new Set([

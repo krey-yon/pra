@@ -1,4 +1,5 @@
 import { AppError } from "../errors/app-error.ts";
+import { resolveGithubApiOrigin } from "./api-origin.ts";
 import { mintGithubAppJwt } from "./auth/github-app-jwt.ts";
 import type { RepoIndexSource } from "../runtime/repo-index.ts";
 
@@ -6,10 +7,9 @@ export type GithubRepoIndexConfig = {
   appId: string;
   privateKey: string;
   installationId: number;
+  apiOrigin?: string;
   fetcher?: typeof fetch;
 };
-
-const apiOrigin = "https://api.github.com";
 
 /** Minimal GitHub REST adapter used by the background repository indexing job. */
 export function createGithubRepoIndexSource(
@@ -17,6 +17,9 @@ export function createGithubRepoIndexSource(
   repo: { owner: string; name: string },
 ): RepoIndexSource {
   const fetcher = config.fetcher ?? globalThis.fetch;
+  const apiOrigin = config.apiOrigin
+    ? resolveGithubApiOrigin({ GITHUB_API_URL: config.apiOrigin })
+    : resolveGithubApiOrigin();
   let cachedToken: { value: string; expires: number } | null = null;
 
   async function token(signal?: AbortSignal): Promise<string> {
