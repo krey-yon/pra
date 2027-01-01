@@ -1,8 +1,10 @@
-import { expect, test } from "vitest";
-import type { Finding, Snapshot } from "../execution/contracts.ts";
+import { expect, test, vi } from "vitest";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { Finding, Run, Snapshot } from "../execution/contracts.ts";
 import { extractRightLineContents } from "./diff-context.ts";
+import { createGeneration } from "./generation.ts";
 import { codeLineHashFromContents, fingerprintFinding } from "./memory.ts";
-import { filterFindings, selectPublications } from "./verifier.ts";
+import { MAX_VERIFICATION_CANDIDATES, filterFindings, selectPublications } from "./verifier.ts";
 
 const twelveLines = Array.from({ length: 12 }, (_, i) => `const value${i + 1} = ${i + 1};`);
 const patch = ["@@ -1,12 +1,12 @@", ...twelveLines.map((line) => `+${line}`)].join("\n");
@@ -123,7 +125,11 @@ test("a far edit or unrelated change allows a fresh notification; empty review i
   const far = { ...finding, line: 300, body: "Unrelated new defect in another region" };
   expect(selectPublications([far], snapshot({ memory })).publications).toHaveLength(1);
 
-  expect(filterFindings([], snapshot({ memory }))).toEqual({ findings: [], suppressedCount: 0 });
+  expect(filterFindings([], snapshot({ memory }))).toEqual({
+    findings: [],
+    suppressedCount: 0,
+    uncheckedCount: 0,
+  });
   expect(selectPublications([], snapshot({ memory })).publications).toEqual([]);
 });
 
@@ -163,9 +169,131 @@ test("publication limits apply after repeat suppression, not to observations", (
     memory: { prFindings: [memoryRow({ line: 1, body: candidates[0]!.body })], repoRules: [] },
   });
   const filtered = filterFindings(candidates, snap, policy);
-  expect(filtered.findings).toHaveLength(3);
+  expect(filtered.findings).toHaveLength(5);
+  expect(filtered.uncheckedCount).toBe(0);
   const selected = selectPublications(filtered.findings, snap, policy);
-  expect(selected.publications).toHaveLength(2);
+  expect(selected.publications).toHaveLength(3);
   expect(selected.suppressed.map((s) => s.path)).toEqual(["src/a.ts"]);
-  expect(selected.publications.map((f) => f.line)).toEqual([2, 3]);
+  expect(selected.publications.map((f) => f.line)).toEqual([2, 3, 4]);
+});
+
+test("verification queue admits replacements past repeats and rejections, and discloses unchecked overflow", async () => {
+  const bodies = [
+    "Missing actor guard on write",
+    "Unbounded retry loop on socket",
+    "Leaked file handle on error",
+    "SQL string concatenation query",
+    "Path traversal on archive extract",
+  ];
+  const fiveCandidates = bodies.map((body, i) => ({
+    path: "src/a.ts",
+    line: i + 1,
+    body,
+    severity: "high" as const,
+    confidence: "high" as const,
+    category: "security",
+  }));
+  const policy = {
+    ignorePatterns: [],
+    extraInstructions: "",
+    maxFindings: 3,
+    minSeverity: "low" as const,
+    verifyFindings: true,
+    enableSuggestions: true,
+  };
+  const snap = snapshot({
+    headSha: "head-2",
+    repoPolicy: policy,
+    files: [
+      {
+        path: "src/a.ts",
+        patch,
+        changedLines: [1, 2, 3, 4, 5],
+        hunkRightLines: Array.from({ length: 12 }, (_, i) => i + 1),
+      },
+    ],
+    memory: {
+      prFindings: [memoryRow({ line: 1, body: bodies[0]! })],
+      repoRules: [],
+      inventoryComplete: true,
+    },
+  });
+  const run: Run = {
+    id: "r-lifecycle",
+    sourceHost: "github.com",
+    installationId: 1,
+    owner: "acme",
+    repository: "repo",
+    prNumber: 1,
+    command: "review",
+    requestedHead: "head-2",
+    headSha: "head-2",
+    actor: null,
+    question: null,
+    dedupeKey: "d-lifecycle",
+    status: "running",
+    output: null,
+    attempts: 1,
+  };
+  const complete = vi.fn(async (_model: unknown, ctx: { messages: Array<{ content: unknown }> }) => {
+    const prompt = String(ctx.messages[0]?.content ?? "");
+    const isVerifier = prompt.includes("<candidates>");
+    const text = isVerifier
+      ? JSON.stringify({
+          decisions: [
+            { index: 0, keep: true, evidence_status: "confirmed", confidence: "high" },
+            { index: 1, keep: false, rejection_code: "guarded", reason: "Guarded upstream" },
+            { index: 2, keep: true, evidence_status: "confirmed", confidence: "high" },
+            { index: 3, keep: true, evidence_status: "confirmed", confidence: "high" },
+            { index: 4, keep: true, evidence_status: "confirmed", confidence: "high" },
+          ],
+        })
+      : JSON.stringify({
+          summary: "Found five candidates.",
+          findings: fiveCandidates,
+        });
+    return {
+      role: "assistant",
+      api: "openai-completions",
+      provider: "custom",
+      model: "fixture-model",
+      responseModel: "fixture-model",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      timestamp: Date.now(),
+      usage: undefined,
+    } as unknown as AssistantMessage;
+  });
+  const output = await createGeneration(
+    {
+      provider: "custom",
+      modelId: "fixture-model",
+      apiKey: "fixture-key",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      contextWindow: 32_000,
+      maxTokens: 4096,
+    },
+    complete,
+  ).generate(run, snap, AbortSignal.timeout(5_000));
+
+  expect(output.findings).toHaveLength(3);
+  expect(output.findings.map((f) => f.line)).toEqual([3, 4, 5]);
+  expect(output.observations).toHaveLength(4);
+  expect(output.claimReviews?.filter((c) => c.decision === "refuted")).toHaveLength(1);
+  expect(output.claimReviews?.filter((c) => c.decision === "confirmed")).toHaveLength(4);
+  expect(output.uncheckedCandidatesCount).toBeUndefined();
+
+  const overflowCandidates = Array.from({ length: MAX_VERIFICATION_CANDIDATES + 5 }, (_, i) => ({
+    ...finding,
+    path: `src/file-${i}.ts`,
+    line: 1,
+    body: `Unique overflow defect number ${i}`,
+  }));
+  const overflowFiltered = filterFindings(overflowCandidates, snapshot({ repoPolicy: policy }), {
+    ...policy,
+    maxFindings: 30,
+  });
+  expect(overflowFiltered.findings).toHaveLength(MAX_VERIFICATION_CANDIDATES);
+  expect(overflowFiltered.uncheckedCount).toBe(5);
 });

@@ -303,11 +303,24 @@ function scopedContentKey(
  * `selectPublications` suppresses the repeat notification separately so memory and the verdict
  * still see the issue.
  */
+export const MAX_VERIFICATION_CANDIDATES = 40;
+
+export function verificationCandidateLimit(
+  policy: Pick<RepoPolicy, "maxFindings">,
+  override?: number,
+): number {
+  return (
+    override ??
+    Math.min(Math.max(policy.maxFindings * 2, policy.maxFindings), MAX_VERIFICATION_CANDIDATES)
+  );
+}
+
 export function filterFindings(
   candidates: readonly Finding[],
   snapshot: Snapshot,
   policy: RepoPolicy = snapshot.repoPolicy ?? DEFAULT_REPO_POLICY,
-): { findings: Finding[]; suppressedCount: number } {
+  options: { maxCandidates?: number } = {},
+): { findings: Finding[]; suppressedCount: number; uncheckedCount: number } {
   const allowInline = policy.allowInlineSuppressions !== false;
   const lineMaps = new Map<string, Map<number, string>>();
   const getLineMap = (filePath: string): Map<number, string> | undefined => {
@@ -356,9 +369,11 @@ export function filterFindings(
     return pathDiff !== 0 ? pathDiff : a.line - b.line;
   });
 
-  const limited = kept.slice(0, policy.maxFindings);
-  suppressedCount += Math.max(0, kept.length - limited.length);
-  return { findings: limited, suppressedCount };
+  const verificationCap = verificationCandidateLimit(policy, options.maxCandidates);
+  const limited = kept.slice(0, verificationCap);
+  const uncheckedCount = Math.max(0, kept.length - limited.length);
+  suppressedCount += uncheckedCount;
+  return { findings: limited, suppressedCount, uncheckedCount };
 }
 
 export type PublicationSuppression = {

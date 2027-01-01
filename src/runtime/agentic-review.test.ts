@@ -578,8 +578,15 @@ test("createGeneration runs ReAct + reflection cleanly when repoTools are suppli
   );
   expect(turn).toBe(3);
   expect(out.body).toBe("Verified agentic review");
-  expect(out.findings).toEqual([
-    { path: "src/a.ts", line: 1, body: "Missing validation", severity: "high" },
+  expect(out.findings).toMatchObject([
+    {
+      path: "src/a.ts",
+      line: 1,
+      body: "Missing validation",
+      severity: "high",
+      origin: "model",
+      verificationDecision: "confirmed",
+    },
   ]);
 });
 
@@ -748,8 +755,15 @@ test("evidence verification drops refuted and unverified findings lacking trigge
   });
 
   expect(res.droppedCount).toBe(2);
-  expect(res.findings).toEqual([
-    { path: "src/a.ts", line: 1, body: "Confirmed bug", severity: "high" },
+  expect(res.findings).toMatchObject([
+    {
+      path: "src/a.ts",
+      line: 1,
+      body: "Confirmed bug",
+      severity: "high",
+      origin: "model",
+      verificationDecision: "confirmed",
+    },
   ]);
 });
 

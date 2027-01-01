@@ -110,6 +110,7 @@ import {
   filterFindings,
   reflectOnFindings,
   selectPublications,
+  verificationCandidateLimit,
   verifyCitationsDeterministically,
 } from "./verifier.ts";
 import { computeReviewVerdict } from "./verdict.ts";
@@ -844,7 +845,7 @@ async function generateReview(options: {
       workingBudget,
       maxTokens,
       compactionThresholdBytes,
-      maxFindings: policy.maxFindings,
+      maxFindings: verificationCandidateLimit(policy),
       evidenceMode,
       ...(legacySnapshotLedger ? { legacyLedger: legacySnapshotLedger } : {}),
       calibrator: options.calibrator,
@@ -1280,7 +1281,9 @@ async function generateReview(options: {
     }
   }
 
-  let { findings } = filterFindings(rawFindings, snapshot, policy);
+  const filtered = filterFindings(rawFindings, snapshot, policy);
+  let { findings } = filtered;
+  const uncheckedCandidatesCount = filtered.uncheckedCount;
   if (findings.length > 0) {
     if (evidenceMode === "shadow" && legacySnapshotLedger) {
       findings = verifyCitationsDeterministically(
@@ -1397,6 +1400,9 @@ async function generateReview(options: {
     body +=
       "\n\nCoverage is partial: some files or context were omitted by the configured review limits.";
   }
+  if (uncheckedCandidatesCount > 0) {
+    body += `\n\n${uncheckedCandidatesCount} additional candidate${uncheckedCandidatesCount === 1 ? "" : "s"} ${uncheckedCandidatesCount === 1 ? "was" : "were"} not checked under the verification limit.`;
+  }
 
   const mergeSignal = computeMergeSignal({
     files: snapshot.files,
@@ -1445,6 +1451,7 @@ async function generateReview(options: {
     ...(verificationStatus ? { verificationStatus } : {}),
     ...(degradedVerification ? { degradedVerification: true } : {}),
     ...(claimReviews?.length ? { claimReviews } : {}),
+    ...(uncheckedCandidatesCount > 0 ? { uncheckedCandidatesCount } : {}),
     ...(annotationFindings.length ? { annotationFindings } : {}),
     ...(sarifAdjudication ? { sarifAdjudication } : {}),
     mergeSignal,

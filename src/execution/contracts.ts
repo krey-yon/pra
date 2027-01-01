@@ -167,6 +167,7 @@ export type GeneratedOutput = {
   verificationStatus?: "applied" | "degraded" | "skipped";
   degradedVerification?: boolean;
   claimReviews?: ClaimReview[];
+  uncheckedCandidatesCount?: number;
   annotationFindings?: Finding[];
   mergeSignal?: MergeSignalSummary;
   diagram?: DiagramOutput;

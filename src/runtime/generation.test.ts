@@ -701,13 +701,15 @@ test("createGeneration enforces inline nostrivon suppressions (gated by allow_in
     { ...baseSuppressedSnapshot, repoPolicy: parseRepoPolicyYaml("") },
     AbortSignal.timeout(1000),
   );
-  expect(defaultOut.findings).toEqual([
+  expect(defaultOut.findings).toMatchObject([
     {
       path: "src/a.ts",
       line: 6,
       category: "security",
       body: "Broken auth check allows bypass",
       severity: "high",
+      origin: "model",
+      verificationDecision: "unavailable",
     },
     {
       path: "src/a.ts",
@@ -715,6 +717,8 @@ test("createGeneration enforces inline nostrivon suppressions (gated by allow_in
       category: "reliability",
       body: "Guarded call retries indefinitely",
       severity: "medium",
+      origin: "model",
+      verificationDecision: "unavailable",
     },
   ]);
 
@@ -878,8 +882,15 @@ test("reflectOnFindings runs diff-only when hasTools is false and verifyFindings
   expect(complete).toHaveBeenCalledTimes(2);
   expect(output.verificationStatus).toBe("applied");
   expect(output.degradedVerification).toBeUndefined();
-  expect(output.findings).toEqual([
-    { path: "src/a.ts", line: 1, severity: "high", body: "Confirmed issue" },
+  expect(output.findings).toMatchObject([
+    {
+      path: "src/a.ts",
+      line: 1,
+      severity: "high",
+      body: "Confirmed issue",
+      origin: "model",
+      verificationDecision: "confirmed",
+    },
   ]);
 });
 
