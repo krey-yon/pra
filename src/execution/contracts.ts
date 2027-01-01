@@ -439,6 +439,12 @@ export type Snapshot = {
   usageJournal?: UsageJournalSink;
   /** Prior known + uncertain hold microdollars incurred in earlier attempts of this run. */
   priorUsageMicros?: string;
+  /** Number of non-released optional calls (`compact`, `join`) recorded in earlier attempts. */
+  priorOptionalCallsUsed?: number;
+  /** Attempt IDs already recorded in the durable usage journal for this run. */
+  priorAttemptIds?: string[];
+  /** False when the durable usage journal could not be loaded cleanly before generation. */
+  usageAccountingComplete?: boolean;
   externalAlerts?: ExternalStaticAlert[];
   trace?: (event: string, payload: Record<string, unknown>) => void;
 };

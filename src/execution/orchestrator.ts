@@ -366,12 +366,27 @@ async function performRun(
           save: (checkpoint) => store.saveBundleCheckpoint!(lease, checkpoint).catch(() => {}),
         };
       }
-      if (store.loadRunUsageJournalSummary) {
+      if (store.loadRunUsageLedgerState) {
+        const ledgerState = await store.loadRunUsageLedgerState(run.id).catch(() => null);
+        if (ledgerState) {
+          snapshot.priorUsageMicros = (
+            BigInt(ledgerState.knownMicros) + BigInt(ledgerState.uncertainHoldMicros)
+          ).toString();
+          snapshot.priorOptionalCallsUsed = ledgerState.optionalAttemptsUsed;
+          snapshot.priorAttemptIds = ledgerState.attemptIds;
+          snapshot.usageAccountingComplete = true;
+        } else {
+          snapshot.usageAccountingComplete = false;
+        }
+      } else if (store.loadRunUsageJournalSummary) {
         const journalSummary = await store.loadRunUsageJournalSummary(run.id).catch(() => null);
         if (journalSummary) {
           snapshot.priorUsageMicros = (
             BigInt(journalSummary.knownMicros) + BigInt(journalSummary.uncertainHoldMicros)
           ).toString();
+          snapshot.usageAccountingComplete = true;
+        } else {
+          snapshot.usageAccountingComplete = false;
         }
       }
       if (store.recordUsageAttemptSent && store.settleUsageAttempt) {

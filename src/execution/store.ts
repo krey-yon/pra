@@ -1114,6 +1114,153 @@ export class ExecutionStore {
     };
   }
 
+  /**
+   * Loads full authoritative ledger state including optional slot count,
+   * released count, and unique attempt IDs for replay deduplication.
+   */
+  async loadRunUsageLedgerState(runId: string): Promise<{
+    attemptCount: number;
+    knownMicros: string;
+    uncertainHoldMicros: string;
+    releasedCount: number;
+    optionalAttemptsUsed: number;
+    attemptIds: string[];
+  }> {
+    const [summaryRes, idsRes] = await Promise.all([
+      this.pool.query<{
+        attempt_count: string;
+        known_micros: string;
+        uncertain_hold_micros: string;
+        released_count: string;
+        optional_used: string;
+      }>(
+        `SELECT
+           count(*)::text AS attempt_count,
+           COALESCE(sum(CASE WHEN status='known' THEN COALESCE(cost_micros, reserved_micros) ELSE 0 END), 0)::text AS known_micros,
+           COALESCE(sum(CASE WHEN status IN ('reserved','sent','uncertain') THEN reserved_micros ELSE 0 END), 0)::text AS uncertain_hold_micros,
+           count(*) FILTER (WHERE status='released')::text AS released_count,
+           count(*) FILTER (WHERE phase IN ('compact','join') AND status <> 'released')::text AS optional_used
+         FROM strivon.usage_attempt
+         WHERE run_id=$1`,
+        [runId],
+      ),
+      this.pool.query<{ call_id: string }>(
+        `SELECT call_id FROM strivon.usage_attempt WHERE run_id=$1 ORDER BY call_id`,
+        [runId],
+      ),
+    ]);
+    const row = summaryRes.rows[0];
+    return {
+      attemptCount: Number(row?.attempt_count ?? 0),
+      knownMicros: row?.known_micros ?? "0",
+      uncertainHoldMicros: row?.uncertain_hold_micros ?? "0",
+      releasedCount: Number(row?.released_count ?? 0),
+      optionalAttemptsUsed: Number(row?.optional_used ?? 0),
+      attemptIds: idsRes.rows.map((entry) => entry.call_id),
+    };
+  }
+
+  /**
+   * Transactionally reserves an optional attempt (`compact` or `join`) under the
+   * run budget row lock, guaranteeing at-most-once slot allocation across workers.
+   */
+  async reserveOptionalAttempt(
+    lease: RunLease,
+    reservationId: string | null,
+    event: UsageEvent,
+    reservedMicros: string | null,
+    limits: {
+      maxOptionalCalls: number;
+      capMicros: string | null;
+      finalReserveMicros: string;
+    },
+  ): Promise<
+    | { allowed: true; inserted: true }
+    | {
+        allowed: false;
+        reason: "duplicate_attempt" | "optional_limit" | "budget" | "unknown_cost_bound";
+        existingStatus?: UsageStatus;
+      }
+  > {
+    return inTransaction(this.pool, async (client) => {
+      await client.query(`SELECT id FROM strivon.review_run WHERE id=$1 FOR UPDATE`, [
+        lease.run.id,
+      ]);
+      await requireLease(client, lease);
+      const existing = await client.query<{ status: UsageStatus }>(
+        `SELECT status FROM strivon.usage_attempt WHERE run_id=$1 AND call_id=$2`,
+        [lease.run.id, event.callId],
+      );
+      if ((existing.rowCount ?? 0) > 0 && existing.rows[0]) {
+        return {
+          allowed: false as const,
+          reason: "duplicate_attempt" as const,
+          existingStatus: existing.rows[0].status,
+        };
+      }
+      const stateRes = await client.query<{
+        used_and_held: string;
+        optional_used: string;
+      }>(
+        `SELECT
+           COALESCE(sum(CASE
+             WHEN status='known' THEN COALESCE(cost_micros, reserved_micros)
+             WHEN status IN ('reserved','sent','uncertain') THEN reserved_micros
+             ELSE 0
+           END), 0)::text AS used_and_held,
+           count(*) FILTER (WHERE phase IN ('compact','join') AND status <> 'released')::text AS optional_used
+         FROM strivon.usage_attempt
+         WHERE run_id=$1`,
+        [lease.run.id],
+      );
+      const usedAndHeld = BigInt(stateRes.rows[0]?.used_and_held ?? "0");
+      const optionalUsed = Number(stateRes.rows[0]?.optional_used ?? 0);
+      if (optionalUsed >= Math.max(0, Math.trunc(limits.maxOptionalCalls))) {
+        return { allowed: false as const, reason: "optional_limit" as const };
+      }
+      const safeCap =
+        limits.capMicros !== null && /^\d+$/.test(limits.capMicros)
+          ? BigInt(limits.capMicros)
+          : null;
+      const safeFinalReserve = /^\d+$/.test(limits.finalReserveMicros)
+        ? BigInt(limits.finalReserveMicros)
+        : 0n;
+      const safeReserved =
+        reservedMicros !== null && /^\d+$/.test(reservedMicros) ? BigInt(reservedMicros) : null;
+      if (safeCap !== null) {
+        if (safeReserved === null) {
+          return { allowed: false as const, reason: "unknown_cost_bound" as const };
+        }
+        if (usedAndHeld + safeReserved + safeFinalReserve > safeCap) {
+          return { allowed: false as const, reason: "budget" as const };
+        }
+      }
+      await client.query(
+        `INSERT INTO strivon.usage_attempt
+         (run_id,call_id,logical_step_id,reservation_id,lease_epoch,route_key,phase,
+          attempt_ordinal,failure_phase,request_bytes,predicted_input,output_limit,reserved_micros,pricing_version,status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::bigint,$14,'sent')`,
+        [
+          lease.run.id,
+          event.callId,
+          event.logicalStepId,
+          reservationId,
+          lease.fence,
+          event.routeKey,
+          event.phase,
+          event.attemptOrdinal ?? 1,
+          event.failurePhase ?? null,
+          Math.max(0, Math.trunc(event.requestBytes)),
+          Math.max(0, Math.trunc(event.predictedInput)),
+          Math.max(0, Math.trunc(event.outputLimit)),
+          (safeReserved ?? 0n).toString(),
+          event.pricingVersion ?? null,
+        ],
+      );
+      return { allowed: true as const, inserted: true as const };
+    });
+  }
+
   /** Persists a bounded, redacted turn/tool/verifier trace event for the Console timeline. */
   async recordRunEvent(
     runId: string,

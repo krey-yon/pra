@@ -92,6 +92,7 @@ import { evaluateHygieneGates } from "./hygiene-gates.ts";
 import { fingerprintFinding } from "./memory.ts";
 import { DEFAULT_REPO_POLICY } from "./repo-policy.ts";
 import { findingCanonicalKey } from "./review-views.ts";
+import { computeConservativeAttemptBoundMicros, RunBudgetLedger } from "./run-budget-ledger.ts";
 import { buildRiskProfile } from "./risk-profile.ts";
 import { adjudicateSarifAlerts } from "./sarif.ts";
 import { buildSymbolImpactSummary } from "./symbol-impact.ts";
@@ -916,6 +917,22 @@ async function generateReview(options: {
     return result;
   };
 
+  const priorKnownMicros =
+    snapshot.priorUsageMicros && /^\d+$/.test(snapshot.priorUsageMicros)
+      ? BigInt(snapshot.priorUsageMicros)
+      : 0n;
+  const runBudgetLedger = new RunBudgetLedger({
+    capMicros:
+      effectiveScheduler.maxRunMicros !== null ? BigInt(effectiveScheduler.maxRunMicros) : null,
+    finalReserveMicros: BigInt(effectiveScheduler.finalReserveMicros),
+    finalReserveMs: effectiveScheduler.finalReserveMs,
+    maxOptionalCalls: effectiveScheduler.maxOptionalCalls,
+    priorKnownMicros,
+    priorOptionalCallsUsed: snapshot.priorOptionalCallsUsed ?? 0,
+    priorAttemptIds: snapshot.priorAttemptIds ?? [],
+    accountingComplete: snapshot.usageAccountingComplete ?? true,
+  });
+
   let scheduleNote = "";
   if (isEnforcedSchedule && bundlePlan.candidates.length > 0) {
     const completedByIndex = new Map<number, { result: BundleRunResult; fromCheckpoint: boolean }>();
@@ -936,10 +953,6 @@ async function generateReview(options: {
 
     const restoredCount = completedByIndex.size;
     let attemptedCount = 0;
-    let spentMicros =
-      snapshot.priorUsageMicros && /^\d+$/.test(snapshot.priorUsageMicros)
-        ? BigInt(snapshot.priorUsageMicros)
-        : 0n;
     const capMicros =
       effectiveScheduler.maxRunMicros !== null ? BigInt(effectiveScheduler.maxRunMicros) : null;
     const finalReserveMicros = BigInt(effectiveScheduler.finalReserveMicros);
@@ -954,6 +967,7 @@ async function generateReview(options: {
         break;
       }
 
+      const spentMicros = runBudgetLedger.usedAndHeldMicros();
       const workTimeMs = Math.max(0, runBudget.remainingMs() - effectiveScheduler.finalReserveMs);
       const spendableMicros =
         capMicros !== null
@@ -994,10 +1008,20 @@ async function generateReview(options: {
         snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
       try {
         const semanticSummaryGuard = () => {
+          if (runBudgetLedger.optionalCallsUsed() >= effectiveScheduler.maxOptionalCalls) {
+            return false;
+          }
           if (runBudget.remainingMs() <= effectiveScheduler.finalReserveMs + 20_000) return false;
           if (capMicros !== null) {
-            const reserve = candidate.reserveMicros ?? 0n;
-            if (spentMicros + finalReserveMicros + reserve >= capMicros) return false;
+            const summaryBound = computeConservativeAttemptBoundMicros({
+              maxInputBytes: Math.min(budget, 24_000),
+              maxOutputTokens: 1_024,
+              rates: model.cost,
+            });
+            if (summaryBound === null) return false;
+            if (runBudgetLedger.usedAndHeldMicros() + summaryBound + finalReserveMicros > capMicros) {
+              return false;
+            }
           }
           return true;
         };
@@ -1009,11 +1033,13 @@ async function generateReview(options: {
         );
         completedByIndex.set(nextIndex, { result, fromCheckpoint: false });
         const actualMicros = usdToMicros(result.usage?.costUsd);
-        if (actualMicros !== null) {
-          spentMicros += BigInt(actualMicros);
-        } else if (candidate.reserveMicros !== null) {
-          spentMicros += candidate.reserveMicros;
-        }
+        runBudgetLedger.recordSettledAttempt(`bundle:${candidate.planIndex}:${candidate.key}`, {
+          phase: "review",
+          optional: false,
+          status: actualMicros !== null ? "known" : "uncertain",
+          actualMicros: actualMicros !== null ? BigInt(actualMicros) : null,
+          reservedMicros: candidate.reserveMicros ?? 0n,
+        });
       } catch (err) {
         if (err instanceof AppError && err.code === "model_context_limit") {
           deferredByIndex.set(nextIndex, "oversize");
@@ -1062,7 +1088,7 @@ async function generateReview(options: {
       restored: restoredCount,
       completed: completedByIndex.size,
       deferredByReason,
-      spentMicros: spentMicros.toString(),
+      spentMicros: runBudgetLedger.usedAndHeldMicros().toString(),
       remainingMs: Math.round(runBudget.remainingMs()),
       coverageRatio: coverage.coverageRatio,
     });
@@ -1150,6 +1176,13 @@ async function generateReview(options: {
         fromCheckpoint = false;
         const incMicros = usdToMicros(result.usage?.costUsd);
         if (incMicros !== null) shadowSpentMicros += BigInt(incMicros);
+        runBudgetLedger.recordSettledAttempt(`bundle:${spec.planIndex}:${bundleKey}`, {
+          phase: "review",
+          optional: false,
+          status: incMicros !== null ? "known" : "uncertain",
+          actualMicros: incMicros !== null ? BigInt(incMicros) : null,
+          reservedMicros: bundlePlan.candidates[spec.planIndex]?.reserveMicros ?? 0n,
+        });
       }
       shadowCompletedIds.push(String(spec.planIndex));
       totalUsage = addUsage(totalUsage, result.usage);
@@ -1233,27 +1266,37 @@ async function generateReview(options: {
           ...linkIndex.eligibleLinks.filter((l) => l.required),
           ...linkIndex.eligibleLinks.filter((l) => !l.required),
         ].slice(0, maxJointChecks);
-        const capMicros =
-          effectiveScheduler.maxRunMicros !== null ? BigInt(effectiveScheduler.maxRunMicros) : null;
-        const priorMicros =
-          snapshot.priorUsageMicros && /^\d+$/.test(snapshot.priorUsageMicros)
-            ? BigInt(snapshot.priorUsageMicros)
-            : 0n;
-        const finalReserveMicros = BigInt(effectiveScheduler.finalReserveMicros);
+        const jointMaxInputBytes = Math.min(budget, 24_000);
+        const jointMaxOutputTokens = Math.min(800, maxTokens);
+        const jointBoundMicros = computeConservativeAttemptBoundMicros({
+          maxInputBytes: jointMaxInputBytes,
+          maxOutputTokens: jointMaxOutputTokens,
+          rates: model.cost,
+        });
         for (const link of prioritized) {
           if (signal.aborted) break;
-          const usedMicros = priorMicros + BigInt(usdToMicros(totalUsage?.costUsd) ?? 0);
-          const hasTime = runBudget.remainingMs() > effectiveScheduler.finalReserveMs + 5_000;
-          const hasBudget =
-            capMicros === null || capMicros > usedMicros + finalReserveMicros;
-          if (!hasTime || !hasBudget) {
+          const attemptId = `join:${link.key}`;
+          const admission = runBudgetLedger.admitAttempt({
+            attemptId,
+            phase: "join",
+            optional: true,
+            nextBoundMicros: jointBoundMicros,
+            remainingMs: runBudget.remainingMs(),
+            estimatedMs: 5_000,
+          });
+          if (!admission.allowed) {
             emitTrace(snapshot.trace, "stage_completed", {
               stage: "joint_review",
               mode: jointReviewMode,
               linkKey: link.key.slice(0, 120),
               status: "skipped",
               gateAction: "hold",
-              reason: !hasTime ? "time_reserve" : "spend_reserve",
+              reason:
+                admission.reason === "time"
+                  ? "time_reserve"
+                  : admission.reason === "budget"
+                    ? "spend_reserve"
+                    : admission.reason,
             });
             if (link.required) anyBundleDegradedEvidence = true;
             continue;
@@ -1267,14 +1310,22 @@ async function generateReview(options: {
             modelId: config.modelId,
             runId: run.id,
             attempt: run.attempts,
-            maxInputBytes: Math.min(budget, 24_000),
-            maxTokens: Math.min(800, maxTokens),
+            maxInputBytes: jointMaxInputBytes,
+            maxTokens: jointMaxOutputTokens,
             calibrator: options.calibrator,
             usageCalibrationMode: options.usageCalibrationMode,
             runBudget,
             sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}:join`,
             trace: snapshot.trace,
             signal,
+          });
+          const jointActualMicros = usdToMicros(jointOutcome.usage?.costUsd);
+          runBudgetLedger.recordSettledAttempt(attemptId, {
+            phase: "join",
+            optional: true,
+            status: jointActualMicros !== null ? "known" : "uncertain",
+            actualMicros: jointActualMicros !== null ? BigInt(jointActualMicros) : null,
+            reservedMicros: admission.reservedMicros,
           });
           totalUsage = addUsage(totalUsage, jointOutcome.usage);
           incrementalUsage = addUsage(incrementalUsage, jointOutcome.usage);

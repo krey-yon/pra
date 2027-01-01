@@ -1151,6 +1151,59 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     const finalCheck = await store.checkBudgetCap(winnerLease.run);
     expect(finalCheck.spentUsd).toBeCloseTo(0.27, 6);
   });
+
+  test("reserveOptionalAttempt races compact and join against one slot durably across reload", async () => {
+    const runId = await run({ ...fixture("opt-race"), prNumber: 230 });
+    const lease = await claim(runId);
+    const makeEv = (callId: string, phase: "compact" | "join") => ({
+      runId,
+      callId,
+      logicalStepId: `${phase}:0`,
+      routeKey: "openai/gpt-4o/openai-completions:opt",
+      phase,
+      attemptOrdinal: 1,
+      requestBytes: 2_000,
+      predictedInput: 600,
+      outputLimit: 512,
+      measuredInput: null,
+      ordinary: null,
+      read: null,
+      write: null,
+      generated: null,
+      costMicros: null,
+      status: "sent" as const,
+      pricingVersion: "v1",
+    });
+    const limits = {
+      maxOptionalCalls: 1,
+      capMicros: "200000",
+      finalReserveMicros: "50000",
+    };
+
+    const [compactRes, joinRes] = await Promise.all([
+      store.reserveOptionalAttempt(lease, null, makeEv("opt-compact", "compact"), "10000", limits),
+      store.reserveOptionalAttempt(lease, null, makeEv("opt-join", "join"), "10000", limits),
+    ]);
+    const granted = [compactRes, joinRes].filter((entry) => entry.allowed);
+    const declined = [compactRes, joinRes].filter((entry) => !entry.allowed);
+    expect(granted).toHaveLength(1);
+    expect(declined).toEqual([{ allowed: false, reason: "optional_limit" }]);
+
+    // Simulate process restart by reading durable ledger state from PostgreSQL.
+    const reloaded = await store.loadRunUsageLedgerState(runId);
+    expect(reloaded.optionalAttemptsUsed).toBe(1);
+    expect(reloaded.attemptCount).toBe(1);
+    expect(reloaded.attemptIds).toHaveLength(1);
+
+    const afterRestart = await store.reserveOptionalAttempt(
+      lease,
+      null,
+      makeEv("opt-after-restart", "join"),
+      "10000",
+      limits,
+    );
+    expect(afterRestart).toEqual({ allowed: false, reason: "optional_limit" });
+  });
 });
 const output: GeneratedOutput = {
   body: "Verified result",
