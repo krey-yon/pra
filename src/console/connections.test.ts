@@ -392,3 +392,30 @@ test("Ollama and vLLM presets are exposed with optional allowlisted local API ke
     createConnectionServices().testModel(localConfig, AbortSignal.timeout(1000)),
   ).rejects.toMatchObject({ code: "invalid_connection" });
 });
+
+test("STRIVON_ALLOW_LOCAL_MODELS permits loopback hosts while still blocking cloud metadata IPs", async () => {
+  const local = await publicModelEndpoint("http://127.0.0.1:11434/v1", {
+    STRIVON_ALLOW_LOCAL_MODELS: "true",
+  });
+  expect(local.privateAllowed).toBe(true);
+  expect(local.url.hostname).toBe("127.0.0.1");
+
+  expect(parsePrivateHostAllowlist({ STRIVON_ALLOW_LOCAL_MODELS: "true" })).toEqual(
+    expect.arrayContaining([
+      { host: "localhost" },
+      { host: "127.0.0.1" },
+      { host: "::1" },
+      { host: "host.docker.internal" },
+    ]),
+  );
+
+  await expect(
+    publicModelEndpoint("https://169.254.169.254/latest", {
+      STRIVON_ALLOW_LOCAL_MODELS: "true",
+    }),
+  ).rejects.toMatchObject({ code: "invalid_connection" });
+
+  await expect(
+    publicModelEndpoint("http://localhost:11434/v1", {}),
+  ).rejects.toThrow(/STRIVON_ALLOW_LOCAL_MODELS=true/);
+});

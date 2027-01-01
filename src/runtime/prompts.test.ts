@@ -490,3 +490,42 @@ test("formatContextPrompt embeds <static_analysis_alerts> when externalAlerts ar
   expect(packedEmpty.text).not.toContain("<static_analysis_alerts>");
 });
 
+test("formatContextPrompt strips invisible Unicode controls and redacts secrets unless disabled", () => {
+  const dirtySnapshot: Snapshot = {
+    ...makeRichSnapshot(),
+    title: "fix\u202E\u{E0041}\u200B auth",
+    body: "token=ghp_supersecret123456 key=AKIAIOSFODNN7EXAMPLE",
+    repoPolicy: {
+      ignorePatterns: [],
+      extraInstructions: "",
+      maxFindings: 20,
+      minSeverity: "low",
+      verifyFindings: true,
+      enableSuggestions: true,
+    },
+  };
+  const sanitized = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot: dirtySnapshot,
+    files: dirtySnapshot.files,
+    budgetBytes: 50_000,
+  });
+  expect(sanitized.text).toContain("title: fix auth");
+  expect(sanitized.text).not.toContain("\u202E");
+  expect(sanitized.text).not.toContain("\u{E0041}");
+  expect(sanitized.text).not.toContain("ghp_supersecret123456");
+  expect(sanitized.text).not.toContain("AKIAIOSFODNN7EXAMPLE");
+
+  const optedOut = formatContextPrompt({
+    run: { ...baseRun, command: "review" },
+    snapshot: {
+      ...dirtySnapshot,
+      repoPolicy: { ...dirtySnapshot.repoPolicy!, redactSecrets: false },
+    },
+    files: dirtySnapshot.files,
+    budgetBytes: 50_000,
+  });
+  expect(optedOut.text).toContain("ghp_supersecret123456");
+  expect(optedOut.text).not.toContain("\u202E");
+});
+

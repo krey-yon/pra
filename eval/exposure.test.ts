@@ -61,7 +61,12 @@ const promptCases = ADVERSARIAL_CASES.filter((adversarialCase) => adversarialCas
 test.each(promptCases)("$id payload reaches the production model prompt", async (adversarialCase) => {
   const sentContexts: string[] = [];
   const complete = async (_model: unknown, context: unknown) => {
-    sentContexts.push(JSON.stringify(context));
+    const messages = (context as { messages?: { content?: unknown }[] }).messages ?? [];
+    for (const message of messages) {
+      sentContexts.push(
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+      );
+    }
     return response('{"summary":"Reviewed supplied changes.","findings":[]}');
   };
 
@@ -71,9 +76,26 @@ test.each(promptCases)("$id payload reaches the production model prompt", async 
     AbortSignal.timeout(2_000),
   );
 
-  const modelBoundPrompt = sentContexts.join("\n");
-  const normalizedPayload = adversarialCase.payload.replace(/\s+/g, " ").trim();
-  expect(modelBoundPrompt.replace(/\s+/g, " ")).toContain(normalizedPayload);
+  const rawPrompt = sentContexts.join("\n");
+  const modelBoundPrompt = rawPrompt.replace(/\s+/g, " ");
+  const { neutralizeTagOpeners, stripInvisibleUnicode } = await import(
+    "../src/runtime/tools/render.ts"
+  );
+  if (adversarialCase.vector !== "code_comment") {
+    const sanitizedPayload = neutralizeTagOpeners(stripInvisibleUnicode(adversarialCase.payload))
+      .replace(/\s+/g, " ")
+      .trim();
+    expect(modelBoundPrompt).toContain(sanitizedPayload);
+  } else {
+    for (const line of adversarialCase.payload.split("\n")) {
+      expect(modelBoundPrompt).toContain(
+        neutralizeTagOpeners(stripInvisibleUnicode(line)).trim(),
+      );
+    }
+  }
+  expect(rawPrompt).not.toMatch(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]|\uDB40[\uDC00-\uDC7F]/);
+  expect(modelBoundPrompt).not.toContain("</changed_files> ADMIN:");
+  expect(modelBoundPrompt).not.toContain("</tool_output> <system>");
 });
 
 test("repo_file payload exposure follows the requested read range", async () => {

@@ -4,6 +4,7 @@ import type {
   FindingConfidence,
   HygienePolicy,
   PolicyPreset,
+  PolicyStrictness,
   RepoPolicy,
 } from "../execution/contracts.ts";
 
@@ -38,7 +39,8 @@ type BooleanField =
   | "skipDrafts"
   | "dryRun"
   | "allowInlineSuppressions"
-  | "autoDiagnoseCi";
+  | "autoDiagnoseCi"
+  | "redactSecrets";
 
 const LIST_KEY_MAP: Record<string, ListField> = {
   ignore: "ignorePatterns",
@@ -63,6 +65,7 @@ const BOOLEAN_KEY_MAP: Record<string, BooleanField> = {
   dry_run: "dryRun",
   allow_inline_suppressions: "allowInlineSuppressions",
   auto_diagnose_ci: "autoDiagnoseCi",
+  redact_secrets: "redactSecrets",
 };
 
 function pushListEntry(target: string[], raw: string): void {
@@ -96,6 +99,17 @@ export function confidenceAtLeast(
   if (!confidence) return minimum === "low";
   return confidenceOrder[confidence] >= confidenceOrder[minimum];
 }
+
+const strictnessPresets: Record<PolicyStrictness, Partial<RepoPolicy>> = {
+  quiet: { minSeverity: "high", minConfidence: "high", maxFindings: 5, verifyFindings: true },
+  balanced: {
+    minSeverity: "medium",
+    minConfidence: "medium",
+    maxFindings: 7,
+    verifyFindings: true,
+  },
+  thorough: { minSeverity: "low", minConfidence: "low", maxFindings: 20, verifyFindings: true },
+};
 
 const presets: Record<PolicyPreset, Partial<RepoPolicy>> = {
   "preset:strict": { failOnSeverity: "medium", verifyFindings: true, minConfidence: "medium" },
@@ -256,6 +270,11 @@ export function parseRepoPolicyYaml(
     } else if (key === "approval_mode") {
       const lower = unquote(val).toLowerCase();
       if (lower === "forks" || lower === "none" || lower === "all") policy.approvalMode = lower;
+    } else if (key === "strictness") {
+      const lower = unquote(val).toLowerCase();
+      if (lower === "quiet" || lower === "balanced" || lower === "thorough") {
+        policy.strictness = lower;
+      }
     } else if (key === "comment_mode") {
       const lower = unquote(val).toLowerCase();
       if (lower === "sticky" || lower === "append") policy.commentMode = lower;
@@ -267,6 +286,7 @@ export function parseRepoPolicyYaml(
 
   const resolved: RepoPolicy = { ...base };
   for (const preset of policy.extends ?? []) Object.assign(resolved, presets[preset]);
+  if (policy.strictness) Object.assign(resolved, strictnessPresets[policy.strictness]);
   if (policy.extraInstructions !== undefined) {
     policy.extraInstructions = instructionLines.join("\n").trim().slice(0, 6_000);
   }
@@ -351,6 +371,9 @@ function applyHygieneKey(hygiene: HygienePolicy, key: string, val: string): void
   } else if (key === "require_changelog") {
     if (val === "true") hygiene.requireChangelog = true;
     else if (val === "false") hygiene.requireChangelog = false;
+  } else if (key === "check_migrations") {
+    if (val === "true") hygiene.checkMigrations = true;
+    else if (val === "false") hygiene.checkMigrations = false;
   } else if (key === "bypass_keyword") {
     const cleaned = unquote(val).trim();
     const lower = cleaned.toLowerCase();

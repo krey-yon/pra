@@ -14,6 +14,8 @@ MODEL_API_KEY=... npm run eval -- --matrix openai/gpt-5-mini,anthropic/claude-so
 
 ## Modes and exit codes
 
+> **Important:** `eval/baseline.json` is an **offline deterministic fixture CI gate** (mock candidates passed through `filterFindings` and deterministic scoring). Its `1.0 / 1.0 / 0.0` metrics verify regression safety in CI and are **not** live-model accuracy benchmarks. Live-model results belong in separate `--out` / `--leaderboard` artifacts generated with real `MODEL_API_KEY` runs.
+
 - **Offline** (default): findings come from each case's `offlineCandidates`, then go through
   `filterFindings` and the same scorer used for live output. Fully deterministic.
 - **Live**: requires `MODEL_API_KEY` plus `--provider/--model` or `--matrix`. Explicitly

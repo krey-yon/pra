@@ -1,4 +1,5 @@
 import { AppError } from "../../errors/app-error.ts";
+import { resolveGithubApiOrigin } from "../api-origin.ts";
 
 export type TokenRequest = (
   url: string,
@@ -11,8 +12,9 @@ export async function exchangeInstallationToken(
   jwt: string,
   installationId: number,
   request: TokenRequest,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<InstallationToken> {
-  const response = await request(installationAccessTokensUrl(installationId), {
+  const response = await request(installationAccessTokensUrl(installationId, env), {
     method: "POST",
     headers: {
       authorization: `Bearer ${jwt}`,
@@ -25,8 +27,8 @@ export async function exchangeInstallationToken(
   return readInstallationToken(response.body);
 }
 
-function installationAccessTokensUrl(installationId: number): string {
-  return `https://api.github.com/app/installations/${installationId}/access_tokens`;
+function installationAccessTokensUrl(installationId: number, env: NodeJS.ProcessEnv): string {
+  return `${resolveGithubApiOrigin(env)}/app/installations/${installationId}/access_tokens`;
 }
 
 function readInstallationToken(body: unknown): InstallationToken {

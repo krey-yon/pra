@@ -1,0 +1,19 @@
+# Example Bitbucket Pipelines template running Strivon CLI on pull requests.
+# Configure MODEL_PROVIDER, MODEL_ID, and MODEL_API_KEY as repository variables.
+
+pipelines:
+  pull-requests:
+    "**":
+      - step:
+          name: Strivon Review
+          image: node:24-bookworm-slim
+          clone:
+            depth: full
+          script:
+            - apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+            - git clone --depth 1 https://github.com/krey-yon/pra.git /opt/strivon
+            - npm ci --prefix /opt/strivon --ignore-scripts --omit=dev
+            - node /opt/strivon/src/cli/review.ts ci --cwd "$BITBUCKET_CLONE_DIR" --base "origin/$BITBUCKET_PR_DESTINATION_BRANCH" --fail-on high --sarif-out strivon.sarif --json > strivon-report.json
+          artifacts:
+            - strivon-report.json
+            - strivon.sarif

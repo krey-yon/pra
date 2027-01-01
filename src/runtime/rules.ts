@@ -1,5 +1,20 @@
 import { matchGlob } from "./repo-policy.ts";
 
+/** Repository instruction files loaded from the trusted base branch across GitHub and local CLI. */
+export const BASE_INSTRUCTION_FILES: readonly string[] = [
+  "AGENTS.md",
+  "CLAUDE.md",
+  ".strivon/rules.md",
+  ".github/copilot-instructions.md",
+  ".cursorrules",
+];
+
+/** Rule directories supporting frontmatter globs/alwaysApply (`*.md` and Cursor `*.mdc`). */
+export const SCOPED_RULE_DIRS: readonly { dir: string; extensions: readonly string[] }[] = [
+  { dir: ".strivon/rules", extensions: [".md"] },
+  { dir: ".cursor/rules", extensions: [".mdc", ".md"] },
+];
+
 export type RuleFile = {
   path: string;
   body: string;
@@ -9,7 +24,7 @@ export type RuleFile = {
 };
 
 /**
- * Minimal safe parser for `.strivon/rules/*.md` frontmatter:
+ * Minimal safe parser for `.strivon/rules/*.md` and `.cursor/rules/*.mdc` frontmatter:
  * supports scalar/comma/inline-array `globs` and boolean `alwaysApply`; ignores other keys.
  */
 export function parseRuleMarkdown(path: string, raw: string): RuleFile {

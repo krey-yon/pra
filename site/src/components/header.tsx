@@ -1,102 +1,105 @@
 "use client";
 
-import { ArrowUpRight, Menu, X } from "@/components/vitrum-icons";
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ButtonLink } from "@/components/button";
+import { ArrowUpRight, Menu, X } from "@/components/vitrum-icons";
 import { PRODUCT_NAME } from "@/lib/content";
 
-const NAV = [
-  { n: "01", href: "/#features", label: "Pipeline" },
-  { n: "02", href: "/#examples", label: "Commands" },
-  { n: "03", href: "/#pricing", label: "Pricing" },
-  { n: "04", href: "/docs", label: "Docs" },
-] as const;
+interface NavDestination {
+  readonly index: string;
+  readonly href: string;
+  readonly label: string;
+}
+
+const PRIMARY_LINKS: readonly NavDestination[] = [
+  { index: "01", href: "/#features", label: "Pipeline" },
+  { index: "02", href: "/#examples", label: "Commands" },
+  { index: "03", href: "/#pricing", label: "Pricing" },
+  { index: "04", href: "/docs", label: "Docs" },
+];
 
 export function Header() {
-  const [open, setOpen] = useState(false);
-  const [instant, setInstant] = useState(false);
-  const [stuck, setStuck] = useState(false);
-  const sentinel = useRef<HTMLDivElement>(null);
-  const menuButton = useRef<HTMLButtonElement>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [skipTransition, setSkipTransition] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const topSentinelRef = useRef<HTMLDivElement>(null);
+  const toggleButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    const node = sentinel.current;
-    if (node === null) {
-      return undefined;
-    }
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry !== undefined) {
-        setStuck(!entry.isIntersecting);
-      }
+    const sentinel = topSentinelRef.current;
+    if (!sentinel) return;
+    const observer = new IntersectionObserver((entries) => {
+      const first = entries[0];
+      if (first) setIsScrolled(!first.isIntersecting);
     });
-    observer.observe(node);
+    observer.observe(sentinel);
     return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
-    if (!open) {
-      return undefined;
+    if (!drawerOpen) return;
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setDrawerOpen(false);
+      toggleButtonRef.current?.focus();
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        menuButton.current?.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open]);
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [drawerOpen]);
 
-  const closeForNavigation = () => {
-    if (!open) {
-      return;
-    }
+  function dismissMenuImmediately() {
+    if (!drawerOpen) return;
     flushSync(() => {
-      setInstant(true);
-      setOpen(false);
+      setSkipTransition(true);
+      setDrawerOpen(false);
     });
-  };
+  }
+
+  function handleMenuToggle() {
+    setSkipTransition(false);
+    setDrawerOpen((prev) => !prev);
+  }
 
   return (
     <>
       <div
-        ref={sentinel}
+        ref={topSentinelRef}
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 top-0 h-px"
       />
       <header
-        data-stuck={stuck}
-        data-open={open}
+        data-stuck={isScrolled}
+        data-open={drawerOpen}
         className="site-header sticky top-0 z-40"
       >
         <div className="navbar-shell">
           <Link
             href="/"
-            className="nav-brand flex min-w-0 items-center gap-2.5 text-text"
             aria-label={`${PRODUCT_NAME} home`}
+            className="nav-brand flex min-w-0 items-center gap-2.5 text-text"
           >
             <Image
               src="/logo-owl.webp"
               alt=""
               width={32}
               height={32}
-              className="size-8 shrink-0 object-contain"
               priority
+              className="size-8 shrink-0 object-contain"
             />
             <span className="truncate font-semibold">{PRODUCT_NAME}</span>
-            <span className="hidden border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wider text-text-tertiary uppercase sm:inline-block">
+            <span className="hidden border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-text-tertiary sm:inline-block">
               SELF-HOSTED
             </span>
           </Link>
 
           <nav aria-label="Primary" className="nav-links hidden items-center md:flex">
-            {NAV.map((item) => (
-              <a key={item.href} href={item.href} className="nav-link">
-                <span className="font-mono text-[11px] text-accent-text">{item.n}</span>
-                <span>{item.label}</span>
+            {PRIMARY_LINKS.map((link) => (
+              <a key={link.href} href={link.href} className="nav-link">
+                <span className="font-mono text-[11px] text-accent-text">{link.index}</span>
+                <span>{link.label}</span>
               </a>
             ))}
           </nav>
@@ -104,29 +107,26 @@ export function Header() {
           <div className="nav-actions flex items-center gap-2">
             <ButtonLink
               href="/#usage"
+              onClick={dismissMenuImmediately}
               className="nav-deploy h-9"
               trailingIcon={<ArrowUpRight className="size-4" />}
-              onClick={closeForNavigation}
             >
               Deploy agent
             </ButtonLink>
             <button
-              ref={menuButton}
+              ref={toggleButtonRef}
               type="button"
-              className="btn btn-ghost size-9 px-0 md:hidden"
-              aria-expanded={open}
+              onClick={handleMenuToggle}
+              aria-expanded={drawerOpen}
               aria-controls="mobile-menu"
-              aria-label={open ? "Close menu" : "Open menu"}
-              onClick={() => {
-                setInstant(false);
-                setOpen((value) => !value);
-              }}
+              aria-label={drawerOpen ? "Close menu" : "Open menu"}
+              className="btn btn-ghost size-9 px-0 md:hidden"
             >
               <span className="swap size-5" aria-hidden="true">
-                <span data-shown={!open} className="grid place-items-center">
+                <span data-shown={!drawerOpen} className="grid place-items-center">
                   <Menu className="size-5" />
                 </span>
-                <span data-shown={open} className="grid place-items-center">
+                <span data-shown={drawerOpen} className="grid place-items-center">
                   <X className="size-5" />
                 </span>
               </span>
@@ -136,20 +136,20 @@ export function Header() {
 
         <div
           id="mobile-menu"
-          data-open={open}
-          data-instant={instant}
+          data-open={drawerOpen}
+          data-instant={skipTransition}
           className="menu-panel mobile-navigation bg-surface md:hidden"
         >
           <nav aria-label="Mobile" className="flex flex-col divide-y divide-line">
-            {NAV.map((item) => (
+            {PRIMARY_LINKS.map((link) => (
               <a
-                key={item.href}
-                href={item.href}
+                key={link.href}
+                href={link.href}
+                onClick={dismissMenuImmediately}
                 className="flex items-center gap-3 px-4 py-3 text-ui text-text-secondary hover:bg-bg hover:text-text"
-                onClick={closeForNavigation}
               >
-                <span className="font-mono text-xs text-accent-text">{item.n}</span>
-                <span>{item.label}</span>
+                <span className="font-mono text-xs text-accent-text">{link.index}</span>
+                <span>{link.label}</span>
               </a>
             ))}
           </nav>

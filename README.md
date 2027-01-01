@@ -20,7 +20,7 @@
 
 ---
 
-Strivon runs on infrastructure you control, keeps your GitHub App private key and AI provider credentials encrypted in your own PostgreSQL instance, and charges **$0 per developer seat**.
+Strivon runs on infrastructure you control, keeps your GitHub App private key and AI provider credentials encrypted in your own PostgreSQL instance, is **permissively licensed under ISC** (no AGPL copyleft, no core feature gating), and charges **$0 per developer seat**.
 
 ## Key Capabilities
 
@@ -87,7 +87,7 @@ extra_instructions: |
 
 `tools` can only narrow the read-only tool set (`read_file`, `search_code`, `list_directory`); it never adds capabilities, and an empty list disables repository tools for the run. A tool denied by policy is not exposed to the model and cannot run even if the model calls it by name.
 
-On GitHub, Strivon reads the owner’s `.github` repository for a default-branch `.strivon.yml` using the same installation. Grant that installation access to the repository to share policy. Defaults are cached for 60 seconds. A repository can select built-in presets with `extends: [preset:strict, preset:security]`. Presets apply in order, followed by explicit repository values. Ignore patterns and excluded checks accumulate across layers. Remote URLs are ignored.
+On GitHub, Strivon reads the owner’s `.github` repository for a default-branch `.strivon.yml` using the same installation. Grant that installation access to the repository to share policy. Defaults are cached for 60 seconds. Built-in presets (`extends: [preset:strict, preset:security]`) and `strictness: quiet | balanced | thorough` apply in order, followed by explicit repository values. Ignore patterns and excluded checks accumulate across layers. Remote URLs are ignored. Editor autocomplete schema: [`schema/strivon.schema.json`](schema/strivon.schema.json).
 
 ---
 
@@ -99,12 +99,35 @@ Use Node.js 24.22.2 or newer and run `npm ci` in the Strivon checkout. Set `MODE
 
 ```sh
 node src/cli/review.ts review --cwd /path/to/repo --staged
-node src/cli/review.ts ci --cwd /path/to/repo --base origin/main --fail-on high --json
+node src/cli/review.ts ci --cwd /path/to/repo --base origin/main --fail-on high --sarif-out strivon.sarif --json
 ```
 
-Without a selector, the CLI compares tracked working-tree changes with HEAD. Use `--base` for committed changes since the merge base. CI defaults to failing on high severity. Use `--fail-on none` to report findings without blocking. Posting requires an explicit `--post --base <ref>` and the environment variables `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `GITHUB_PR_NUMBER`.
+Without a selector, the CLI compares tracked working-tree changes with HEAD. Use `--base` for committed changes since the merge base. CI defaults to failing on high severity. Use `--fail-on none` to report findings without blocking, `--timeout <sec>` to bound runtime, and `--max-cost-usd <usd>` to fail when known spend exceeds your ceiling. Posting requires `--post --base <ref>` plus `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `GITHUB_PR_NUMBER` (and optionally `GITHUB_API_URL` for GitHub Enterprise Server).
 
-The [composite action](action.yml) runs CI on a checkout with the base branch available. Use full history (`fetch-depth: 0`), a trusted revision of the action and the inputs `base`, `model-provider`, `model-id` and `model-api-key`. Pass the key through Actions secrets. For models outside the catalog, also supply `model-base-url` and set `MODEL_API`, `MODEL_CONTEXT_WINDOW` and `MODEL_MAX_TOKENS` in the step environment.
+### GitHub Action (Zero Server / Zero Database)
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@v4
+    with:
+      fetch-depth: 0
+  - uses: krey-yon/pra@main
+    with:
+      base: origin/${{ github.base_ref }}
+      model-provider: openai
+      model-id: gpt-5-mini
+      model-api-key: ${{ secrets.MODEL_API_KEY }}
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+      post-review: "true"
+      sarif-output: strivon.sarif
+      max-cost-usd: "0.50"
+```
+
+The [composite action](action.yml) caches `node_modules`, posts deduplicated inline PR review comments + a summary comment when `post-review: "true"`, emits a rich `$GITHUB_STEP_SUMMARY`, writes structured Action outputs (`findings-count`, `high-count`, `verdict`, `decision`, `cost-usd`, `sarif-path`), and falls back to summary-only if GitHub rejects an inline anchor with HTTP 422. Starter templates for GitLab CI and Bitbucket Pipelines live in [`deploy/ci/`](deploy/ci/).
 
 ### Isolated Local Docker Trial
 
@@ -140,12 +163,12 @@ Open the single-use `#setup=...` URL printed by the installer to complete onboar
    - **Webhook URL**: `https://your-domain/webhooks`
    - **Repository permissions**: `Contents` (`Read-only`), `Pull requests` (`Read & write`), `Issues` (`Read & write`), `Checks` (`Read & write`, optional for Check Runs)
    - **Subscribe to events**: `Pull request`, `Issue comment`, `Pull request review comment`
-3. Save one of 17 AI provider keys (or a custom HTTPS endpoint) and enable target repositories.
+3. Save one of 17 AI provider keys (or a local Ollama/vLLM endpoint by setting `STRIVON_ALLOW_LOCAL_MODELS=true`) and enable target repositories.
 4. Configure your domain for automatic Caddy HTTPS (see [docs/install.md](docs/install.md) and [docs/readiness.md](docs/readiness.md)).
 
 ### Coolify, Railway, Render, Fly.io, or Shared Reverse Proxy
 
-If another proxy already owns ports `80`/`443` or you prefer environment-variable configuration over host secret files, deploy with [`docker-compose.paas.yml`](docker-compose.paas.yml) (`ROLE=all`, `AUTO_MIGRATE=true`, no bundled Caddy). See [docs/paas.md](docs/paas.md) for Coolify and PaaS setup instructions.
+If another proxy already owns ports `80`/`443` or you prefer environment-variable configuration over host secret files, deploy with [`docker-compose.paas.yml`](docker-compose.paas.yml) (`ROLE=all`, `AUTO_MIGRATE=true`, no bundled Caddy), or start from [`railway.json`](railway.json), [`render.yaml`](render.yaml), or [`fly.toml`](fly.toml). See [docs/paas.md](docs/paas.md) for Coolify and PaaS setup instructions.
 
 ---
 
@@ -165,12 +188,12 @@ npm run check:runtime     # Verify ESM runtime module entrypoint
 npm run lint              # Run oxlint with --deny-warnings
 npm run build:console     # Bundle React/Astryx console UI into src/console/assets/
 npm run build             # Typecheck + build console assets
-npm run eval              # Run curated 20-scenario PR review benchmark (offline baseline)
+npm run eval              # Run offline deterministic fixture gate (NOT live-model accuracy)
 npm test                  # Run Vitest suite (set TEST_DATABASE_URL for Postgres integration tests)
 npm run test:integration  # Run Postgres/pg-boss/console integration suite
 ```
 
-Run live model evaluation against curated fixtures:
+> Note: `eval/baseline.json` is an **offline deterministic fixture CI gate** (mock candidates verified for regression safety). Live-model benchmark runs require `MODEL_API_KEY`:
 
 ```bash
 MODEL_API_KEY=... npm run eval -- --provider openai --model gpt-5-mini
@@ -191,17 +214,20 @@ npm --prefix site run build
 - `src/app/` — HTTP server, GitHub webhook intake, and worker process entrypoint
 - `src/console/` — Admin console API, encrypted credentials, network settings, and React + Astryx UI (`src/console/ui/`)
 - `src/execution/` — Admission planner, PostgreSQL `ExecutionStore`, `pg-boss` worker, and fenced `orchestrator`
-- `src/runtime/` — Risk profiler, symbol impact pre-pass, bounded ReAct loop, citation/reflection gate, memory, and GitHub gateway
+- `src/runtime/` — Risk profiler, symbol impact pre-pass, bounded ReAct loop, citation/reflection gate, memory, SARIF import/export, and GitHub gateway
 - `src/db/` — Database pool, transactions, webhook inbox, and checksum-verified migration runner
-- `src/github/` — Webhook signature checks, App JWT minting, throttling/retry, and payload parsers
-- `eval/` — 20-case PR benchmark fixtures, precision/recall scorer, and CLI runner (`npm run eval`)
-- `migrations/` — Versioned PostgreSQL migrations (`0001`–`0005`)
-- `config/` & `scripts/` — Bundled `Caddyfile`, installer (`install.sh`), local trial (`try-strivon.sh`), and smoke tests
+- `src/github/` — GHES-capable API origin resolver, webhook signature checks, App JWT minting, throttling/retry, and payload parsers
+- `eval/` — Core/extended PR review fixtures, adversarial prompt-injection corpus, scorer, and CLI runner (`npm run eval`)
+- `migrations/` — Versioned PostgreSQL migrations (`0001`–`0025`)
+- `config/`, `deploy/`, & `scripts/` — Bundled `Caddyfile`, starter CI templates, installer (`install.sh`), local trial (`try-strivon.sh`), and smoke tests
+- `schema/` — JSON Schema for `.strivon.yml`
 - `site/` — Marketing site and end-to-end documentation (`strivon.dev`)
-- `docs/` — Installation, readiness, architecture diagrams, and ADRs
+- `docs/` — Installation, readiness, security architecture, roadmap status, architecture diagrams, and ADRs
 
 ## Security, Contributing & License
 
+- Security architecture & known gaps: [docs/security-architecture.md](docs/security-architecture.md)
 - Security reporting policy: [SECURITY.md](SECURITY.md)
+- Roadmap status (`S-001`–`S-165`): [docs/roadmap-status.md](docs/roadmap-status.md)
 - Contributing & extension guide: [CONTRIBUTING.md](CONTRIBUTING.md)
-- License: [ISC](LICENSE)
+- License: [ISC](LICENSE) (permissive — no AGPL)

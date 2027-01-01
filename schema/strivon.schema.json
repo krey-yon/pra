@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://strivon.dev/schemas/strivon.schema.json",
+  "title": "Strivon Repository Policy (.strivon.yml)",
+  "description": "Configuration schema matching keys parsed by src/runtime/repo-policy.ts.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "extends": {
+      "oneOf": [
+        { "type": "string", "enum": ["preset:strict", "preset:security"] },
+        {
+          "type": "array",
+          "items": { "type": "string", "enum": ["preset:strict", "preset:security"] }
+        }
+      ]
+    },
+    "strictness": {
+      "type": "string",
+      "enum": ["quiet", "balanced", "thorough"],
+      "description": "Applies baseline severity, confidence, and finding-cap defaults; explicit keys override."
+    },
+    "redact_secrets": {
+      "type": "boolean",
+      "default": true,
+      "description": "Redact high-confidence tokens, API keys, URL passwords, and PEM blocks before sending context to an LLM."
+    },
+    "min_severity": { "type": "string", "enum": ["low", "medium", "high"] },
+    "fail_on": { "type": "string", "enum": ["none", "off", "low", "medium", "high"] },
+    "fail_on_severity": { "type": "string", "enum": ["none", "off", "low", "medium", "high"] },
+    "min_confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+    "min_confidence_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "max_findings": { "type": "integer", "minimum": 1, "maximum": 30 },
+    "consensus_passes": { "type": "integer", "enum": [1, 2, 3] },
+    "verify_findings": { "type": "boolean" },
+    "enable_suggestions": { "type": "boolean" },
+    "fix_links": { "type": "boolean" },
+    "enable_fix_links": { "type": "boolean" },
+    "trigger_buttons": { "type": "boolean" },
+    "enable_trigger_buttons": { "type": "boolean" },
+    "skip_drafts": { "type": "boolean" },
+    "dry_run": { "type": "boolean" },
+    "allow_inline_suppressions": { "type": "boolean" },
+    "auto_diagnose_ci": { "type": "boolean" },
+    "approval_mode": { "type": "string", "enum": ["forks", "none", "all"] },
+    "comment_mode": { "type": "string", "enum": ["sticky", "append"] },
+    "describe_mode": { "type": "string", "enum": ["comment", "fenced_pr_body"] },
+    "ignore": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "ignore_paths": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "exclude": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "ignore_authors": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "ignore_labels": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "target_branches": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "excluded_checks": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "tools": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "allowed_tools": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 50 },
+    "extra_instructions": { "type": "string", "maxLength": 6000 },
+    "instructions": { "type": "string", "maxLength": 6000 },
+    "rules": { "type": "string", "maxLength": 6000 },
+    "hygiene": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_lines": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "max_files": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "min_description_chars": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "require_lockfile_sync": { "type": "boolean" },
+        "require_changelog": { "type": "boolean" },
+        "check_migrations": { "type": "boolean" },
+        "bypass_keyword": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "scheduler": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_bundles": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "max_active_bundles": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "max_active_calls": { "type": "integer", "minimum": 1, "maximum": 6 },
+        "max_optional_calls": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "max_run_micros": { "type": "string", "pattern": "^[0-9]+$" },
+        "final_reserve_micros": { "type": "string", "pattern": "^[0-9]+$" },
+        "final_reserve_ms": { "type": "integer", "minimum": 0, "maximum": 60000 }
+      }
+    }
+  }
+}

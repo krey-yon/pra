@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { AppError } from "../errors/app-error.ts";
 import type {
   ExternalStaticAlert,
   Finding,
   GeneratedOutput,
+  GenerationGateway,
+  MemoryGateway,
   RememberedFinding,
   RepoPolicy,
   Run,
@@ -20,9 +22,9 @@ import {
   filterSarifAlertsForDiff,
   parseSarifLog,
 } from "../runtime/sarif.ts";
+import { buildSarifLog } from "../runtime/sarif-export.ts";
 import { computeReviewVerdict } from "../runtime/verdict.ts";
 import { createGeneration } from "../runtime/generation.ts";
-import type { GenerationGateway, MemoryGateway } from "../execution/contracts.ts";
 import type { ModelConfig } from "../runtime/config.ts";
 import { NoopAgentMemory } from "../runtime/memory.ts";
 import { createLocalGitScmGateway, renderLocalOutput } from "./local-scm.ts";
@@ -37,16 +39,41 @@ export type LocalCliArgs = {
   baseRef?: string;
   failOn?: Finding["severity"] | "none";
   sarifPaths?: string[];
+  sarifOut?: string;
+  maxCostUsd?: number;
+  timeoutSeconds?: number;
   json: boolean;
   cwd: string;
 };
+
+function parsePositiveTimeoutSeconds(raw: string | undefined): number {
+  const value = raw?.trim();
+  if (!value || !/^[1-9]\d*$/.test(value)) {
+    throw new AppError("invalid_cli_args", "--timeout must be a positive integer (1..3600)");
+  }
+  const seconds = Number(value);
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) {
+    throw new AppError("invalid_cli_args", "--timeout must be between 1 and 3600 seconds");
+  }
+  return seconds;
+}
+
+function parseMaxCostUsd(raw: string | undefined): number {
+  const value = raw?.trim();
+  if (!value) throw new AppError("invalid_cli_args", "--max-cost-usd requires a number");
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new AppError("invalid_cli_args", "--max-cost-usd must be a non-negative number");
+  }
+  return amount;
+}
 
 export function parseCliArgs(argv: readonly string[], fallbackCwd = process.cwd()): LocalCliArgs {
   const commandRaw = argv[0];
   if (commandRaw !== "review" && commandRaw !== "ci") {
     throw new AppError(
       "invalid_cli_args",
-      "Usage: strivon <review|ci> [--staged | --base <ref>] [--sarif <path>] [--fail-on high] [--json]",
+      "Usage: strivon <review|ci> [--staged | --base <ref>] [--sarif <path>] [--sarif-out <path>] [--max-cost-usd <usd>] [--timeout <sec>] [--fail-on high] [--post] [--json]",
     );
   }
   const args: LocalCliArgs = {
@@ -91,6 +118,22 @@ export function parseCliArgs(argv: readonly string[], fallbackCwd = process.cwd(
       const value = token.slice("--sarif=".length);
       if (!value) throw new AppError("invalid_cli_args", "--sarif requires a path");
       (args.sarifPaths ??= []).push(value);
+    } else if (token === "--sarif-out") {
+      const value = argv[++index];
+      if (!value) throw new AppError("invalid_cli_args", "--sarif-out requires a path");
+      args.sarifOut = value;
+    } else if (token.startsWith("--sarif-out=")) {
+      const value = token.slice("--sarif-out=".length);
+      if (!value) throw new AppError("invalid_cli_args", "--sarif-out requires a path");
+      args.sarifOut = value;
+    } else if (token === "--timeout") {
+      args.timeoutSeconds = parsePositiveTimeoutSeconds(argv[++index]);
+    } else if (token.startsWith("--timeout=")) {
+      args.timeoutSeconds = parsePositiveTimeoutSeconds(token.slice("--timeout=".length));
+    } else if (token === "--max-cost-usd") {
+      args.maxCostUsd = parseMaxCostUsd(argv[++index]);
+    } else if (token.startsWith("--max-cost-usd=")) {
+      args.maxCostUsd = parseMaxCostUsd(token.slice("--max-cost-usd=".length));
     } else if (token === "--provider" || token === "--model") {
       const value = argv[++index];
       if (!value) throw new AppError("invalid_cli_args", `${token} requires a value`);
@@ -162,6 +205,113 @@ export function determineExitCode(
   return verdict.exitCode;
 }
 
+function findingCounts(output: GeneratedOutput): {
+  total: number;
+  high: number;
+  medium: number;
+  low: number;
+} {
+  const all = [...(output.observations ?? output.findings), ...(output.annotationFindings ?? [])];
+  let high = 0;
+  let medium = 0;
+  let low = 0;
+  for (const finding of all) {
+    if (finding.severity === "high") high++;
+    else if (finding.severity === "medium") medium++;
+    else low++;
+  }
+  return { total: all.length, high, medium, low };
+}
+
+function sanitizeOutputValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+export function formatActionOutputs(
+  output: GeneratedOutput,
+  sarifPath?: string,
+): Record<string, string> {
+  const counts = findingCounts(output);
+  const cost = output.incrementalCostUsd ?? output.usage?.costUsd ?? null;
+  return {
+    "findings-count": String(counts.total),
+    "high-count": String(counts.high),
+    "medium-count": String(counts.medium),
+    "low-count": String(counts.low),
+    verdict: sanitizeOutputValue(output.verdict?.checkConclusion ?? "neutral"),
+    decision: sanitizeOutputValue(output.verdict?.decision ?? "comment"),
+    partial: String(Boolean(output.partial)),
+    "cost-usd": typeof cost === "number" && Number.isFinite(cost) ? cost.toFixed(6) : "",
+    "sarif-path": sanitizeOutputValue(sarifPath ?? ""),
+  };
+}
+
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+export function formatStepSummary(
+  output: GeneratedOutput,
+  options: { costExceeded?: boolean; maxCostUsd?: number } = {},
+): string {
+  const counts = findingCounts(output);
+  const cost = output.incrementalCostUsd ?? output.usage?.costUsd ?? null;
+  const lines: string[] = [
+    "## Strivon PR Review",
+    "",
+    `- **Decision:** \`${output.verdict?.decision ?? "comment"}\` (\`${output.verdict?.checkConclusion ?? "neutral"}\`)`,
+    `- **Findings:** ${counts.total} total (${counts.high} high, ${counts.medium} medium, ${counts.low} low)`,
+  ];
+  if (typeof cost === "number" && Number.isFinite(cost)) {
+    const cap = options.maxCostUsd !== undefined ? ` / cap $${options.maxCostUsd.toFixed(4)}` : "";
+    lines.push(`- **Estimated cost:** $${cost.toFixed(4)}${cap}`);
+  }
+  if (options.costExceeded && options.maxCostUsd !== undefined) {
+    lines.push(`- **Budget warning:** run spend exceeded configured cap ($${options.maxCostUsd.toFixed(4)}).`);
+  }
+  if (output.partial) {
+    lines.push("- **Coverage:** partial (diff or context limits reached).");
+  }
+  if (output.body.trim()) {
+    lines.push("", output.body.trim());
+  }
+  const allFindings = [...(output.observations ?? output.findings), ...(output.annotationFindings ?? [])];
+  if (allFindings.length > 0) {
+    lines.push(
+      "",
+      "| Severity | Location | Finding |",
+      "| :--- | :--- | :--- |",
+      ...allFindings.slice(0, 30).map((f) => {
+        const text = f.title ? `**${f.title}** — ${f.body}` : f.body;
+        return `| \`${f.severity}\` | \`${escapeMarkdownCell(f.path)}:${f.line}\` | ${escapeMarkdownCell(text).slice(0, 240)} |`;
+      }),
+    );
+    if (allFindings.length > 30) {
+      lines.push("", `_Showing 30 of ${allFindings.length} findings._`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+async function writeGithubActionFiles(
+  env: NodeJS.ProcessEnv,
+  output: GeneratedOutput,
+  options: { sarifPath?: string; costExceeded?: boolean; maxCostUsd?: number },
+): Promise<void> {
+  const outputPath = env.GITHUB_OUTPUT?.trim();
+  if (outputPath) {
+    const entries = formatActionOutputs(output, options.sarifPath);
+    const payload = `${Object.entries(entries)
+      .map(([key, value]) => `${key}=${value}`)
+      .join("\n")}\n`;
+    await appendFile(outputPath, payload, "utf8");
+  }
+  const summaryPath = env.GITHUB_STEP_SUMMARY?.trim();
+  if (summaryPath) {
+    await appendFile(summaryPath, formatStepSummary(output, options), "utf8");
+  }
+}
+
 async function loadSarifAlerts(
   cwd: string,
   sarifPaths: readonly string[],
@@ -202,6 +352,9 @@ export async function runLocalReview(options: {
   baseRef?: string;
   failOn?: Finding["severity"] | "none";
   sarifPaths?: string[];
+  sarifOut?: string;
+  maxCostUsd?: number;
+  timeoutSeconds?: number;
   json?: boolean;
   env?: NodeJS.ProcessEnv;
   fetch?: typeof fetch;
@@ -214,9 +367,19 @@ export async function runLocalReview(options: {
   exitCode: number;
   rendered: string;
   snapshot: Awaited<ReturnType<ScmGateway["snapshot"]>>;
+  sarifPath?: string;
+  costExceeded?: boolean;
 }> {
   const env = options.env ?? process.env;
-  const signal = options.signal ?? AbortSignal.timeout(180_000);
+  const timeoutSeconds =
+    options.timeoutSeconds ??
+    (env.STRIVON_TIMEOUT_SECONDS?.trim()
+      ? parsePositiveTimeoutSeconds(env.STRIVON_TIMEOUT_SECONDS)
+      : 180);
+  const maxCostUsd =
+    options.maxCostUsd ??
+    (env.STRIVON_MAX_COST_USD?.trim() ? parseMaxCostUsd(env.STRIVON_MAX_COST_USD) : undefined);
+  const signal = options.signal ?? AbortSignal.timeout(timeoutSeconds * 1_000);
   const scm =
     options.scm ??
     createLocalGitScmGateway({
@@ -256,11 +419,19 @@ export async function runLocalReview(options: {
       partial: Boolean(snapshot.skippedFiles?.length),
       usage: null,
     };
+    let sarifPath: string | undefined;
+    if (options.sarifOut) {
+      sarifPath = resolve(options.cwd, options.sarifOut);
+      await mkdir(dirname(sarifPath), { recursive: true });
+      await writeFile(sarifPath, `${JSON.stringify(buildSarifLog(output), null, 2)}\n`, "utf8");
+    }
+    await writeGithubActionFiles(env, output, { sarifPath });
     return {
       output,
       snapshot,
       exitCode: 0,
       rendered: renderLocalOutput(output, { json: options.json }),
+      ...(sarifPath ? { sarifPath } : {}),
     };
   }
   if (loadedAlerts.length > 0) {
@@ -319,12 +490,28 @@ export async function runLocalReview(options: {
           },
         }),
       };
+  const observedCost = resolvedOutput.incrementalCostUsd ?? resolvedOutput.usage?.costUsd ?? null;
+  const costExceeded =
+    maxCostUsd !== undefined &&
+    typeof observedCost === "number" &&
+    Number.isFinite(observedCost) &&
+    observedCost > maxCostUsd;
+  let sarifPath: string | undefined;
+  if (options.sarifOut) {
+    sarifPath = resolve(options.cwd, options.sarifOut);
+    await mkdir(dirname(sarifPath), { recursive: true });
+    await writeFile(sarifPath, `${JSON.stringify(buildSarifLog(resolvedOutput), null, 2)}\n`, "utf8");
+  }
   if (options.post) await scm.publish(run, resolvedOutput, "<!-- strivon:cli -->", signal);
+  await writeGithubActionFiles(env, resolvedOutput, { sarifPath, costExceeded, maxCostUsd });
+  const verdictExitCode = determineExitCode(resolvedOutput, failOn, verdictContext);
   return {
     output: resolvedOutput,
-    exitCode: determineExitCode(resolvedOutput, failOn, verdictContext),
+    exitCode: costExceeded ? 1 : verdictExitCode,
     rendered: renderLocalOutput(resolvedOutput, { json: options.json }),
     snapshot,
+    ...(sarifPath ? { sarifPath } : {}),
+    ...(costExceeded ? { costExceeded } : {}),
   };
 }
 
@@ -340,6 +527,9 @@ export async function main(
       ...(args.baseRef ? { baseRef: args.baseRef } : {}),
       ...(args.failOn ? { failOn: args.failOn } : {}),
       ...(args.sarifPaths?.length ? { sarifPaths: args.sarifPaths } : {}),
+      ...(args.sarifOut ? { sarifOut: args.sarifOut } : {}),
+      ...(args.maxCostUsd !== undefined ? { maxCostUsd: args.maxCostUsd } : {}),
+      ...(args.timeoutSeconds !== undefined ? { timeoutSeconds: args.timeoutSeconds } : {}),
       json: args.json,
       post: args.post,
       env: {
@@ -348,6 +538,9 @@ export async function main(
         MODEL_ID: args.model ?? env.MODEL_ID,
       },
     });
+    if (result.costExceeded) {
+      process.stderr.write("Strivon review spend exceeded configured --max-cost-usd cap.\n");
+    }
     process.stdout.write(`${result.rendered}\n`);
     return result.exitCode;
   } catch (error) {
