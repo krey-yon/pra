@@ -115,7 +115,7 @@ test("end-to-end high-risk review publishes SVG verdict card, signed triggers, a
         additions: 45,
         deletions: 8,
         changedLines: [12],
-        patch: "@@ -10,1 +10,3 @@\n+export function check() {}",
+        patch: "@@ -10,3 +10,3 @@\n context10\n context11\n+export function check() {}",
       },
     ],
   };
@@ -186,21 +186,21 @@ test("end-to-end local self-host falls back cleanly to mdxcn ASCII without broke
         additions: 80,
         deletions: 10,
         changedLines: [2],
-        patch: "@@ -1 +1 @@\n+x",
+        patch: "@@ -1,2 +1,2 @@\n context\n+x",
       },
       {
         path: "src/worker/b.ts",
         additions: 50,
         deletions: 5,
         changedLines: [2],
-        patch: "@@ -1 +1 @@\n+y",
+        patch: "@@ -1,2 +1,2 @@\n context\n+y",
       },
       {
         path: "src/worker/c.ts",
         additions: 40,
         deletions: 2,
         changedLines: [2],
-        patch: "@@ -1 +1 @@\n+z",
+        patch: "@@ -1,2 +1,2 @@\n context\n+z",
       },
     ],
   };

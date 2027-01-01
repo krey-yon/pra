@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
@@ -566,9 +567,17 @@ export function createLocalGitScmGateway(options: LocalGitScmOptions): ScmGatewa
       options.staged ? "STAGED" : options.baseRef ? headSha : "WORKTREE";
     const baseSnapshotRef = (): string => baseSha;
 
+    const diffHash = createHash("sha256").update(diffText, "utf8").digest("hex").slice(0, 16);
+    const snapshotContentId = options.staged
+      ? `staged:${baseSha}:${diffHash}`
+      : options.baseRef
+        ? `commit:${headSha}`
+        : `worktree:${baseSha}:${diffHash}`;
+
     const snapshot: Snapshot = {
       headSha,
       baseSha,
+      snapshotContentId,
       headBranch,
       title,
       body: "",

@@ -852,6 +852,55 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     await store.saveBundleCheckpoint(first, cp0Updated);
     expect(await store.loadBundleCheckpoints(id, "sha-a")).toEqual([cp0Updated, cp1]);
 
+    // Typed evidenceManifest round-trips verbatim and enforces the 256 KB ceiling.
+    const cpWithManifest: BundleCheckpoint = {
+      ...cp0Updated,
+      bundleIndex: 2,
+      evidenceManifest: {
+        version: 1,
+        scope: {
+          runId: id,
+          headSha: "sha-a",
+          bundleKey: "bundle-2",
+          pass: 0,
+          role: "review",
+          attempt: 1,
+        },
+        planIdentity: "plan-1",
+        policyHash: "policy-1",
+        modelRoute: "anthropic/claude-sonnet",
+        promptVersion: "v1",
+        snapshotContentId: "snap-1",
+        spans: [
+          {
+            path: "src/b.ts",
+            start: 10,
+            end: 14,
+            origin: "patch",
+            contentId: "cid-10-14",
+          },
+        ],
+        clampedLines: [{ path: "src/b.ts", lines: [15] }],
+        receipts: [{ callId: "call-1", turn: 0, completed: true }],
+        acceptedCandidateIds: ["cand-1"],
+      },
+    };
+    await store.saveBundleCheckpoint(first, cpWithManifest);
+    const reloaded = await store.loadBundleCheckpoints(id, "sha-a");
+    expect(reloaded[2]).toEqual(cpWithManifest);
+
+    // Oversized manifest payload rejected without truncating proof.
+    await expect(
+      store.saveBundleCheckpoint(first, {
+        ...cpWithManifest,
+        bundleIndex: 3,
+        evidenceManifest: {
+          ...cpWithManifest.evidenceManifest!,
+          acceptedCandidateIds: Array.from({ length: 20_000 }, (_, i) => `cand-${i}-padded-id`),
+        },
+      }),
+    ).rejects.toMatchObject({ code: "invalid_checkpoint" });
+
     // Oversized checkpoint rejected before persisting.
     await expect(
       store.saveBundleCheckpoint(first, {

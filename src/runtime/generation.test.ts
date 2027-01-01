@@ -1958,3 +1958,164 @@ test("Plan 01 regression: packed-out calendar.ts:41 cannot credit bundle A witho
     exitCode: 1,
   });
 });
+
+test("checkpoint manifest enforces legacy miss, policyHash, modelRoute, snapshotContentId, ignorePatterns, and acceptedCandidateIds", async () => {
+  // 10 modA files fill bundle 0 (maxFilesPerBundle = 10) so modB/second.ts lands in bundle 1,
+  // with short lines so every patch line produces verified manifest spans.
+  const files = [
+    { path: "src/modA/first.ts", patch: "@@ -1,1 +1,1 @@\n+export const first = 1;", changedLines: [1] },
+    ...Array.from({ length: 9 }, (_, i) => ({
+      path: `src/modA/pad_${i}.ts`,
+      patch: `@@ -1,1 +1,1 @@\n+export const pad_${i} = ${i};`,
+      changedLines: [1],
+    })),
+    { path: "src/modB/second.ts", patch: "@@ -1,1 +1,1 @@\n+export const second = 2;", changedLines: [1] },
+  ];
+  const repoTools = {
+    readFile: vi.fn(async () => ({
+      ok: false as const,
+      code: "not_found" as const,
+      message: "missing",
+      retryable: false,
+    })),
+    searchCode: vi.fn(async () => ({
+      ok: true as const,
+      items: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    })),
+    listDirectory: vi.fn(async () => ({
+      ok: true as const,
+      path: "",
+      ref: "head" as const,
+      refSha: "head",
+      snapshotId: "head:head",
+      entries: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    })),
+  };
+
+  let stored: BundleCheckpoint[] = [];
+  const checkpoints = {
+    load: vi.fn(async () => stored),
+    save: vi.fn(async (cp: BundleCheckpoint) => {
+      stored = [...stored.filter((entry) => entry.bundleIndex !== cp.bundleIndex), cp];
+    }),
+  };
+
+  const modelConfig = { ...config };
+  const initialComplete = vi.fn(async () =>
+    response(
+      JSON.stringify({
+        summary: "Saved bundle",
+        findings: [],
+      }),
+    ),
+  );
+  await createGeneration(modelConfig, initialComplete, { evidenceMode: "enforce" }).generate(
+    run,
+    {
+      ...snapshot,
+      snapshotContentId: "worktree:base:aaa",
+      files,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+      checkpoints,
+    },
+    AbortSignal.timeout(2_000),
+  );
+  expect(initialComplete).toHaveBeenCalledTimes(2);
+  expect(stored[0]?.evidenceManifest?.version).toBe(1);
+
+  const countCalls = async (opts: {
+    overrideConfig?: typeof modelConfig;
+    policyYaml?: string;
+    snapshotContentId?: string;
+    mutateStored?: (entries: BundleCheckpoint[]) => BundleCheckpoint[];
+  }): Promise<number> => {
+    const savedCopy = stored.map((entry) => structuredClone(entry));
+    const active = opts.mutateStored ? opts.mutateStored(savedCopy) : savedCopy;
+    const fn = vi.fn(async () => response(JSON.stringify({ summary: "Re-ran", findings: [] })));
+    await createGeneration(opts.overrideConfig ?? modelConfig, fn, {
+      evidenceMode: "enforce",
+    }).generate(
+      run,
+      {
+        ...snapshot,
+        snapshotContentId: opts.snapshotContentId ?? "worktree:base:aaa",
+        files,
+        repoPolicy: parseRepoPolicyYaml(opts.policyYaml ?? "verify_findings: false"),
+        repoTools,
+        checkpoints: {
+          load: async () => active,
+          save: async () => {},
+        },
+      },
+      AbortSignal.timeout(2_000),
+    );
+    return fn.mock.calls.length;
+  };
+
+  // Matching manifest resumes both bundles with zero model calls.
+  expect(await countCalls({})).toBe(0);
+
+  // Legacy checkpoint without evidenceManifest is a cache miss in enforce mode.
+  expect(
+    await countCalls({
+      mutateStored: (entries) =>
+        entries.map((entry, idx) =>
+          idx === 0 ? { ...entry, evidenceManifest: undefined } : entry,
+        ),
+    }),
+  ).toBe(1);
+
+  // Policy hash change invalidates both bundles.
+  expect(await countCalls({ policyYaml: "verify_findings: false\nmin_severity: high" })).toBe(2);
+
+  // Model route change invalidates both bundles.
+  expect(await countCalls({ overrideConfig: { ...modelConfig, modelId: "other-model" } })).toBe(2);
+
+  // Dirty checkout snapshotContentId change invalidates both bundles.
+  expect(await countCalls({ snapshotContentId: "worktree:base:bbb" })).toBe(2);
+
+  // Newly ignored path rejects checkpoint replay on resume.
+  expect(
+    await countCalls({
+      policyYaml: "verify_findings: false\nignore:\n  - src/modA/first.ts",
+    }),
+  ).toBe(2);
+
+  // Tampered findings failing acceptedCandidateIds force a cache miss.
+  expect(
+    await countCalls({
+      mutateStored: (entries) =>
+        entries.map((entry, idx) =>
+          idx === 0
+            ? {
+                ...entry,
+                findings: [{ path: "src/modA/first.ts", line: 1, severity: "high", body: "injected" }],
+              }
+            : entry,
+        ),
+    }),
+  ).toBe(1);
+
+  // Tampered span contentId forces a cache miss.
+  expect(
+    await countCalls({
+      mutateStored: (entries) =>
+        entries.map((entry, idx) =>
+          idx === 0 && entry.evidenceManifest
+            ? {
+                ...entry,
+                evidenceManifest: {
+                  ...entry.evidenceManifest,
+                  spans: entry.evidenceManifest.spans.map((span, sIdx) =>
+                    sIdx === 0 ? { ...span, contentId: "tampered" } : span,
+                  ),
+                },
+              }
+            : entry,
+        ),
+    }),
+  ).toBe(1);
+});

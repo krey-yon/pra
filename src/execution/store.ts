@@ -503,6 +503,11 @@ export class ExecutionStore {
         toolEvidence: Array.isArray(data.toolEvidence)
           ? data.toolEvidence.filter((entry): entry is string => typeof entry === "string")
           : [],
+        ...(data.evidenceManifest &&
+        typeof data.evidenceManifest === "object" &&
+        !Array.isArray(data.evidenceManifest)
+          ? { evidenceManifest: data.evidenceManifest as BundleCheckpoint["evidenceManifest"] }
+          : {}),
       };
     });
   }
@@ -514,6 +519,7 @@ export class ExecutionStore {
       partial: checkpoint.partial,
       usage: checkpoint.usage,
       toolEvidence: checkpoint.toolEvidence,
+      ...(checkpoint.evidenceManifest ? { evidenceManifest: checkpoint.evidenceManifest } : {}),
     });
     if (Buffer.byteLength(payload, "utf8") > 256_000) {
       throw new AppError("invalid_checkpoint", "bundle checkpoint exceeds size limit");

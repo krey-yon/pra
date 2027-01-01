@@ -1,3 +1,4 @@
+import type { CheckpointEvidenceManifest } from "../runtime/evidence-receipts.ts";
 export type Command = "review" | "describe" | "ask" | "diagram" | "checks";
 export type RunStatus =
   | "queued"
@@ -362,6 +363,7 @@ export type BundleCheckpoint = {
   partial: boolean;
   usage: ModelUsage | null;
   toolEvidence: string[];
+  evidenceManifest?: CheckpointEvidenceManifest;
 };
 export interface BundleCheckpointStore {
   load(runId: string, headSha: string): Promise<BundleCheckpoint[]>;
@@ -370,6 +372,8 @@ export interface BundleCheckpointStore {
 export type Snapshot = {
   headSha: string;
   baseSha: string;
+  /** Content-bound snapshot identity for dirty/staged checkouts; matches headSha on immutable commits. */
+  snapshotContentId?: string;
   headBranch?: string | null;
   baseBranch?: string | null;
   authorLogin?: string | null;

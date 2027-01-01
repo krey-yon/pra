@@ -262,6 +262,14 @@ test("local reads report the actual base and head ref identity", async ({ onTest
     expect(worktreeRead.refSha).toBe("WORKTREE");
     expect(worktreeRead.snapshotId).toBe("head:WORKTREE");
   }
+  const firstContentId = worktree.snapshot.snapshotContentId;
+  expect(firstContentId).toMatch(/^worktree:/);
+
+  write("file.ts", "head line edited\n");
+  const worktreeEdited = await runLocalReview({ cwd, generation });
+  expect(worktreeEdited.snapshot.headSha).toBe("WORKTREE");
+  expect(worktreeEdited.snapshot.snapshotContentId).toMatch(/^worktree:/);
+  expect(worktreeEdited.snapshot.snapshotContentId).not.toBe(firstContentId);
 });
 
 test("local repo tools stop on abort", async ({ onTestFinished }) => {

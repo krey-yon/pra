@@ -34,10 +34,16 @@ import { buildTestContextSummary, groupFilesForReview } from "./diff-context.ts"
 import { EvidenceLedger } from "./evidence-ledger.ts";
 import {
   computeCandidateId,
+  computePolicyHash,
+  computeSnapshotContentId,
   createLedgerFromReceipt,
   deduplicateSpans,
   mergeClampedLineGroups,
+  rehydrateAndVerifyCheckpointSpans,
+  REVIEW_PROMPT_VERSION,
+  validateCheckpointManifest,
   type CandidateProvenance,
+  type CheckpointEvidenceManifest,
   type EvidenceReceipt,
   type PromptSidecar,
   type ReviewScope,
@@ -588,32 +594,116 @@ async function generateReview(options: {
     checkpointByIndex.set(entry.bundleIndex, entry);
   }
   const passCount = policy.consensusPasses ?? 1;
+  const planIdentity = createHash("sha256")
+    .update(
+      JSON.stringify(
+        bundleSpecs.map((spec) => spec.bundleFiles.map((file) => file.path).sort()),
+      ),
+      "utf8",
+    )
+    .digest("hex")
+    .slice(0, 24);
+  const policyHash = computePolicyHash(policy);
+  const modelRoute = `${config.provider}/${config.modelId}`;
+  const promptVersion = REVIEW_PROMPT_VERSION;
 
   for (let i = 0; i < bundleSpecs.length; i++) {
     const spec = bundleSpecs[i]!;
     const bundleKey = computeBundleKey(spec.bundleFiles);
+    const snapshotContentId =
+      snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
     const cached = useCheckpoints ? checkpointByIndex.get(i) : undefined;
-    let result: BundleRunResult;
+    let result: BundleRunResult | null = null;
     if (
       cached &&
       cached.bundleKey === bundleKey &&
       cached.headSha === snapshot.headSha
     ) {
-      if (hasTools && cached.toolEvidence.length > 0 && legacySnapshotLedger) {
-        restoreCheckpointEvidence(cached.toolEvidence, legacySnapshotLedger, snapshot.headSha);
+      if (evidenceMode === "shadow") {
+        if (!validateCheckpointManifest(cached.evidenceManifest, {
+          headSha: snapshot.headSha,
+          bundleKey,
+          planIdentity,
+          policyHash,
+          modelRoute,
+          promptVersion,
+          snapshotContentId,
+        })) {
+          emitEvidenceTrace(snapshot.trace, {
+            mode: evidenceMode,
+            role: "review",
+            pass: 0,
+            receipts: 0,
+            verified: cached.findings.length,
+            rejected: 0,
+            reasons: { checkpoint_manifest_missing: 1 },
+            disagreements: 1,
+          });
+        }
+        if (hasTools && cached.toolEvidence.length > 0 && legacySnapshotLedger) {
+          restoreCheckpointEvidence(cached.toolEvidence, legacySnapshotLedger, snapshot.headSha);
+        }
+        result = {
+          body: cached.body,
+          findings: cached.findings,
+          partial: cached.partial,
+          usage: cached.usage,
+          toolEvidence: cached.toolEvidence,
+          receipts: [],
+          candidateProvenance: [],
+          degradedEvidence: false,
+          evidenceDisagreements: {},
+        };
+      } else {
+        const manifest = validateCheckpointManifest(cached.evidenceManifest, {
+          headSha: snapshot.headSha,
+          bundleKey,
+          planIdentity,
+          policyHash,
+          modelRoute,
+          promptVersion,
+          snapshotContentId,
+        });
+        if (manifest) {
+          const rehydrated = await rehydrateAndVerifyCheckpointSpans(
+            manifest,
+            snapshot,
+            policy,
+            signal,
+          );
+          if (rehydrated.ok) {
+            const acceptedIds = new Set(manifest.acceptedCandidateIds);
+            const findingsMatchManifest =
+              cached.findings.length === manifest.acceptedCandidateIds.length &&
+              cached.findings.every((finding) => acceptedIds.has(computeCandidateId(finding)));
+            if (findingsMatchManifest) {
+              const verifiedCheck = rehydrated.ledger.assertFindingsHaveEvidence(cached.findings);
+              result = {
+                body: cached.body,
+                findings: verifiedCheck.verified,
+                partial: cached.partial,
+                usage: cached.usage,
+                toolEvidence: cached.toolEvidence,
+                receipts: [
+                  {
+                    scope: manifest.scope,
+                    callId: `checkpoint:${i}`,
+                    turn: 0,
+                    spans: rehydrated.spans,
+                    ...(manifest.clampedLines ? { clampedLines: manifest.clampedLines } : {}),
+                    completed: true,
+                  },
+                ],
+                candidateProvenance: [],
+                degradedEvidence: verifiedCheck.rejected.length > 0,
+                evidenceDisagreements: {},
+              };
+            }
+          }
+        }
       }
-      result = {
-        body: cached.body,
-        findings: cached.findings,
-        partial: cached.partial,
-        usage: cached.usage,
-        toolEvidence: cached.toolEvidence,
-        receipts: [],
-        candidateProvenance: [],
-        degradedEvidence: false,
-        evidenceDisagreements: {},
-      };
-    } else {
+    }
+    if (!result) {
       const baseBundleOptions = {
         run,
         snapshot,
@@ -651,6 +741,35 @@ async function generateReview(options: {
             })
           : await runAndAnchorBundle({ ...baseBundleOptions, passIndex: 0 });
       if (useCheckpoints) {
+        const completedReceipts = result.receipts.filter((receipt) => receipt.completed);
+        const manifestSpans = deduplicateSpans(completedReceipts.flatMap((r) => r.spans));
+        const manifestClamped = mergeClampedLineGroups(
+          completedReceipts.flatMap((r) => r.clampedLines ?? []),
+        );
+        const evidenceManifest: CheckpointEvidenceManifest = {
+          version: 1,
+          scope: {
+            runId: run.id,
+            headSha: snapshot.headSha,
+            bundleKey,
+            pass: 0,
+            role: "review",
+            attempt: run.attempts,
+          },
+          planIdentity,
+          policyHash,
+          modelRoute,
+          promptVersion,
+          snapshotContentId,
+          spans: manifestSpans,
+          ...(manifestClamped.length > 0 ? { clampedLines: manifestClamped } : {}),
+          receipts: result.receipts.map((r) => ({
+            callId: r.callId,
+            turn: r.turn,
+            completed: r.completed,
+          })),
+          acceptedCandidateIds: result.findings.map(computeCandidateId),
+        };
         await snapshot.checkpoints!
           .save({
             bundleIndex: i,
@@ -661,6 +780,7 @@ async function generateReview(options: {
             partial: result.partial,
             usage: result.usage,
             toolEvidence: result.toolEvidence,
+            evidenceManifest,
           })
           .catch(() => {});
       }
@@ -684,8 +804,8 @@ async function generateReview(options: {
         legacySnapshotLedger,
       ).findings;
     } else {
-      // Build run-level verification ledger exclusively from completed reviewer receipts.
-      // Never seed from unpacked snapshot.files and never share it with the judge.
+      // Build run-level verification ledger exclusively from completed reviewer receipts
+      // and digest-revalidated checkpoint manifests. Never parse raw tool transcript strings.
       const deliveredRunLedger = new EvidenceLedger(snapshot.headSha);
       for (const receipt of deliveredRunReceipts) {
         if (!receipt.completed) continue;
@@ -694,17 +814,6 @@ async function generateReview(options: {
         }
         for (const span of receipt.spans) {
           deliveredRunLedger.recordInterval(span.path, snapshot.headSha, span.start, span.end);
-        }
-      }
-      // Also account for cached checkpoint bundles whose findings were already validated on save.
-      for (let i = 0; i < bundleSpecs.length; i++) {
-        const entry = useCheckpoints ? checkpointByIndex.get(i) : undefined;
-        const spec = bundleSpecs[i]!;
-        if (entry && entry.headSha === snapshot.headSha && entry.bundleKey === computeBundleKey(spec.bundleFiles)) {
-          deliveredRunLedger.recordDiffFiles(spec.bundleFiles, snapshot.headSha);
-          if (hasTools && entry.toolEvidence.length > 0) {
-            restoreCheckpointEvidence(entry.toolEvidence, deliveredRunLedger, snapshot.headSha);
-          }
         }
       }
       findings = verifyCitationsDeterministically(
