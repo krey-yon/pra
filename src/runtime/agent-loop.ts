@@ -13,6 +13,11 @@ import {
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
 import { enforceContextBudget, measureContextBytes } from "./context-budget.ts";
+import {
+  planDeterministicCompaction,
+  type CompactionMode,
+  type PinnedReference,
+} from "./compaction-plan.ts";
 import { EvidenceLedger } from "./evidence-ledger.ts";
 import {
   createLedgerFromReceipt,
@@ -40,7 +45,7 @@ import {
   sliceCodePoints,
 } from "./tools/render.ts";
 import { resolveToolAllowlist } from "./tools/registry.ts";
-import { buildToolDeclarations, getToolDefinition } from "./tools/registry.ts";
+import { buildToolDeclarations, getToolDefinition, type ToolOutcome } from "./tools/registry.ts";
 import type { ReservedTerminalTool } from "./tools/submit-review.ts";
 import {
   buildRouteKey,
@@ -297,6 +302,77 @@ function mapRoleToUsagePhase(role: ReviewScope["role"]): UsagePhase {
   return "review";
 }
 
+type CachedReadEntry = {
+  text: string;
+  outcome: ToolOutcome;
+  sidecar?: ToolOutcomeSidecar;
+  digest: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+};
+
+function buildReadCallKey(call: ToolCall): string | null {
+  if (call.name !== "read_file") return null;
+  const args = (call.arguments ?? {}) as Record<string, unknown>;
+  if (typeof args.path !== "string" || args.path.trim() === "") return null;
+  const path = args.path.replace(/\\/g, "/").replace(/^\.\//, "");
+  const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : "head";
+  const startLine =
+    typeof args.startLine === "number" && Number.isSafeInteger(args.startLine) && args.startLine >= 1
+      ? args.startLine
+      : 1;
+  const endLine =
+    typeof args.endLine === "number" && Number.isSafeInteger(args.endLine) && args.endLine >= 1
+      ? args.endLine
+      : "";
+  return `${path}\0${ref}\0${startLine}\0${endLine}`;
+}
+
+function isRangeVisibleInMessages(
+  messages: readonly Message[],
+  sidecars: WeakMap<Message, PromptSidecar | ToolOutcomeSidecar>,
+  path: string,
+  startLine: number,
+  endLine: number,
+): boolean {
+  const norm = path.replace(/\\/g, "/").replace(/^\.\//, "");
+  for (const msg of messages) {
+    if (msg.role !== "toolResult") continue;
+    const sc = sidecars.get(msg);
+    if (!sc) continue;
+    if (
+      sc.spans.some(
+        (span) =>
+          span.path.replace(/\\/g, "/").replace(/^\.\//, "") === norm &&
+          span.start <= startLine &&
+          span.end >= endLine,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function makeCachedToolMessage(
+  call: ToolCall,
+  text: string,
+  note?: string,
+): ToolResultMessage {
+  const content: ToolResultMessage["content"] = note
+    ? [{ type: "text", text }, { type: "text", text: note }]
+    : [{ type: "text", text }];
+  return {
+    role: "toolResult",
+    toolCallId: call.id,
+    toolName: call.name,
+    content,
+    isError: false,
+    timestamp: Date.now(),
+  };
+}
+
 export async function runBoundedAgentLoop(options: {
   model: Model<Api>;
   complete: CompleteFn;
@@ -328,6 +404,12 @@ export async function runBoundedAgentLoop(options: {
   reservedTerminalTool?: ReservedTerminalTool;
   /** Hard UTF-8 byte ceiling of the serialized context; defaults from the model window. */
   maxInputBytes?: number;
+  /** Compaction strategy: deterministic (default), legacy rollback, or hybrid opt-in. */
+  compactionMode?: CompactionMode;
+  /** Optional caller-supplied line pins preserved during deterministic compaction. */
+  pinnedRefs?: readonly PinnedReference[];
+  /** Optional scheduler/budget gate checked before an optional semantic summary call. */
+  semanticSummaryGuard?: () => boolean;
   trace?: Snapshot["trace"];
   sessionId?: string;
   cacheRetention?: CacheRetention;
@@ -357,6 +439,8 @@ export async function runBoundedAgentLoop(options: {
     onReceipt,
     calibrator,
     usageCalibrationMode = "observe",
+    compactionMode = "deterministic",
+    pinnedRefs,
     reservedTerminalTool,
     trace,
     sessionId,
@@ -401,6 +485,8 @@ export async function runBoundedAgentLoop(options: {
     options.maxInputBytes ??
     reviewBudget(model.contextWindow, model.maxTokens, { reasoning: model.reasoning }).inputBytes;
   let totalOverflowRetries = 0;
+  const inRunReadCache = new Map<string, CachedReadEntry>();
+  const repeatNoNewLinesCount = new Map<string, number>();
 
   for (let turn = 0; turn < effectiveMaxTurns; turn++) {
     if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
@@ -421,13 +507,42 @@ export async function runBoundedAgentLoop(options: {
       });
     }
     let watermarkCompacted = 0;
+    let deduplicatedCount = 0;
+    let excerptedCount = 0;
+    let maskedCount = 0;
+    let compactionApplied = false;
     if (
       messageBytes(messages) > compactionThresholdBytes &&
       countUncompactedOversizedToolResults(messages) >= COMPACT_BATCH_MIN_COUNT
     ) {
-      const before = countUncompactedOversizedToolResults(messages);
-      messages = compactMessages(messages, compactionThresholdBytes);
-      watermarkCompacted = Math.max(0, before - countUncompactedOversizedToolResults(messages));
+      if (compactionMode === "legacy") {
+        const before = countUncompactedOversizedToolResults(messages);
+        messages = compactMessages(messages, compactionThresholdBytes);
+        watermarkCompacted = Math.max(0, before - countUncompactedOversizedToolResults(messages));
+        compactionApplied = watermarkCompacted > 0;
+      } else {
+        const plan = planDeterministicCompaction({
+          systemPrompt,
+          messages,
+          ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+          sidecars: messageSidecars,
+          maxInputBytes: currentMaxInputBytes,
+          workingTargetBytes: compactionThresholdBytes,
+          proactiveTriggerBytes: compactionThresholdBytes,
+          softTargetRatio: 0.85,
+          pinnedRefs,
+        });
+        if (plan.changed) {
+          messages = plan.messages;
+          for (const [msg, sc] of plan.updatedSidecars) messageSidecars.set(msg, sc);
+          deduplicatedCount += plan.stats.deduplicated;
+          excerptedCount += plan.stats.excerpted;
+          maskedCount += plan.stats.masked;
+          watermarkCompacted =
+            plan.stats.deduplicated + plan.stats.excerpted + plan.stats.masked;
+          compactionApplied = true;
+        }
+      }
     }
 
     let result: AssistantMessage | undefined;
@@ -447,8 +562,20 @@ export async function runBoundedAgentLoop(options: {
         messages,
         ...(toolsEnabled ? { tools: toolDeclarations } : {}),
         maxInputBytes: currentMaxInputBytes,
+        mode: compactionMode,
+        sidecars: messageSidecars,
+        pinnedRefs,
       });
       messages = enforced.messages;
+      if (enforced.updatedSidecars) {
+        for (const [msg, sc] of enforced.updatedSidecars) messageSidecars.set(msg, sc);
+      }
+      if (enforced.stats) {
+        deduplicatedCount += enforced.stats.deduplicated;
+        excerptedCount += enforced.stats.excerpted;
+        maskedCount += enforced.stats.masked;
+      }
+      if (enforced.summarized > 0 || enforced.dropped > 0) compactionApplied = true;
       compactedCount += enforced.summarized;
       droppedGroups += enforced.dropped;
       contextBytes = measureContextBytes({
@@ -481,8 +608,20 @@ export async function runBoundedAgentLoop(options: {
             messages,
             ...(toolsEnabled ? { tools: toolDeclarations } : {}),
             maxInputBytes: currentMaxInputBytes,
+            mode: compactionMode,
+            sidecars: messageSidecars,
+            pinnedRefs,
           });
           messages = enforced.messages;
+          if (enforced.updatedSidecars) {
+            for (const [msg, sc] of enforced.updatedSidecars) messageSidecars.set(msg, sc);
+          }
+          if (enforced.stats) {
+            deduplicatedCount += enforced.stats.deduplicated;
+            excerptedCount += enforced.stats.excerpted;
+            maskedCount += enforced.stats.masked;
+          }
+          if (enforced.summarized > 0 || enforced.dropped > 0) compactionApplied = true;
           compactedCount += enforced.summarized;
           droppedGroups += enforced.dropped;
           contextBytes = measureContextBytes({
@@ -621,6 +760,14 @@ export async function runBoundedAgentLoop(options: {
       droppedGroups,
       cacheReadTokens: result.usage?.cacheRead ?? null,
       cacheWriteTokens: result.usage?.cacheWrite ?? null,
+      ...(compactionApplied
+        ? {
+            compactionMode,
+            ...(deduplicatedCount > 0 ? { deduplicatedCount } : {}),
+            ...(excerptedCount > 0 ? { excerptedCount } : {}),
+            ...(maskedCount > 0 ? { maskedCount } : {}),
+          }
+        : {}),
       ...(overflowRecoveredThisTurn ? { overflowRecovered: true } : {}),
     };
 
@@ -674,6 +821,129 @@ export async function runBoundedAgentLoop(options: {
       const budget = { remaining: TOOL_LIMITS.maxCallsPerTurn };
       const reserveMs = TOOL_LIMITS.finalCallReserveMs;
       const MAX_PARALLEL_TOOL_CALLS = 3;
+      const inFlightReadsThisTurn = new Map<
+        string,
+        Promise<{
+          message: ToolResultMessage;
+          outcome: ToolOutcome;
+          sidecar?: ToolOutcomeSidecar;
+        }>
+      >();
+      const executeOrReuseCall = async (
+        call: ToolCall,
+        callBudget: { remaining: number },
+      ): Promise<{
+        message: ToolResultMessage;
+        outcome: ToolOutcome;
+        sidecar?: ToolOutcomeSidecar;
+      }> => {
+        const readKey = compactionMode === "legacy" ? null : buildReadCallKey(call);
+        if (readKey) {
+          const cached = inRunReadCache.get(readKey);
+          if (cached) {
+            const visible = isRangeVisibleInMessages(
+              messages,
+              messageSidecars,
+              cached.path,
+              cached.startLine,
+              cached.endLine,
+            );
+            if (!visible) {
+              // Masked lines may be reintroduced from the approved in-run snapshot without hitting the gateway.
+              const msg = makeCachedToolMessage(call, cached.text);
+              return { message: msg, outcome: cached.outcome, sidecar: cached.sidecar };
+            }
+            const repeatKey = `${readKey}\0${cached.digest}`;
+            const count = (repeatNoNewLinesCount.get(repeatKey) ?? 1) + 1;
+            repeatNoNewLinesCount.set(repeatKey, count);
+            if (count >= 4) {
+              const rendered = renderToolOutcome(
+                {
+                  ok: false,
+                  code: "invalid_arguments",
+                  message:
+                    "Repeated identical read yielded no new lines; inspect a narrower range or conclude.",
+                  retryable: false,
+                },
+                TOOL_LIMITS.maxErrorBytes,
+              );
+              return {
+                outcome: rendered.outcome,
+                message: {
+                  role: "toolResult",
+                  toolCallId: call.id,
+                  toolName: call.name,
+                  content: [{ type: "text", text: rendered.text }],
+                  isError: true,
+                  timestamp: Date.now(),
+                },
+              };
+            }
+            const note =
+              count === 3
+                ? "Note: this exact range is already visible with no new lines. Request a narrower line range if you need different code."
+                : undefined;
+            const msg = makeCachedToolMessage(call, cached.text, note);
+            return { message: msg, outcome: cached.outcome, sidecar: cached.sidecar };
+          }
+          const inFlight = inFlightReadsThisTurn.get(readKey);
+          if (inFlight) {
+            const firstExec = await inFlight;
+            if (firstExec.outcome.ok) {
+              const firstText = firstExec.message.content
+                .filter((c) => c.type === "text")
+                .map((c) => c.text)
+                .join("\n");
+              return {
+                message: makeCachedToolMessage(call, firstText),
+                outcome: firstExec.outcome,
+                sidecar: firstExec.sidecar,
+              };
+            }
+          }
+        }
+
+        const runPromise = executeToolCall({
+          call,
+          gateway: repoTools,
+          allowlist: allowedTools,
+          budget: callBudget,
+          signal,
+          trace,
+          turn,
+          runBudget,
+          reserveMs,
+        });
+        if (readKey && !inFlightReadsThisTurn.has(readKey)) {
+          inFlightReadsThisTurn.set(readKey, runPromise);
+        }
+        const exec = await runPromise;
+        if (readKey && exec.outcome.ok && exec.outcome.data.kind === "read") {
+          const text = exec.message.content
+            .filter((c) => c.type === "text")
+            .map((c) => c.text)
+            .join("\n");
+          const digest = createHash("sha256")
+            .update(JSON.stringify(exec.outcome.data.rows), "utf8")
+            .digest("hex")
+            .slice(0, 16);
+          if (inRunReadCache.size >= 64) {
+            const oldest = inRunReadCache.keys().next().value;
+            if (oldest !== undefined) inRunReadCache.delete(oldest);
+          }
+          inRunReadCache.set(readKey, {
+            text,
+            outcome: exec.outcome,
+            sidecar: exec.sidecar,
+            digest,
+            path: exec.outcome.data.path,
+            startLine: exec.outcome.data.startLine,
+            endLine: exec.outcome.data.endLine,
+          });
+        }
+        return exec;
+      };
+
       const batches: ToolCall[][] = [];
       for (const call of repoCalls) {
         const isParallel = getToolDefinition(call.name)?.executionMode === "parallel";
@@ -702,32 +972,10 @@ export async function runBoundedAgentLoop(options: {
                   runBudget.remainingMs() > reserveMs;
                 const reserved = admitted && budget.remaining > 0;
                 if (reserved) budget.remaining -= 1;
-                return executeToolCall({
-                  call,
-                  gateway: repoTools,
-                  allowlist: allowedTools,
-                  budget: { remaining: reserved ? 1 : 0 },
-                  signal,
-                  trace,
-                  turn,
-                  runBudget,
-                  reserveMs,
-                });
+                return executeOrReuseCall(call, { remaining: reserved ? 1 : 0 });
               }),
             )
-          : [
-              await executeToolCall({
-                call: batch[0]!,
-                gateway: repoTools,
-                allowlist: allowedTools,
-                budget,
-                signal,
-                trace,
-                turn,
-                runBudget,
-                reserveMs,
-              }),
-            ];
+          : [await executeOrReuseCall(batch[0]!, budget)];
         for (const { message, outcome, sidecar } of executions) {
           const resultText = message.content
             .filter((c) => c.type === "text")

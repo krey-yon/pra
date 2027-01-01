@@ -1,6 +1,13 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { AppError } from "../errors/app-error.ts";
 import {
+  planDeterministicCompaction,
+  type CompactionMode,
+  type CompactionStats,
+  type PinnedReference,
+} from "./compaction-plan.ts";
+import type { PromptSidecar, ToolOutcomeSidecar } from "./evidence-receipts.ts";
+import {
   isCompactedToolOutput,
   readableToolText,
   renderCompactedToolOutput,
@@ -61,21 +68,51 @@ function summarizeAt(messages: Message[], index: number): boolean {
 /**
  * Enforces the hard input ceiling immediately before a completion.
  *
- * 1. Summarize older tool payloads deterministically.
- * 2. If still over, summarize the most recent tool payloads too.
- * 3. Drop whole oldest message groups (an assistant turn always leaves with
- *    all of its tool results), never the task or the group containing the
- *    latest message.
- * 4. If mandatory content still cannot fit, raise model_context_limit.
+ * Uses the deterministic Plan 04 compaction planner by default (deduplicating
+ * identical reads, excerpting pinned references, masking older outputs with
+ * reversible stubs, then dropping whole oldest groups if still over ceiling).
+ * Pass `mode: "legacy"` for the previous 240-character preview rollback path.
  */
-export function enforceContextBudget(input: BudgetInput & { maxInputBytes: number }): {
+export function enforceContextBudget(
+  input: BudgetInput & {
+    maxInputBytes: number;
+    mode?: CompactionMode;
+    sidecars?: WeakMap<Message, PromptSidecar | ToolOutcomeSidecar>;
+    pinnedRefs?: readonly PinnedReference[];
+    workingTargetBytes?: number;
+    softTargetRatio?: number;
+  },
+): {
   messages: Message[];
   summarized: number;
   dropped: number;
+  updatedSidecars?: Map<Message, PromptSidecar | ToolOutcomeSidecar>;
+  stats?: CompactionStats;
 } {
   const messages = [...input.messages];
   const fits = () => measureContextBytes({ ...input, messages }) <= input.maxInputBytes;
   if (fits()) return { messages, summarized: 0, dropped: 0 };
+
+  if ((input.mode ?? "deterministic") !== "legacy") {
+    const plan = planDeterministicCompaction({
+      systemPrompt: input.systemPrompt,
+      messages: input.messages,
+      tools: input.tools,
+      sidecars: input.sidecars,
+      maxInputBytes: input.maxInputBytes,
+      workingTargetBytes: input.workingTargetBytes,
+      softTargetRatio: input.softTargetRatio,
+      pinnedRefs: input.pinnedRefs,
+      forceHardCeiling: true,
+    });
+    return {
+      messages: plan.messages,
+      summarized: plan.stats.deduplicated + plan.stats.excerpted + plan.stats.masked,
+      dropped: plan.stats.droppedMessages,
+      ...(plan.updatedSidecars.size > 0 ? { updatedSidecars: plan.updatedSidecars } : {}),
+      stats: plan.stats,
+    };
+  }
 
   let summarized = 0;
   const keepTail = 4;

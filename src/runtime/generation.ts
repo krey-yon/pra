@@ -69,6 +69,7 @@ import {
 import { computeMergeSignal } from "./merge-signal.ts";
 import { reviewBudget } from "./model-budget.ts";
 import { enforceContextBudget } from "./context-budget.ts";
+import type { CompactionMode } from "./compaction-plan.ts";
 import {
   buildAskSystemPrompt,
   buildChecksSystemPrompt,
@@ -312,6 +313,7 @@ export type GenerationOptions = {
   usageCalibrationMode?: UsageCalibrationMode;
   onUsageEvent?: (event: UsageEvent) => void;
   scheduler?: Partial<SchedulerConfig>;
+  compactionMode?: CompactionMode;
 };
 
 export function createGeneration(
@@ -355,6 +357,14 @@ export function createGeneration(
   const usageCalibrationMode: UsageCalibrationMode =
     options.usageCalibrationMode ??
     (process.env.STRIVON_USAGE_CALIBRATION_MODE === "enforce" ? "enforce" : "observe");
+  const envCompactionMode = process.env.STRIVON_COMPACTION_MODE;
+  const compactionMode: CompactionMode =
+    options.compactionMode ??
+    (envCompactionMode === "legacy" ||
+    envCompactionMode === "deterministic" ||
+    envCompactionMode === "hybrid"
+      ? envCompactionMode
+      : "deterministic");
   const envSchedulerMode = process.env.STRIVON_SCHEDULER_MODE;
   const instanceScheduler: Partial<SchedulerConfig> = {
     ...(envSchedulerMode === "legacy" || envSchedulerMode === "shadow" || envSchedulerMode === "enforce"
@@ -420,6 +430,7 @@ export function createGeneration(
           evidenceMode,
           calibrator,
           usageCalibrationMode,
+          compactionMode,
           scheduler: instanceScheduler,
           runBudget,
           signal,
@@ -518,6 +529,7 @@ export function createGeneration(
         },
         calibrator,
         usageCalibrationMode,
+        compactionMode,
         maxInputBytes: budget,
         trace: snapshot.trace,
         sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`,
@@ -562,6 +574,7 @@ async function generateReview(options: {
   evidenceMode?: EvidenceMode;
   calibrator?: UsageCalibrator;
   usageCalibrationMode?: UsageCalibrationMode;
+  compactionMode?: CompactionMode;
   scheduler?: Partial<SchedulerConfig>;
   runBudget: RunBudget;
   signal: AbortSignal;
@@ -810,6 +823,7 @@ async function generateReview(options: {
       ...(legacySnapshotLedger ? { legacyLedger: legacySnapshotLedger } : {}),
       calibrator: options.calibrator,
       usageCalibrationMode: options.usageCalibrationMode,
+      compactionMode: options.compactionMode,
       runBudget,
       signal,
     };
@@ -1328,6 +1342,7 @@ async function runAndAnchorBundle(options: {
   legacyLedger?: EvidenceLedger;
   calibrator?: UsageCalibrator;
   usageCalibrationMode?: UsageCalibrationMode;
+  compactionMode?: CompactionMode;
   scheduler?: Partial<SchedulerConfig>;
   runBudget: RunBudget;
   signal: AbortSignal;
@@ -1433,6 +1448,7 @@ async function runAndAnchorBundle(options: {
     ...(evidenceMode === "shadow" && legacyLedger ? { evidenceLedger: legacyLedger } : {}),
     calibrator: options.calibrator,
     usageCalibrationMode: options.usageCalibrationMode,
+    compactionMode: options.compactionMode,
     ...(reservedTerminalTool ? { reservedTerminalTool } : {}),
     maxInputBytes: budget,
     trace: snapshot.trace,
