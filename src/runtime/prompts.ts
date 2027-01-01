@@ -36,7 +36,7 @@ export function buildReviewSystemPrompt(options: {
     ? [
         "TOOL USAGE:",
         "- Diff hunks are abbreviated. Before claiming a bug about missing checks, wrong types, or broken callers, call `read_file` or `search_code` to inspect surrounding code and references.",
-        "- Stop calling tools once you have sufficient verified evidence and output the final JSON object.",
+        "- Stop calling tools once you have sufficient verified evidence. Finalize by calling `submit_review` (or returning the final JSON object directly).",
       ].join("\n")
     : "Do not invent tools or cite code outside the supplied snapshot.";
 
@@ -135,14 +135,15 @@ export function buildVerifySystemPrompt(options: { hasTools?: boolean } = {}): s
         ]
       : []),
     "For each finding, establish a concrete `trigger_condition` (input/state causing failure) and classify `evidence_status` (`confirmed`, `refuted`, or `unverified`).",
-    'Drop a finding (`keep: false` or `evidence_status: "refuted"`) if ANY apply, setting `rejection_code` to one of `unconfirmed_trigger`, `already_covered`, `guarded`, `unreachable`, `out_of_contract`, `wrong_anchor`, `library_misread`:',
+    'Drop a finding (`keep: false` or `evidence_status: "refuted"`) if ANY apply, setting `rejection_code` to one of `unconfirmed_trigger`, `already_covered`, `guarded`, `unreachable`, `out_of_contract`, `wrong_anchor`, `library_misread`, `low_confidence`:',
     "- `unconfirmed_trigger`: cannot state a plausible concrete `trigger_condition` in the changed execution path.",
     "- `guarded` / `library_misread`: misreads a guard, validation, fallback, or library contract that prevents the issue.",
     "- `unreachable` / `out_of_contract`: dead path, style nit, formatting comment, or out-of-contract lecture.",
     "- `wrong_anchor`: cited path or line does not match the claimed code.",
     "- `already_covered`: duplicates an already-open or dismissed finding in <prior_pr_findings> / <prior_review_comments> or conflicts with <learned_repo_memory>.",
-    "Adjust severity (`high|medium|low`) if over- or under-rated and set `confidence` (`low|medium|high`) reflecting the strength of verified evidence.",
-    'Return ONLY valid JSON: {"decisions":[{"index":0,"keep":true,"evidence_status":"confirmed","trigger_condition":"concrete trigger path","severity":"high","confidence":"high","rejection_code":"unconfirmed_trigger","reason":"short verification note"}]} (omit rejection_code when keep is true)',
+    "- `low_confidence`: evidence is too weak or ambiguous to justify posting the finding.",
+    "Adjust severity (`high|medium|low`) if over- or under-rated, set `confidence` (`low|medium|high`), and set integer `confidence_score` (`0` to `100`) reflecting the strength of verified evidence.",
+    'Return ONLY valid JSON: {"decisions":[{"index":0,"keep":true,"evidence_status":"confirmed","trigger_condition":"concrete trigger path","severity":"high","confidence":"high","confidence_score":90,"rejection_code":"unconfirmed_trigger","reason":"short verification note"}]} (omit rejection_code when keep is true)',
     UNTRUSTED_DATA_BOUNDARY,
   ].join("\n");
 }

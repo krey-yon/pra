@@ -34,6 +34,8 @@ export type Finding = {
   category?: string;
   title?: string;
   confidence?: FindingConfidence;
+  confidenceScore?: number;
+  agreementCount?: number;
   startLine?: number;
   anchorScope?: "hunk" | "file";
 };
@@ -214,6 +216,8 @@ export type RepoPolicy = {
   allowInlineSuppressions?: boolean;
   /** Repository tool allowlist from trusted base policy; absent means every tool. */
   allowedTools?: string[];
+  consensusPasses?: 1 | 2 | 3;
+  minConfidenceScore?: number;
   hygiene?: HygienePolicy;
 };
 export type RememberedFinding = {
@@ -324,6 +328,20 @@ export interface RepoToolGateway {
     signal?: AbortSignal,
   ): Promise<RepoListResult>;
 }
+export type BundleCheckpoint = {
+  bundleIndex: number;
+  headSha: string;
+  bundleKey: string;
+  body: string;
+  findings: Finding[];
+  partial: boolean;
+  usage: ModelUsage | null;
+  toolEvidence: string[];
+};
+export interface BundleCheckpointStore {
+  load(runId: string, headSha: string): Promise<BundleCheckpoint[]>;
+  save(checkpoint: BundleCheckpoint): Promise<void>;
+}
 export type Snapshot = {
   headSha: string;
   baseSha: string;
@@ -351,6 +369,7 @@ export type Snapshot = {
   repoPolicy?: RepoPolicy;
   memory?: PrMemoryContext;
   repoTools?: RepoToolGateway;
+  checkpoints?: BundleCheckpointStore;
   trace?: (event: string, payload: Record<string, unknown>) => void;
 };
 export type Publication = {

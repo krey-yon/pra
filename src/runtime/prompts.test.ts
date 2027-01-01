@@ -427,9 +427,12 @@ test("review, security risk, and verify prompts include compact bug-hunting rule
     "out_of_contract",
     "wrong_anchor",
     "library_misread",
+    "low_confidence",
   ]) {
     expect(verifyPrompt).toContain(code);
   }
   expect(verifyPrompt).toContain('"rejection_code"');
+  expect(verifyPrompt).toContain("confidence_score");
+  expect(reviewPrompt).toContain("submit_review");
 });
 

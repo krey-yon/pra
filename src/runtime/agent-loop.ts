@@ -20,8 +20,15 @@ import { emitTrace } from "./trace.ts";
 import { createRunBudget, type RunBudget } from "./tools/budget.ts";
 import { executeToolCall } from "./tools/executor.ts";
 import { TOOL_LIMITS } from "./tools/limits.ts";
-import { isCompactedToolOutput, readableToolText, renderCompactedToolOutput, sliceCodePoints } from "./tools/render.ts";
+import {
+  isCompactedToolOutput,
+  readableToolText,
+  renderCompactedToolOutput,
+  renderToolOutcome,
+  sliceCodePoints,
+} from "./tools/render.ts";
 import { buildToolDeclarations, getToolDefinition, resolveToolAllowlist } from "./tools/registry.ts";
+import type { ReservedTerminalTool } from "./tools/submit-review.ts";
 
 export type CompleteFn = (
   model: Model<Api>,
@@ -260,6 +267,8 @@ export async function runBoundedAgentLoop(options: {
   runBudget?: RunBudget;
   /** Records delivered head-ref read_file line coverage before results enter context. */
   evidenceLedger?: EvidenceLedger;
+  /** Optional reserved terminal tool appended when repo tools are enabled. */
+  reservedTerminalTool?: ReservedTerminalTool;
   /** Hard UTF-8 byte ceiling of the serialized context; defaults from the model window. */
   maxInputBytes?: number;
   trace?: Snapshot["trace"];
@@ -284,6 +293,7 @@ export async function runBoundedAgentLoop(options: {
     modelId,
     repoTools,
     evidenceLedger,
+    reservedTerminalTool,
     trace,
     sessionId,
     cacheRetention = "short",
@@ -292,7 +302,14 @@ export async function runBoundedAgentLoop(options: {
 
   const allowedTools =
     options.allowedTools ?? resolveToolAllowlist({ phase: "investigation" });
-  const toolDeclarations = repoTools ? buildToolDeclarations(allowedTools) : [];
+  const repoToolDeclarations = repoTools ? buildToolDeclarations(allowedTools) : [];
+  const toolsEnabled = repoTools !== undefined && repoToolDeclarations.length > 0;
+  const terminalToolName =
+    toolsEnabled && reservedTerminalTool ? reservedTerminalTool.tool.name : undefined;
+  const toolDeclarations =
+    toolsEnabled && reservedTerminalTool
+      ? [...repoToolDeclarations, reservedTerminalTool.tool]
+      : repoToolDeclarations;
   const runBudget =
     options.runBudget ??
     createRunBudget({ deadlineMs: TOOL_LIMITS.reviewerLoopDeadlineMs });
@@ -300,7 +317,6 @@ export async function runBoundedAgentLoop(options: {
   let usage: ModelUsage | null = null;
   let lastResolvedModel = modelId;
   const toolEvidence: string[] = [];
-  const toolsEnabled = repoTools !== undefined && toolDeclarations.length > 0;
   const effectiveMaxTurns = toolsEnabled ? Math.max(1, maxTurns) : 1;
   let currentMaxInputBytes =
     options.maxInputBytes ??
@@ -453,22 +469,30 @@ export async function runBoundedAgentLoop(options: {
     if (result.stopReason === "toolUse" && toolsEnabled && !finalTurn) {
       const toolCalls = result.content.filter((c): c is ToolCall => c.type === "toolCall");
       validateToolCallGroup(toolCalls);
-      emitTrace(trace, "agent_turn", {
-        turn,
-        stopReason: "toolUse",
-        latencyMs: Date.now() - turnStartedAt,
-        inputTokens: result.usage?.input ?? null,
-        outputTokens: result.usage?.output ?? null,
-        toolCalls: toolCalls.map((c) => c.name),
-        ...turnTelemetry,
-      });
-      messages.push(result);
+      const repoCalls = terminalToolName
+        ? toolCalls.filter((c) => c.name !== terminalToolName)
+        : toolCalls;
+      const terminalCalls = terminalToolName
+        ? toolCalls.filter((c) => c.name === terminalToolName)
+        : [];
+      const resultsById = new Map<string, ToolResultMessage>();
+      if (terminalCalls.length === 0) {
+        emitTrace(trace, "agent_turn", {
+          turn,
+          stopReason: "toolUse",
+          latencyMs: Date.now() - turnStartedAt,
+          inputTokens: result.usage?.input ?? null,
+          outputTokens: result.usage?.output ?? null,
+          toolCalls: toolCalls.map((c) => c.name),
+          ...turnTelemetry,
+        });
+      }
 
       const budget = { remaining: TOOL_LIMITS.maxCallsPerTurn };
       const reserveMs = TOOL_LIMITS.finalCallReserveMs;
       const MAX_PARALLEL_TOOL_CALLS = 3;
       const batches: ToolCall[][] = [];
-      for (const call of toolCalls) {
+      for (const call of repoCalls) {
         const isParallel = getToolDefinition(call.name)?.executionMode === "parallel";
         const prev = batches[batches.length - 1];
         if (
@@ -532,9 +556,61 @@ export async function runBoundedAgentLoop(options: {
               toolEvidence.push(sliceCodePoints(resultText, 4_000));
             }
           }
-          messages.push(message);
+          resultsById.set(message.toolCallId, message);
         }
         if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
+      }
+
+      if (reservedTerminalTool && terminalCalls.length > 0) {
+        for (const call of terminalCalls) {
+          const accepted = reservedTerminalTool.accept(call.arguments);
+          if (accepted.ok) {
+            emitTrace(trace, "agent_turn", {
+              turn,
+              stopReason: "terminalTool",
+              latencyMs: Date.now() - turnStartedAt,
+              inputTokens: result.usage?.input ?? null,
+              outputTokens: result.usage?.output ?? null,
+              toolCalls: toolCalls.map((c) => c.name),
+              ...turnTelemetry,
+            });
+            return { text: accepted.text, resolvedModel: lastResolvedModel, usage, toolEvidence };
+          }
+          const rendered = renderToolOutcome(
+            {
+              ok: false,
+              code: "invalid_arguments",
+              message: accepted.message,
+              retryable: true,
+            },
+            TOOL_LIMITS.maxSearchResultBytes,
+          );
+          resultsById.set(call.id, {
+            role: "toolResult",
+            toolCallId: call.id,
+            toolName: call.name,
+            content: [{ type: "text", text: rendered.text }],
+            isError: true,
+            timestamp: Date.now(),
+          });
+        }
+      }
+
+      if (terminalCalls.length > 0) {
+        emitTrace(trace, "agent_turn", {
+          turn,
+          stopReason: "toolUse",
+          latencyMs: Date.now() - turnStartedAt,
+          inputTokens: result.usage?.input ?? null,
+          outputTokens: result.usage?.output ?? null,
+          toolCalls: toolCalls.map((c) => c.name),
+          ...turnTelemetry,
+        });
+      }
+      messages.push(result);
+      for (const call of toolCalls) {
+        const message = resultsById.get(call.id);
+        if (message) messages.push(message);
       }
       continue;
     }
