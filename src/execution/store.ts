@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { AppError } from "../errors/app-error.ts";
 import { inTransaction } from "../db/transaction.ts";
 import type {
+  BudgetReservation,
   GeneratedOutput,
   OutboxClaim,
   Publication,
@@ -20,6 +21,7 @@ type RunRow = {
   input: RunInput;
   status: RunStatus;
   head_sha: string | null;
+  check_run_id?: string | null;
   output: GeneratedOutput | null;
   attempts: number;
   owner_token: string;
@@ -437,6 +439,19 @@ export class ExecutionStore {
     lease.run.headSha = head;
   }
 
+  async setCheckRunId(lease: RunLease, checkRunId: string): Promise<void> {
+    if (!checkRunId || checkRunId.length > 128)
+      throw new AppError("invalid_check_run_id", "invalid check run id");
+    await this.change(
+      lease,
+      "UPDATE strivon.review_run SET check_run_id=$4",
+      [checkRunId],
+      "check_run_linked",
+      { checkRunId },
+    );
+    lease.run.checkRunId = checkRunId;
+  }
+
   async saveOutput(lease: RunLease, output: GeneratedOutput): Promise<void> {
     const value = JSON.stringify(output);
     if (Buffer.byteLength(value) > 262_144)
@@ -791,56 +806,96 @@ export class ExecutionStore {
     spentUsd?: number;
   }> {
     return inTransaction(this.pool, async (client) => {
-      const config = await client.query<{
-        org_id: string;
-        monthly_budget_usd: string | null;
-        budget_policy: "hold" | "fallback";
-        repo_budget: string | null;
-        repo_policy: "hold" | "fallback";
-      }>(
-        `SELECT c.org_id,c.monthly_budget_usd,c.budget_policy,
-                cr.monthly_budget_usd AS repo_budget,cr.budget_policy AS repo_policy
-         FROM strivon.console_repository cr
-         JOIN strivon.app_configuration c ON c.org_id=cr.org_id
-         WHERE cr.owner=$1 AND cr.name=$2 AND cr.installation_id=$3
-         FOR UPDATE OF c, cr`,
-        [run.owner, run.repository, run.installationId],
-      );
-      const row = config.rows[0];
-      if (!row) return { allowed: true, policy: "hold" as const };
-      const repoBudget = row.repo_budget === null ? null : Number(row.repo_budget);
-      const orgBudget = row.monthly_budget_usd === null ? null : Number(row.monthly_budget_usd);
-      const policy = repoBudget !== null ? row.repo_policy : row.budget_policy;
-      const usingRepoBudget = repoBudget !== null && Number.isFinite(repoBudget) && repoBudget > 0;
-      const limitUsd = usingRepoBudget
-        ? repoBudget
-        : orgBudget !== null && Number.isFinite(orgBudget) && orgBudget > 0
-          ? orgBudget
-          : null;
-      if (limitUsd === null) return { allowed: true, policy };
-      const costExpr = `CASE WHEN (r.output->'usage'->>'costUsd') ~ '^[0-9]+(\\.[0-9]+)?$'
-        THEN (r.output->'usage'->>'costUsd')::numeric ELSE 0 END`;
-      const monthFilter = `r.source_host='github.com' AND r.status='completed'
-        AND r.queued_at >= date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
-      const spent = usingRepoBudget
-        ? await client.query<{ spent: string }>(
-            `SELECT COALESCE(sum(${costExpr}),0)::text AS spent FROM strivon.review_run r
-             WHERE r.installation_id=$1 AND r.owner=$2 AND r.repository=$3 AND ${monthFilter}`,
-            [run.installationId, run.owner, run.repository],
-          )
-        : await client.query<{ spent: string }>(
-            `SELECT COALESCE(sum(${costExpr}),0)::text AS spent FROM strivon.review_run r
-             JOIN strivon.console_repository cr ON cr.org_id=$1 AND cr.installation_id=r.installation_id
-               AND cr.owner=r.owner AND cr.name=r.repository
-             WHERE ${monthFilter}`,
-            [row.org_id],
-          );
-      const spentUsd = Number(spent.rows[0]?.spent ?? 0);
-      if (spentUsd >= limitUsd) {
-        return { allowed: policy === "fallback", policy, limitUsd, spentUsd };
+      const config = await loadBudgetConfig(client, run);
+      if (!config) return { allowed: true, policy: "hold" as const };
+      if (config.limitUsd === null) return { allowed: true, policy: config.policy };
+      const spentUsd = await queryMonthlySpentUsd(client, {
+        usingRepoBudget: config.usingRepoBudget,
+        orgId: config.orgId,
+        installationId: run.installationId,
+        owner: run.owner,
+        repository: run.repository,
+      });
+      if (spentUsd >= config.limitUsd) {
+        return {
+          allowed: config.policy === "fallback",
+          policy: config.policy,
+          limitUsd: config.limitUsd,
+          spentUsd,
+        };
       }
-      return { allowed: true, policy, limitUsd, spentUsd };
+      return { allowed: true, policy: config.policy, limitUsd: config.limitUsd, spentUsd };
     });
+  }
+
+  /**
+   * Atomically reserves estimated spend against the monthly repo/org cap before a model
+   * call starts, preventing concurrent runs from breaching the limit together.
+   */
+  async reserveBudget(run: Run, estimatedUsd = 0.25): Promise<BudgetReservation> {
+    const safeEstimate =
+      Number.isFinite(estimatedUsd) && estimatedUsd >= 0 ? estimatedUsd : 0.25;
+    return inTransaction(this.pool, async (client) => {
+      const config = await loadBudgetConfig(client, run);
+      if (!config) return { allowed: true, policy: "hold" };
+      const spentUsd = await queryMonthlySpentUsd(client, {
+        usingRepoBudget: config.usingRepoBudget,
+        orgId: config.orgId,
+        installationId: run.installationId,
+        owner: run.owner,
+        repository: run.repository,
+      });
+      if (config.limitUsd !== null && spentUsd + safeEstimate > config.limitUsd) {
+        if (config.policy !== "fallback") {
+          return {
+            allowed: false,
+            policy: "hold",
+            limitUsd: config.limitUsd,
+            spentUsd,
+            reason: "monthly_budget_exceeded",
+          };
+        }
+      }
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO strivon.budget_reservation
+         (run_id,org_id,installation_id,owner,repository,reserved_usd,status)
+         VALUES ($1,$2,$3,$4,$5,$6,'reserved')
+         RETURNING id`,
+        [run.id, config.orgId, run.installationId, run.owner, run.repository, safeEstimate],
+      );
+      return {
+        allowed: true,
+        policy: config.policy,
+        reservationId: inserted.rows[0]!.id,
+        ...(config.limitUsd !== null ? { limitUsd: config.limitUsd } : {}),
+        spentUsd,
+      };
+    });
+  }
+
+  /**
+   * Settles an active budget reservation. Storing NULL for actualUsd keeps the conservative
+   * reserved_usd estimate counted for non-completed runs via COALESCE(actual_usd, reserved_usd).
+   */
+  async settleBudget(reservationId: string, actualUsd: number | null): Promise<void> {
+    const safeActual =
+      actualUsd !== null && Number.isFinite(actualUsd) && actualUsd >= 0 ? actualUsd : null;
+    await this.pool.query(
+      `UPDATE strivon.budget_reservation
+       SET status='settled',actual_usd=$2,settled_at=clock_timestamp()
+       WHERE id=$1 AND status='reserved'`,
+      [reservationId, safeActual],
+    );
+  }
+
+  /** Releases an active reservation when a model call never started or incurred no spend. */
+  async releaseBudget(reservationId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE strivon.budget_reservation
+       SET status='released',settled_at=clock_timestamp()
+       WHERE id=$1 AND status='reserved'`,
+      [reservationId],
+    );
   }
 
   /** Persists a bounded, redacted turn/tool/verifier trace event for the Console timeline. */
@@ -1092,12 +1147,108 @@ function identity(input: RunInput): [string, number, string, string, number] {
 function leaseArgs(lease: RunLease): [string, string, number] {
   return [lease.run.id, lease.token, lease.fence];
 }
+async function loadBudgetConfig(
+  client: PoolClient,
+  run: Run,
+): Promise<{
+  orgId: string;
+  policy: "hold" | "fallback";
+  usingRepoBudget: boolean;
+  limitUsd: number | null;
+} | null> {
+  const config = await client.query<{
+    org_id: string;
+    monthly_budget_usd: string | null;
+    budget_policy: "hold" | "fallback";
+    repo_budget: string | null;
+    repo_policy: "hold" | "fallback";
+  }>(
+    `SELECT c.org_id,c.monthly_budget_usd,c.budget_policy,
+            cr.monthly_budget_usd AS repo_budget,cr.budget_policy AS repo_policy
+     FROM strivon.console_repository cr
+     JOIN strivon.app_configuration c ON c.org_id=cr.org_id
+     WHERE cr.owner=$1 AND cr.name=$2 AND cr.installation_id=$3
+     FOR UPDATE OF c, cr`,
+    [run.owner, run.repository, run.installationId],
+  );
+  const row = config.rows[0];
+  if (!row) return null;
+  const repoBudget = row.repo_budget === null ? null : Number(row.repo_budget);
+  const orgBudget = row.monthly_budget_usd === null ? null : Number(row.monthly_budget_usd);
+  const policy = repoBudget !== null ? row.repo_policy : row.budget_policy;
+  const usingRepoBudget = repoBudget !== null && Number.isFinite(repoBudget) && repoBudget > 0;
+  const limitUsd = usingRepoBudget
+    ? repoBudget
+    : orgBudget !== null && Number.isFinite(orgBudget) && orgBudget > 0
+      ? orgBudget
+      : null;
+  return { orgId: row.org_id, policy, usingRepoBudget, limitUsd };
+}
+
+/**
+ * Sums current-month spend across:
+ * 1) completed review runs (actual recorded cost),
+ * 2) active unexpired budget reservations (reserved_usd), and
+ * 3) settled reservations for non-completed runs (conservative COALESCE(actual_usd, reserved_usd)).
+ */
+async function queryMonthlySpentUsd(
+  client: PoolClient,
+  scope: {
+    usingRepoBudget: boolean;
+    orgId: string;
+    installationId: number;
+    owner: string;
+    repository: string;
+  },
+): Promise<number> {
+  const costExpr = `CASE WHEN (r.output->'usage'->>'costUsd') ~ '^[0-9]+(\\.[0-9]+)?$'
+    THEN (r.output->'usage'->>'costUsd')::numeric ELSE 0 END`;
+  const monthStart = `date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
+  const monthFilter = `r.source_host='github.com' AND r.status='completed' AND r.queued_at >= ${monthStart}`;
+  const completedQuery = scope.usingRepoBudget
+    ? client.query<{ spent: string }>(
+        `SELECT COALESCE(sum(${costExpr}),0)::text AS spent FROM strivon.review_run r
+         WHERE r.installation_id=$1 AND r.owner=$2 AND r.repository=$3 AND ${monthFilter}`,
+        [scope.installationId, scope.owner, scope.repository],
+      )
+    : client.query<{ spent: string }>(
+        `SELECT COALESCE(sum(${costExpr}),0)::text AS spent FROM strivon.review_run r
+         JOIN strivon.console_repository cr ON cr.org_id=$1 AND cr.installation_id=r.installation_id
+           AND cr.owner=r.owner AND cr.name=r.repository
+         WHERE ${monthFilter}`,
+        [scope.orgId],
+      );
+  const completed = await completedQuery;
+  const reservationWhere = scope.usingRepoBudget
+    ? `b.installation_id=$1 AND b.owner=$2 AND b.repository=$3`
+    : `b.org_id=$1`;
+  const reservationParams = scope.usingRepoBudget
+    ? [scope.installationId, scope.owner, scope.repository]
+    : [scope.orgId];
+  const reserved = await client.query<{ spent: string }>(
+    `SELECT COALESCE(sum(
+       CASE
+         WHEN b.status='reserved' AND b.expires_at > clock_timestamp() THEN b.reserved_usd
+         WHEN b.status='settled' AND r.status <> 'completed' AND b.created_at >= ${monthStart}
+           THEN COALESCE(b.actual_usd, b.reserved_usd)
+         ELSE 0
+       END
+     ),0)::text AS spent
+     FROM strivon.budget_reservation b
+     JOIN strivon.review_run r ON r.id=b.run_id
+     WHERE ${reservationWhere}`,
+    reservationParams,
+  );
+  return Number(completed.rows[0]?.spent ?? 0) + Number(reserved.rows[0]?.spent ?? 0);
+}
+
 function mapRun(row: RunRow): Run {
   return {
     ...row.input,
     id: row.id,
     status: row.status,
     headSha: row.head_sha,
+    checkRunId: row.check_run_id ?? null,
     output: row.output,
     attempts: row.attempts,
     approvedBy: row.approved_by ?? null,

@@ -171,6 +171,7 @@ function budgetPool(options: {
   repoBudget: string | null;
   orgBudget: string | null;
   spent: string;
+  reserved?: string;
 }) {
   const queries: { sql: string; params: unknown[] }[] = [];
   const client = {
@@ -192,6 +193,9 @@ function budgetPool(options: {
             },
           ],
         };
+      }
+      if (sql.includes("FROM strivon.budget_reservation")) {
+        return { rows: [{ spent: options.reserved ?? "0" }] };
       }
       if (sql.includes("SELECT COALESCE(sum(")) {
         return { rows: [{ spent: options.spent }] };
@@ -216,6 +220,19 @@ test("checkBudgetCap holds a run when monthly spend reaches configured caps", as
     spentUsd: 10.5,
   });
   expect(repoCase.queries.some((query) => query.sql.includes("FOR UPDATE OF c, cr"))).toBe(true);
+
+  const reservedCase = budgetPool({
+    repoBudget: "10",
+    orgBudget: "100",
+    spent: "8.0",
+    reserved: "2.25",
+  });
+  expect(await new ExecutionStore(reservedCase.pool).checkBudgetCap(run)).toMatchObject({
+    allowed: false,
+    policy: "hold",
+    limitUsd: 10,
+    spentUsd: 10.25,
+  });
 
   const orgCase = budgetPool({ repoBudget: null, orgBudget: "25", spent: "24.99" });
   const orgStore = new ExecutionStore(orgCase.pool);

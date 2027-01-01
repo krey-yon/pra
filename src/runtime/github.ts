@@ -11,6 +11,7 @@ import type {
   CheckSummary,
   CiFailureContext,
   ExpandedHunkContext,
+  Finding,
   LinkedIssue,
   PriorComment,
   Reconciliation,
@@ -41,7 +42,7 @@ import {
   hasExpandableHunk,
   isExpandableCodeFile,
 } from "./hunk-expansion.ts";
-import { runWithConcurrency } from "./tools/budget.ts";
+import { createRunBudget, runWithConcurrency } from "./tools/budget.ts";
 import { TOOL_LIMITS } from "./tools/limits.ts";
 import { windowLines } from "./tools/lines.ts";
 import { renderInlineFindingComment, renderPrComment } from "./comment-renderer.ts";
@@ -71,6 +72,7 @@ const maxResponseBytes = 2_097_152;
 const maxPatchCharsPerFile = 40_000;
 const maxTotalPatchBytes = 420_000;
 const maxRepoFileReadBytes = 128_000;
+const maxRepoHttpAttempts = TOOL_LIMITS.maxHttpAttemptsPerRun;
 const maxHunkExpansionFiles = 8;
 const maxHunkExpansionBytes = 24_000;
 const maxErrorBodyBytes = 64_000;
@@ -451,7 +453,10 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     // Positive entries live for the run (pinned refs); negative entries expire.
     const positiveCache = new Map<string, string>();
     const negativeCache = new Map<string, number>();
-    let httpAttempts = 0;
+    const runBudget = createRunBudget({
+      deadlineMs: TOOL_LIMITS.generationDeadlineMs,
+      maxHttpAttempts: maxRepoHttpAttempts,
+    });
     if (preloadedHeadFiles) {
       for (const [filePath, content] of preloadedHeadFiles) {
         positiveCache.set(`head:${filePath}`, content);
@@ -463,14 +468,13 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
     >();
 
     function reserveHttpAttempt(): RepoToolError | undefined {
-      if (httpAttempts >= TOOL_LIMITS.maxHttpAttemptsPerRun) {
+      if (!runBudget.reserveHttpAttempt()) {
         return failure(
           "budget_exhausted",
           "Repository request budget exhausted for this run.",
           true,
         );
       }
-      httpAttempts++;
       return undefined;
     }
 
@@ -612,6 +616,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           );
         }
         const refSha = selectedRef === "base" ? baseSha : headSha;
+        const clampedLines = (window as { clampedLines?: number[] }).clampedLines;
         return {
           ok: true,
           path: filePath,
@@ -623,6 +628,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           endLine: window.endLine,
           rows: window.rows,
           truncated: window.truncated,
+          ...(clampedLines && clampedLines.length > 0 ? { clampedLines } : {}),
         };
       },
 
@@ -1670,6 +1676,52 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
               validationFields: error.validationFields,
             },
           );
+          if (
+            rejection &&
+            rejection.status === 422 &&
+            prepared.method === "POST" &&
+            run.command === "review" &&
+            output.findings.length > 0 &&
+            prepared.path.endsWith("/reviews") &&
+            typeof prepared.body === "object" &&
+            prepared.body !== null &&
+            !Array.isArray(prepared.body)
+          ) {
+            const reviewPayload = prepared.body as {
+              commit_id: string;
+              body: string;
+              event: string;
+              comments: unknown[];
+            };
+            if (Array.isArray(reviewPayload.comments) && reviewPayload.comments.length > 0) {
+              const fallbackBody = appendDowngradedFindings(reviewPayload.body, output.findings);
+              try {
+                const retryRaw = record(
+                  await json(prepared.path, prepared.method, prepared.token, signal, {
+                    ...reviewPayload,
+                    body: fallbackBody,
+                    comments: [],
+                  }),
+                );
+                return String(integer(retryRaw.id));
+              } catch (retryError) {
+                if (retryError instanceof ScmResponseError) {
+                  const retryRejection = classifyPublicationRejection(
+                    publicationOperation(prepared.path, prepared.method),
+                    {
+                      status: retryError.status,
+                      rateLimited: retryError.rateLimited,
+                      retryAfterSeconds: retryError.retryAfterSeconds,
+                      validationFailure: retryError.validationFields.length > 0,
+                      validationFields: retryError.validationFields,
+                    },
+                  );
+                  if (retryRejection) throw retryRejection;
+                }
+                throw retryError;
+              }
+            }
+          }
           if (rejection) throw rejection;
         }
         throw error;
@@ -1754,13 +1806,88 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       return resolved;
     },
 
+    async dismissReview(run, reviewId, message, signal): Promise<void> {
+      await api(
+        run,
+        `${base(run)}/pulls/${run.prNumber}/reviews/${encodeURIComponent(reviewId)}/dismissals`,
+        signal,
+        "PUT",
+        { message: message.slice(0, 500) },
+      );
+    },
+
     async publishCheckRun(
       run,
       status,
       outcome,
       signal = AbortSignal.timeout(10_000),
-    ): Promise<void> {
+    ): Promise<string | void> {
       if (!run.headSha) return;
+      const commonPayload = {
+        name: "Strivon Review",
+        status,
+        ...(status === "completed" && outcome
+          ? {
+              conclusion: outcome.conclusion,
+              completed_at: new Date().toISOString(),
+              output: {
+                title: outcome.title.slice(0, 140),
+                summary: outcome.summary.slice(0, 8_000),
+                ...(outcome.annotations?.length
+                  ? { annotations: outcome.annotations.slice(0, 50) }
+                  : {}),
+              },
+            }
+          : {}),
+      };
+      const patchRemainingAnnotations = async (checkRunId: string) => {
+        if (status !== "completed" || !outcome?.annotations || outcome.annotations.length <= 50) {
+          return;
+        }
+        for (let offset = 50; offset < outcome.annotations.length; offset += 50) {
+          const batch = outcome.annotations.slice(offset, offset + 50);
+          try {
+            await api(
+              run,
+              `${base(run)}/check-runs/${encodeURIComponent(checkRunId)}`,
+              signal,
+              "PATCH",
+              {
+                output: {
+                  title: outcome.title.slice(0, 140),
+                  summary: outcome.summary.slice(0, 8_000),
+                  annotations: batch,
+                },
+              },
+              true,
+            );
+          } catch {
+            break;
+          }
+        }
+      };
+
+      if (run.checkRunId) {
+        try {
+          const updated = await api(
+            run,
+            `${base(run)}/check-runs/${encodeURIComponent(run.checkRunId)}`,
+            signal,
+            "PATCH",
+            commonPayload,
+            true,
+          );
+          if (updated !== null) {
+            await patchRemainingAnnotations(run.checkRunId);
+            return run.checkRunId;
+          }
+          // Only HTTP 404 (updated === null) falls back to POST below.
+        } catch {
+          // Transient PATCH failure: keep existing checkRunId instead of creating a duplicate.
+          return run.checkRunId;
+        }
+      }
+
       let shouldFallback = false;
       try {
         const created = await api(
@@ -1768,68 +1895,30 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
           `${base(run)}/check-runs`,
           signal,
           "POST",
-          {
-            name: "Strivon Review",
-            head_sha: run.headSha,
-            status,
-            ...(status === "completed" && outcome
-              ? {
-                  conclusion: outcome.conclusion,
-                  completed_at: new Date().toISOString(),
-                  output: {
-                    title: outcome.title.slice(0, 140),
-                    summary: outcome.summary.slice(0, 8_000),
-                    ...(outcome.annotations?.length
-                      ? { annotations: outcome.annotations.slice(0, 50) }
-                      : {}),
-                  },
-                }
-              : {}),
-          },
+          { ...commonPayload, head_sha: run.headSha },
           true,
         );
         // `allow404` returns null on HTTP 404; HTTP 403 throws `scm_permission`.
         if (created === null) {
           shouldFallback = true;
-        } else if (
-          status === "completed" &&
-          outcome?.annotations &&
-          outcome.annotations.length > 50
-        ) {
-          const checkRunId =
+        } else {
+          const rawId =
             typeof created === "object" && !Array.isArray(created)
               ? (created as Record<string, unknown>).id
               : undefined;
-          if (typeof checkRunId === "number" || typeof checkRunId === "string") {
-            for (let offset = 50; offset < outcome.annotations.length; offset += 50) {
-              const batch = outcome.annotations.slice(offset, offset + 50);
-              try {
-                await api(
-                  run,
-                  `${base(run)}/check-runs/${encodeURIComponent(String(checkRunId))}`,
-                  signal,
-                  "PATCH",
-                  {
-                    output: {
-                      title: outcome.title.slice(0, 140),
-                      summary: outcome.summary.slice(0, 8_000),
-                      annotations: batch,
-                    },
-                  },
-                  true,
-                );
-              } catch {
-                break;
-              }
-            }
+          if (typeof rawId === "number" || typeof rawId === "string") {
+            const checkRunId = String(rawId);
+            await patchRemainingAnnotations(checkRunId);
+            return checkRunId;
           }
+          return undefined;
         }
       } catch (error) {
         if (error instanceof AppError && error.code === "scm_permission") {
           shouldFallback = true;
         }
       }
-      if (!shouldFallback) return;
+      if (!shouldFallback) return undefined;
       try {
         const publicBaseUrl = await resolvePublicBaseUrl();
         await api(
@@ -1842,6 +1931,7 @@ export function createGithub(config: GithubConfig, request: Fetch = globalThis.f
       } catch {
         // Check Runs and Commit Statuses require optional write scopes; degrade gracefully if ungranted.
       }
+      return undefined;
     },
   };
 }
@@ -1938,6 +2028,28 @@ function readPR(raw: unknown) {
     draft: p.draft === true,
     changedFiles: integer(p.changed_files, true),
   };
+}
+
+const maxReviewBodyChars = 64_000;
+
+function appendDowngradedFindings(body: string, findings: readonly Finding[]): string {
+  const section = [
+    "",
+    "",
+    "### Findings moved to summary (line anchor rejected by GitHub)",
+    "",
+    ...findings.map((f) => {
+      const location =
+        typeof f.startLine === "number" && f.startLine < f.line
+          ? `${f.path}:${f.startLine}-${f.line}`
+          : `${f.path}:${f.line}`;
+      const title = f.title ? ` — ${f.title}` : "";
+      return `- **[${f.severity.toUpperCase()}] \`${location}\`${title}**\n\n  ${f.body.replace(/\n/g, "\n  ")}`;
+    }),
+  ].join("\n");
+  const remaining = Math.max(0, maxReviewBodyChars - body.length);
+  if (remaining === 0) return body;
+  return `${body}${section.slice(0, remaining)}`;
 }
 
 function publicationOperation(path: string, method: "POST" | "PATCH"): PublicationOperation {

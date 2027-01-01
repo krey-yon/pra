@@ -1540,3 +1540,116 @@ test("symbol-impact preserves JS #fields / Rust attributes and extracts arrow, a
     ]),
   );
 });
+
+test("publishCheckRun returns checkRunId from POST, uses PATCH with run.checkRunId, and falls back to POST on 404", async () => {
+  const created = setup((path, init) =>
+    path.endsWith("/check-runs") && init.method === "POST" ? { id: 4242 } : pr(),
+  );
+  const id = await created.gateway.publishCheckRun?.(
+    run,
+    "in_progress",
+    undefined,
+    AbortSignal.timeout(1_000),
+  );
+  expect(id).toBe("4242");
+
+  const updated = setup((path, init) =>
+    path.endsWith("/check-runs/4242") && init.method === "PATCH" ? { id: 4242 } : pr(),
+  );
+  const patchedId = await updated.gateway.publishCheckRun?.(
+    { ...run, checkRunId: "4242" },
+    "completed",
+    { conclusion: "success", title: "All clear", summary: "Clean PR." },
+    AbortSignal.timeout(1_000),
+  );
+  expect(patchedId).toBe("4242");
+  expect(
+    updated.fetcher.mock.calls.some(
+      ([url, init]) => String(url).endsWith("/check-runs/4242") && init?.method === "PATCH",
+    ),
+  ).toBe(true);
+  expect(
+    updated.fetcher.mock.calls.some(
+      ([url, init]) => String(url).endsWith("/check-runs") && init?.method === "POST",
+    ),
+  ).toBe(false);
+
+  const fallback = setup((path, init) => {
+    if (path.endsWith("/check-runs/4242") && init.method === "PATCH") {
+      return new Response("", { status: 404 });
+    }
+    if (path.endsWith("/check-runs") && init.method === "POST") {
+      return { id: 7777 };
+    }
+    return pr();
+  });
+  const fallbackId = await fallback.gateway.publishCheckRun?.(
+    { ...run, checkRunId: "4242" },
+    "completed",
+    { conclusion: "success", title: "All clear", summary: "Clean PR." },
+    AbortSignal.timeout(1_000),
+  );
+  expect(fallbackId).toBe("7777");
+  expect(
+    fallback.fetcher.mock.calls.some(
+      ([url, init]) => String(url).endsWith("/check-runs/4242") && init?.method === "PATCH",
+    ),
+  ).toBe(true);
+  expect(
+    fallback.fetcher.mock.calls.some(
+      ([url, init]) => String(url).endsWith("/check-runs") && init?.method === "POST",
+    ),
+  ).toBe(true);
+});
+
+test("publish retries once with comments: [] and downgraded summary section on 422 validation rejection", async () => {
+  let reviewPosts = 0;
+  const { gateway, fetcher } = setup((path, init) => {
+    if (init.method === "POST" && path.endsWith("/reviews")) {
+      reviewPosts++;
+      if (reviewPosts === 1) {
+        return Response.json(
+          {
+            message: "Validation Failed",
+            errors: [{ resource: "PullRequestReviewComment", field: "line", code: "invalid" }],
+          },
+          { status: 422 },
+        );
+      }
+      return { id: 88 };
+    }
+    return pr();
+  });
+
+  const externalId = await gateway.publish(run, output, marker, AbortSignal.timeout(1_000));
+  expect(externalId).toBe("88");
+  const reviewCalls = fetcher.mock.calls.filter(
+    ([url, init]) => String(url).endsWith("/reviews") && init?.method === "POST",
+  );
+  expect(reviewCalls).toHaveLength(2);
+  const retryBody = JSON.parse(String(reviewCalls[1]?.[1]?.body)) as {
+    body: string;
+    comments: unknown[];
+  };
+  expect(retryBody.comments).toEqual([]);
+  expect(retryBody.body).toContain("### Findings moved to summary (line anchor rejected by GitHub)");
+  expect(retryBody.body).toContain("a.ts:2");
+  expect(retryBody.body).toContain("Defect");
+  expect(retryBody.body).toContain(marker);
+});
+
+test("dismissReview sends PUT dismissal request with bounded message", async () => {
+  const { gateway, fetcher } = setup((path, init) =>
+    init.method === "PUT" && path.endsWith("/pulls/2/reviews/55/dismissals")
+      ? { id: 55, state: "DISMISSED" }
+      : pr(),
+  );
+  const longMessage = "x".repeat(600);
+  await gateway.dismissReview?.(run, "55", longMessage, AbortSignal.timeout(1_000));
+  const call = fetcher.mock.calls.find(([url]) => String(url).includes("/dismissals"));
+  expect(call).toBeDefined();
+  expect(String(call?.[0])).toBe("https://api.github.com/repos/acme/repo/pulls/2/reviews/55/dismissals");
+  expect(call?.[1]?.method).toBe("PUT");
+  const body = JSON.parse(String(call?.[1]?.body)) as { message: string };
+  expect(body.message).toHaveLength(500);
+});

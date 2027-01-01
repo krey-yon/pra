@@ -715,6 +715,83 @@ describe.skipIf(!databaseUrl)("durable execution store", () => {
     expect(await store.claimRun(id)).not.toBeNull();
     expect(await starts()).toBe(2);
   });
+
+  async function setBudget(repoBudgetUsd: number | null, policy: "hold" | "fallback" = "hold") {
+    const org = (
+      await pool.query<{ id: string }>(
+        "INSERT INTO strivon.organization(id) VALUES (gen_random_uuid()) RETURNING id",
+      )
+    ).rows[0]!;
+    await pool.query(
+      `INSERT INTO strivon.app_configuration(org_id,monthly_budget_usd,budget_policy)
+       VALUES ($1,NULL,$2)`,
+      [org.id, policy],
+    );
+    await pool.query(
+      `INSERT INTO strivon.console_repository
+       (org_id,github_id,installation_id,owner,name,url,private,default_branch,monthly_budget_usd,budget_policy)
+       VALUES ($1,'1',11,'fixture','repo','https://example.test',false,'main',$2,$3)`,
+      [org.id, repoBudgetUsd, policy],
+    );
+    return org.id;
+  }
+
+  test("setCheckRunId persists across claims and enforces lease fencing", async () => {
+    const id = await run(fixture("check-run-id"));
+    const first = await claim(id);
+    await store.setCheckRunId(first, "987654321");
+    expect(first.run.checkRunId).toBe("987654321");
+    await store.releaseRun(first, "transient_failure");
+    await expect(store.setCheckRunId(first, "111")).rejects.toMatchObject({ code: "lease_lost" });
+    await makeDue(id);
+    const second = await claim(id);
+    expect(second.run.checkRunId).toBe("987654321");
+  });
+
+  test("concurrent reserveBudget calls enforce monthly cap atomically", async () => {
+    await setBudget(0.4, "hold");
+    const first = await claim(await run({ ...fixture("budget-a"), prNumber: 130 }));
+    const second = await claim(await run({ ...fixture("budget-b"), prNumber: 131 }));
+    const results = await Promise.all([
+      store.reserveBudget(first.run, 0.25),
+      store.reserveBudget(second.run, 0.25),
+    ]);
+    const allowed = results.filter((r) => r.allowed);
+    const held = results.filter((r) => !r.allowed);
+    expect(allowed).toHaveLength(1);
+    expect(allowed[0]!.reservationId).toBeDefined();
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({ allowed: false, policy: "hold", limitUsd: 0.4 });
+  });
+
+  test("settleBudget(id, null) counts conservative spend on failed runs and releaseBudget frees reserved spend", async () => {
+    await setBudget(0.4, "hold");
+    const failedLease = await claim(await run({ ...fixture("budget-fail"), prNumber: 140 }));
+    const failedRes = await store.reserveBudget(failedLease.run, 0.25);
+    expect(failedRes.allowed).toBe(true);
+    await store.finish(failedLease, "failed", "provider_error");
+    await store.settleBudget(failedRes.reservationId!, null);
+
+    // Failed run with NULL actual_usd keeps conservative reserved_usd ($0.25) counted against cap.
+    const nextLease = await claim(await run({ ...fixture("budget-next"), prNumber: 141 }));
+    const blocked = await store.reserveBudget(nextLease.run, 0.2);
+    expect(blocked).toMatchObject({
+      allowed: false,
+      policy: "hold",
+      limitUsd: 0.4,
+      spentUsd: 0.25,
+    });
+
+    // A reservation within remaining headroom succeeds and releasing it restores headroom.
+    const smallRes = await store.reserveBudget(nextLease.run, 0.15);
+    expect(smallRes.allowed).toBe(true);
+    const fullCheck = await store.checkBudgetCap(nextLease.run);
+    expect(fullCheck).toMatchObject({ allowed: false, spentUsd: 0.4, limitUsd: 0.4 });
+
+    await store.releaseBudget(smallRes.reservationId!);
+    const afterRelease = await store.checkBudgetCap(nextLease.run);
+    expect(afterRelease).toMatchObject({ allowed: true, spentUsd: 0.25, limitUsd: 0.4 });
+  });
 });
 const output: GeneratedOutput = {
   body: "Verified result",
