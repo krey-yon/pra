@@ -6,10 +6,10 @@ export function Pricing() {
     <Section id="pricing" labelledBy="pricing-heading">
       <SectionHeading
         id="pricing-heading"
-        eyebrow="[03] COST STRUCTURE"
-        meta="ZERO LICENSE OVERHEAD"
-        title="$0 · No per-seat fee"
-        description="Know the exact cost before connecting GitHub or saving an AI provider key."
+        eyebrow="[03] COST & LICENSE"
+        meta="PERMISSIVE ISC · ZERO SEAT FEES"
+        title="$0 · No per-seat fee. No AGPL."
+        description="Bring your own API keys or local GPUs, cap spend per run, and scale seats without licensing overhead."
       />
 
       <div className="tco-band mt-6 grid items-center gap-6 lg:grid-cols-[240px_1fr]">

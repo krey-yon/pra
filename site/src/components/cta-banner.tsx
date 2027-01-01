@@ -7,21 +7,22 @@ export function CtaBanner() {
     <section aria-labelledby="cta-heading" className="closing-cta">
       <div className="closing-inner">
         <div className="closing-copy">
-          <p className="closing-eyebrow">[07] READY TO DEPLOY // YOUR INFRASTRUCTURE</p>
+          <p className="closing-eyebrow">[07] READY TO RUN // ACTION · CLI · SELF-HOSTED</p>
           <h2 id="cta-heading">
             Your next PR.
             <br />
-            <span>Already on it.</span>
+            <span>Already verified.</span>
           </h2>
           <p className="closing-description">
-            Give every pull request an agentic review pass with repository memory and reflection gating—hosted directly on your infrastructure.
+            Run Strivon in 30 seconds as a GitHub Action or CLI, or self-host the full platform with
+            repository memory, Check Runs, SARIF, and local models—under a permissive ISC license.
           </p>
           <div className="closing-actions">
             <ButtonLink href="#usage" trailingIcon={<ArrowUpRight className="size-4" />}>
-              Deploy your agent
+              Get started
             </ButtonLink>
-            <a className="closing-text-link" href="#examples">
-              Inspect commands <ArrowUpRight className="size-3.5" />
+            <a className="closing-text-link" href="/docs">
+              Read full docs <ArrowUpRight className="size-3.5" />
             </a>
           </div>
         </div>
@@ -29,15 +30,15 @@ export function CtaBanner() {
         <div className="closing-benefits">
           <div>
             <Server />
-            <span>HOSTED ON YOUR INFRASTRUCTURE</span>
+            <span>ACTION, CLI, DOCKER &amp; PAAS</span>
           </div>
           <div>
             <KeyRound />
-            <span>17 AI PROVIDERS + CUSTOM HTTPS</span>
+            <span>17+ PROVIDERS, OLLAMA &amp; GHES</span>
           </div>
           <div>
             <GitPullRequest />
-            <span>$0 PER SEAT · POSTGRES + CADDY</span>
+            <span>ISC LICENSE · $0 PER SEAT</span>
           </div>
         </div>
       </div>

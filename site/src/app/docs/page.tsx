@@ -17,18 +17,22 @@ import {
 } from "@/components/vitrum-icons";
 import {
   CUSTOM_ENDPOINT_PROTOCOLS,
+  DOCS_ACTION_YAML,
+  DOCS_CLI_SNIPPET,
   DOCS_COMMAND_REFERENCE,
   DOCS_NAV,
+  DOCS_POLICY_YAML,
   GITHUB_APP_GUIDE_STEPS,
   GITHUB_DUMMY_EXAMPLE,
   INSTALL_COMMANDS,
+  INSTRUCTION_FILES,
   SUPPORTED_PROVIDERS,
 } from "@/lib/docs-content";
 
 export const metadata: Metadata = {
   title: "Documentation | Strivon",
   description:
-    "Self-hosted Strivon installation guide, GitHub App setup walkthrough with screenshots, AI model providers, domains/HTTPS, and PR slash commands.",
+    "Strivon GitHub Action, local CLI, SARIF 2.1.0, self-hosted Docker/PaaS install, GitHub App setup, local Ollama/vLLM, GHES, .strivon.yml policy, security architecture, and PR slash commands.",
 };
 
 function CodeSnippet({
@@ -46,7 +50,7 @@ function CodeSnippet({
         <span className="text-xs font-medium text-text-tertiary">{label}</span>
         {copyLabel ? <CopyButton text={code} label={copyLabel} variant="ghost" /> : null}
       </div>
-      <pre className="overflow-x-auto px-4 py-3 font-mono text-sm leading-relaxed text-text whitespace-pre-wrap">
+      <pre className="overflow-x-auto whitespace-pre px-4 py-3 font-mono text-sm leading-relaxed text-text">
         {code}
       </pre>
     </div>
@@ -91,49 +95,53 @@ export default function DocsPage() {
       <main id="main-content">
         <section aria-labelledby="docs-hero-heading" className="sky-rise border-b border-line/70">
           <div className="container-x py-14 sm:py-18 lg:py-20">
-            <Eyebrow>Documentation</Eyebrow>
+            <Eyebrow>Documentation · ISC License</Eyebrow>
             <div className="mt-5 grid gap-8 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-end">
               <div>
                 <h1
                   id="docs-hero-heading"
                   className="max-w-3xl text-[clamp(2rem,4vw,3.125rem)] font-medium leading-[1.08] tracking-[-0.03em] text-text"
                 >
-                  Self-host Strivon from zero to live pull request reviews.
+                  Run Strivon in CI, locally, or self-hosted from zero to live reviews.
                 </h1>
                 <p className="mt-4 max-w-[60ch] text-base leading-relaxed text-text-secondary sm:text-lead">
-                  Everything needed to launch the Docker stack, claim your owner account, register a
-                  GitHub App with the exact webhook and permissions, connect an AI provider, and
-                  enable HTTPS.
+                  Use the zero-server GitHub Action or local CLI in seconds, or launch the full
+                  Docker + PostgreSQL + Admin Console stack with bundled Caddy HTTPS, local
+                  Ollama/vLLM support, and GHES compatibility.
                 </p>
                 <div className="mt-7 flex flex-wrap items-center gap-3">
                   <ButtonLink
-                    href="#github-app"
+                    href="#action-cli"
                     trailingIcon={<ArrowUpRight className="size-4" />}
                   >
-                    GitHub App walkthrough
+                    Action &amp; CLI quickstart
                   </ButtonLink>
                   <ButtonLink href="#install" variant="secondary">
-                    Install commands
+                    Self-host install
                   </ButtonLink>
                 </div>
               </div>
 
               <aside className="card p-5">
                 <p className="text-xs font-medium tracking-wide text-text-tertiary uppercase">
-                  Prerequisites
+                  Choose your runtime
                 </p>
                 <ul className="mt-3 space-y-2.5 text-sm text-text-secondary">
                   <li className="flex items-start gap-2.5">
-                    <Server className="mt-0.5 size-4 shrink-0 text-accent-text" />
-                    <span>Docker Engine/Desktop and Docker Compose v2.24.4+</span>
+                    <Terminal className="mt-0.5 size-4 shrink-0 text-accent-text" />
+                    <span>Action / CLI: Node.js ≥ 24.22.2, zero database needed</span>
                   </li>
                   <li className="flex items-start gap-2.5">
-                    <GitBranch className="mt-0.5 size-4 shrink-0 text-accent-text" />
-                    <span>A GitHub account or org to create and install your GitHub App</span>
+                    <Server className="mt-0.5 size-4 shrink-0 text-accent-text" />
+                    <span>Self-hosted: Docker + Compose v2.24.4+ (or Railway / Render / Fly.io)</span>
                   </li>
                   <li className="flex items-start gap-2.5">
                     <KeyRound className="mt-0.5 size-4 shrink-0 text-accent-text" />
-                    <span>One supported AI provider API key (or custom HTTPS endpoint)</span>
+                    <span>17+ API-key providers, local Ollama/vLLM, or custom endpoints</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <GitBranch className="mt-0.5 size-4 shrink-0 text-accent-text" />
+                    <span>GitHub.com and GitHub Enterprise Server (via GITHUB_API_URL)</span>
                   </li>
                 </ul>
               </aside>
@@ -180,22 +188,72 @@ export default function DocsPage() {
               <div className="rounded-lg bg-wash-soft p-4 shadow-ring">
                 <p className="text-xs font-semibold text-accent-text">First-run tip</p>
                 <p className="mt-1.5 text-xs leading-relaxed text-text-secondary">
-                  Always open the complete <code className="text-accent-text">#setup=…</code> URL
-                  printed by the installer. Opening the bare root URL keeps{" "}
-                  <strong>Create account</strong> disabled until claimed.
+                  For self-hosted installs, always open the complete{" "}
+                  <code className="text-accent-text">#setup=…</code> URL printed by the installer.
+                  For local Ollama/vLLM, set{" "}
+                  <code className="text-accent-text">STRIVON_ALLOW_LOCAL_MODELS=true</code>.
                 </p>
               </div>
             </div>
           </aside>
 
           <div className="min-w-0 space-y-20">
+            {/* 0. GitHub Action & Local CLI */}
+            <section id="action-cli" aria-labelledby="action-cli-heading" className="scroll-mt-24">
+              <SectionHeader
+                id="action-cli-heading"
+                eyebrow="Fast path · Zero server"
+                title="GitHub Action & local CLI"
+                description="Run Strivon's full review engine against any git diff without PostgreSQL or webhooks. Post deduplicated inline PR comments, export SARIF 2.1.0, write $GITHUB_STEP_SUMMARY, and cap spend with max-cost-usd."
+              />
+
+              <div className="mt-8 grid gap-4 lg:grid-cols-2">
+                <CodeSnippet
+                  label=".github/workflows/strivon-review.yml"
+                  code={DOCS_ACTION_YAML}
+                  copyLabel="Copy YAML"
+                />
+                <CodeSnippet
+                  label="Local CLI (src/cli/review.ts)"
+                  code={DOCS_CLI_SNIPPET}
+                  copyLabel="Copy CLI"
+                />
+              </div>
+
+              <div className="mt-6 grid gap-4 md:grid-cols-3">
+                <div className="card p-5">
+                  <p className="font-mono text-xs font-medium text-accent-text">Outputs &amp; Summary</p>
+                  <p className="mt-2 text-sm leading-relaxed text-text-secondary">
+                    Writes <code>findings-count</code>, <code>high-count</code>, <code>verdict</code>,{" "}
+                    <code>decision</code>, <code>cost-usd</code>, and <code>sarif-path</code> to{" "}
+                    <code>$GITHUB_OUTPUT</code> plus a Markdown report to{" "}
+                    <code>$GITHUB_STEP_SUMMARY</code>.
+                  </p>
+                </div>
+                <div className="card p-5">
+                  <p className="font-mono text-xs font-medium text-accent-text">Dedupe &amp; 422 Safety</p>
+                  <p className="mt-2 text-sm leading-relaxed text-text-secondary">
+                    Re-pushes skip duplicate inline comments via fingerprint markers and fall back to
+                    summary-only if GitHub rejects an inline anchor with HTTP 422.
+                  </p>
+                </div>
+                <div className="card p-5">
+                  <p className="font-mono text-xs font-medium text-accent-text">Other CI Platforms</p>
+                  <p className="mt-2 text-sm leading-relaxed text-text-secondary">
+                    Starter templates for GitLab CI and Bitbucket Pipelines live in{" "}
+                    <code>deploy/ci/</code>, emitting JSON and SARIF artifacts.
+                  </p>
+                </div>
+              </div>
+            </section>
+
             {/* 1. Install & First Account */}
             <section id="install" aria-labelledby="install-heading" className="scroll-mt-24">
               <SectionHeader
                 id="install-heading"
                 eyebrow="Step 1 · Deploy"
-                title="Install Strivon and claim your owner account"
-                description="Run the installer on a Linux server for production with bundled Caddy HTTPS, or run the isolated local trial on your machine."
+                title="Self-host with Docker, Caddy, or PaaS"
+                description="Run the installer on a Linux server for production with bundled Caddy HTTPS, launch an isolated local trial, or deploy with starter templates for Railway, Render, Fly.io, and Coolify."
               />
 
               <div className="mt-8 grid gap-4 md:grid-cols-2">
@@ -210,8 +268,8 @@ export default function DocsPage() {
                     </h3>
                     <p className="mt-2 text-sm leading-relaxed text-text-secondary">
                       Generates private database, webhook, encryption, and bootstrap secrets in{" "}
-                      <code>.strivon/</code>, runs PostgreSQL migrations, starts web and worker
-                      services, and starts the bundled Caddy proxy.
+                      <code>.strivon/</code>, runs PostgreSQL migrations (<code>0001</code>–
+                      <code>0025</code>), starts web and worker services, and starts Caddy.
                     </p>
                   </div>
                   <div className="mt-5 space-y-3">
@@ -258,16 +316,15 @@ export default function DocsPage() {
                   <ShieldCheck className="mt-0.5 size-5 shrink-0 text-accent-text" />
                   <div className="min-w-0 text-sm leading-relaxed text-text-secondary">
                     <p className="font-medium text-text">
-                      Unlocking the Create account button on first launch
+                      PaaS starter manifests &amp; first-run claim link
                     </p>
                     <p className="mt-1">
-                      Strivon locks registration until you open the full private URL printed by the
-                      installer (for example{" "}
-                      <code className="rounded bg-surface px-1.5 py-0.5 text-xs text-accent-text">
-                        http://localhost:7334/#setup=…
-                      </code>
-                      ). That link issues a 10-minute claim cookie. Create the owner account with
-                      your email and a password of at least 12 characters.
+                      Deploying on Coolify, Railway, Render, or Fly.io? Use{" "}
+                      <code>docker-compose.paas.yml</code>, <code>railway.json</code>,{" "}
+                      <code>render.yaml</code>, or <code>fly.toml</code> (with{" "}
+                      <code>ROLE=all</code> and <code>AUTO_MIGRATE=true</code>). On first boot,
+                      open the full <code>#setup=…</code> URL to issue a 10-minute claim cookie and
+                      create the owner account.
                     </p>
                   </div>
                 </div>
@@ -401,24 +458,23 @@ export default function DocsPage() {
               </ol>
             </section>
 
-            {/* 3. Model Providers */}
+            {/* 3. Model Providers, Local Models & GHES */}
             <section id="providers" aria-labelledby="providers-heading" className="scroll-mt-24">
               <SectionHeader
                 id="providers-heading"
-                eyebrow="Step 3 · AI Models"
-                title="Connect a model provider and pick repositories"
-                description="Strivon encrypts your provider API keys inside PostgreSQL and verifies the selected model with a live connection test before saving."
+                eyebrow="Step 3 · AI Models & GHES"
+                title="Connect cloud providers, local Ollama/vLLM, or GHES"
+                description="Strivon encrypts API keys with AES-256-GCM inside PostgreSQL and tests every model connection before saving. Use local loopback endpoints safely via explicit opt-in."
               />
 
               <div className="mt-8 grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
                 <div className="card p-6">
                   <h3 className="text-base font-medium text-text">
-                    17 built-in providers + custom endpoints
+                    17+ built-in providers, local presets &amp; custom endpoints
                   </h3>
                   <p className="mt-1.5 text-sm text-text-secondary">
-                    Choose a provider in onboarding or later in <strong>Settings → Models</strong>.
-                    You can store multiple tested connections and switch the active model with{" "}
-                    <strong>Use model</strong>.
+                    Store multiple tested connections and switch the active model in{" "}
+                    <strong>Settings → Models</strong> without restarting the worker.
                   </p>
                   <ul className="mt-4 flex flex-wrap gap-2">
                     {SUPPORTED_PROVIDERS.map((provider) => (
@@ -430,11 +486,11 @@ export default function DocsPage() {
                 </div>
 
                 <div className="card p-6">
-                  <h3 className="text-base font-medium text-text">Custom compatible endpoints</h3>
+                  <h3 className="text-base font-medium text-text">Local models &amp; GHES env vars</h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-text-secondary">
-                    Custom endpoints require a public HTTPS URL and an API key. Supported protocols:
+                    Protocols supported on custom endpoints:
                   </p>
-                  <ul className="mt-3 space-y-2 text-sm text-text-secondary">
+                  <ul className="mt-3 space-y-1.5 text-sm text-text-secondary">
                     {CUSTOM_ENDPOINT_PROTOCOLS.map((protocol) => (
                       <li key={protocol} className="flex items-center gap-2">
                         <span
@@ -446,8 +502,10 @@ export default function DocsPage() {
                     ))}
                   </ul>
                   <p className="mt-4 text-xs leading-relaxed text-text-tertiary">
-                    After testing a model, enable the repositories you want reviewed in Step 3. The
-                    worker activates automatically once onboarding completes.
+                    Local Ollama/vLLM: set <code>STRIVON_ALLOW_LOCAL_MODELS=true</code> (or{" "}
+                    <code>STRIVON_ALLOW_PRIVATE_MODEL_HOSTS</code>). Cloud metadata IPs stay
+                    blocked. GitHub Enterprise Server: set <code>GITHUB_API_URL</code> (e.g.,{" "}
+                    <code>https://ghe.example.com/api/v3</code>).
                   </p>
                 </div>
               </div>
@@ -493,11 +551,47 @@ export default function DocsPage() {
               </div>
             </section>
 
-            {/* 5. PR Commands */}
+            {/* 5. Policy, Rules & Security */}
+            <section id="policy" aria-labelledby="policy-heading" className="scroll-mt-24">
+              <SectionHeader
+                id="policy-heading"
+                eyebrow="Step 5 · Policy & Security"
+                title="Configure .strivon.yml, multi-tool rules & hygiene gates"
+                description="All policies and instruction files are loaded from the trusted base branch—never from the PR head—and validated against schema/strivon.schema.json."
+              />
+
+              <div className="mt-8 grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+                <CodeSnippet label=".strivon.yml" code={DOCS_POLICY_YAML} copyLabel="Copy YAML" />
+                <div className="card p-6">
+                  <h3 className="text-base font-medium text-text">Auto-loaded rule files</h3>
+                  <p className="mt-1.5 text-sm text-text-secondary">
+                    Strivon merges existing repository conventions automatically:
+                  </p>
+                  <ul className="mt-4 flex flex-wrap gap-2">
+                    {INSTRUCTION_FILES.map((file) => (
+                      <li key={file}>
+                        <code className="chip inline-block font-mono text-xs text-accent-text">
+                          {file}
+                        </code>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-5 text-xs leading-relaxed text-text-tertiary">
+                    <strong>Security defaults:</strong> Pre-LLM secret redaction (
+                    <code>redact_secrets: true</code>), invisible Unicode &amp; bidi stripping,
+                    untrusted XML-style envelopes, SSRF DNS pinning, non-root container user{" "}
+                    <code>pra</code>, and a 12-case adversarial prompt-injection corpus in{" "}
+                    <code>eval/adversarial.ts</code>.
+                  </p>
+                </div>
+              </div>
+            </section>
+
+            {/* 6. PR Commands */}
             <section id="commands" aria-labelledby="commands-heading" className="scroll-mt-24">
               <SectionHeader
                 id="commands-heading"
-                eyebrow="Step 5 · In GitHub"
+                eyebrow="Step 6 · In GitHub"
                 title="Pull request slash commands"
                 description="Comment any of these commands on a pull request as a repository owner, member, or collaborator. Strivon ignores commands from external accounts."
               />
@@ -530,8 +624,8 @@ export default function DocsPage() {
                       Ready to test on your first pull request?
                     </p>
                     <p className="mt-0.5 text-sm text-text-secondary">
-                      Open a PR on an enabled repository or comment <code>/help</code> to verify
-                      webhook delivery.
+                      Open a PR on an enabled repository or comment <code>/review</code> or{" "}
+                      <code>/diagram</code> to verify webhook delivery.
                     </p>
                   </div>
                 </div>

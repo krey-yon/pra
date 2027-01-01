@@ -39,11 +39,13 @@ Configure your existing proxy to forward the public HTTPS hostname to port 7224 
 
 ## Available model connections
 
-The UI supports OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, xAI, Cerebras, Together AI, Fireworks AI, NVIDIA, Hugging Face, Moonshot AI, MiniMax, Z.AI, Baseten and OpenCode, plus a custom compatible endpoint.
+The UI supports 17 built-in API-key providers (OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, xAI, Cerebras, Together AI, Fireworks AI, NVIDIA, Hugging Face, Moonshot AI, MiniMax, Z.AI, Baseten, and OpenCode), local presets (**Ollama** and **vLLM** with optional API keys), and custom compatible endpoints.
 
 The installed SDK supplies exact model metadata. Models with an unsupported protocol or insufficient review context are excluded. An actual connection test must succeed before a model becomes active. Several tested connections can be stored encrypted; choose **Use model** to switch. The active connection cannot be removed until another model is selected.
 
-Custom endpoints currently require public HTTPS and an API key. Supported protocols are OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Google Generative AI. Private/local endpoints, keyless Ollama, Copilot OAuth and automatic fallback are not enabled. No provider credentials are returned by the settings read APIs.
+Custom endpoints support OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Google Generative AI. Public endpoints require HTTPS and an API key. Loopback and LAN endpoints (such as Ollama or vLLM) are blocked by default for SSRF protection; enable them explicitly by setting `STRIVON_ALLOW_LOCAL_MODELS=true` (allows `localhost`, `127.0.0.1`, `::1`, `host.docker.internal`) or `STRIVON_ALLOW_PRIVATE_MODEL_HOSTS=<host[:port],...>` and restarting. Cloud metadata addresses (`169.254.169.254`, `fe80::`, `metadata.google.internal`) are always rejected. For GitHub Enterprise Server, set `GITHUB_API_URL` (or `STRIVON_GITHUB_API_URL`) to your HTTPS API origin (e.g., `https://ghe.example.com/api/v3`). No provider credentials are returned by settings read APIs.
+
+Base-branch instruction files loaded automatically include `AGENTS.md`, `CLAUDE.md`, `.strivon/rules.md`, `.github/copilot-instructions.md`, `.cursorrules`, `.strivon/rules/*.md`, and `.cursor/rules/*.mdc` alongside `.strivon.yml` (`schema/strivon.schema.json`). See [Security Architecture](security-architecture.md) and [GitHub Action & Local CLI](github-action-and-cli.md).
 
 ## Ports, local use, and repeat runs
 

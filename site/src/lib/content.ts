@@ -1,14 +1,16 @@
 export const PRODUCT_NAME = "Strivon";
 export const SITE_ORIGIN = "https://strivon.dev";
 export const DOCS_URL = "/docs";
+export const GITHUB_REPO_URL = "https://github.com/krey-yon/pra";
 
-export const HERO_HEADING = "Strivon: Every pull request gets an agentic reviewer you host";
+export const HERO_HEADING = "Strivon: Every pull request gets an agentic reviewer you own";
 export const HERO_HEADING_PILL = "agentic reviewer";
 export const HERO_SUPPORT =
-  "Self-hosted GitHub pull request review agent with a ReAct diff engine, repository memory, and a verification gate before any comment posts.";
-export const HERO_CTA_NOTE = "No seat fees. 17 AI providers + custom endpoints. PostgreSQL + Caddy.";
+  "Open-source (ISC) PR review agent that inspects callers, verifies citations before posting, remembers team conventions, and runs anywhere — GitHub Action, local CLI, or self-hosted Docker & PostgreSQL.";
+export const HERO_CTA_NOTE =
+  "ISC licensed · $0 per seat · 17+ AI providers + Ollama/vLLM · GitHub & GHES.";
 export const HERO_FIGURE_CAPTION =
-  "Signed webhooks queue durably in Postgres via pg-boss, run through bounded ReAct inspection, and clear an adversarial reflection gate.";
+  "Signed webhooks, Action runs, or CLI diffs pass deterministic hygiene gates, symbol-impact expansion, bounded ReAct inspection, and an evidence-gated verifier before posting.";
 
 export type PipelineStep = {
   readonly n: string;
@@ -21,151 +23,190 @@ export type PipelineStep = {
 export const FEATURES: readonly PipelineStep[] = [
   {
     n: "01",
-    title: "Deploy once on servers you control",
+    title: "Run anywhere: Action, CLI, or self-hosted",
     detail:
-      "Install Strivon with Docker, PostgreSQL, and bundled Caddy HTTPS. Finish setup via a single-use #setup=... link; GitHub App and model keys stay encrypted on your machine.",
-    traceLabel: "STEP 01 / 05 · HOST ISOLATION",
-    trace: `runtime:
-  queue: postgresql (pg-boss)
-  proxy: caddy auto-https
-  credentials: encrypted_local_vault
-network:
-  outbound: configured_model_provider_only`,
+      "Start with a zero-server composite GitHub Action or local CLI, or deploy Docker + PostgreSQL + Caddy (plus Railway, Render, Fly.io, and Coolify templates) with AES-256-GCM encrypted credentials and GHES support.",
+    traceLabel: "STEP 01 / 05 · DEPLOYMENT MODES",
+    trace: `modes:
+  action: krey-yon/pra@main (comments + SARIF + outputs)
+  cli: node src/cli/review.ts --staged | --base
+  server: docker + postgres 16 + caddy (or PaaS)
+security:
+  license: ISC (permissive, no AGPL)
+  vault: aes-256-gcm + pinned-dns SSRF guard`,
   },
   {
     n: "02",
-    title: "Webhooks filter noise before tokens spend",
+    title: "Deterministic intake, hygiene & noise filtering",
     detail:
-      "Signed pull_request and comment events enqueue a durable run. Lockfiles, build artifacts, and vendored paths are stripped deterministically, grouping large diffs into cohesive review bundles.",
-    traceLabel: "STEP 02 / 05 · DETERMINISTIC INTAKE",
+      "Skips drafts, bots, lockfiles (incl. uv/flake/pdm/mix), and generated artifacts before spending a token. Runs zero-token PR hygiene checks—including opt-in SQL migration locking DDL detection—and bundles large diffs with checkpointing.",
+    traceLabel: "STEP 02 / 05 · ADMISSION & HYGIENE",
     trace: `event: pull_request.opened
 admission:
   hmac_sha256: verified
-  noise_filter: lockfiles, dist/, snapshots excluded
-  bundles: ["core-config", "worker-lifecycle"]`,
+  skipped: ["uv.lock", "*.pb.go", "dist/*"]
+hygiene:
+  lockfile_sync: pass
+  migration_safety: checked (zero LLM tokens)
+bundles: ["auth-flow", "migrations"]`,
   },
   {
     n: "03",
-    title: "Agentic ReAct inspection + repo memory",
+    title: "Symbol impact, hunk expansion & team rules",
     detail:
-      "Inspects explicit line-numbered hunks, reads full files and callers via read-only GitHub API tools, and loads .strivon.yml, AGENTS.md, CLAUDE.md, plus prior team memory.",
-    traceLabel: "STEP 03 / 05 · BOUNDED REACT LOOP",
-    trace: `tools_readonly:
-  - readFile("src/config.ts", 60, 120)
-  - searchCode("settingsLock")
-memory_loaded:
-  rules: [".strivon.yml", "AGENTS.md"]
-  learned: ["Serialize shared cache writes"]`,
+      "Maps modified symbols to cross-file callers and expands enclosing scope before Turn 1. Runs bounded ReAct inspection with read-only tools and loads base-branch .strivon.yml, AGENTS.md, CLAUDE.md, .github/copilot-instructions.md, .cursorrules, and .cursor/rules/*.mdc.",
+    traceLabel: "STEP 03 / 05 · CONTEXT & REACT LOOP",
+    trace: `prepass:
+  symbol_impact: 3 callers in src/api/
+  hunk_expansion: asymmetric enclosing scope
+rules_loaded (baseSha):
+  - .strivon.yml (strictness: balanced)
+  - AGENTS.md, CLAUDE.md
+  - .github/copilot-instructions.md
+  - .cursor/rules/*.mdc`,
   },
   {
     n: "04",
-    title: "Verification & adversarial reflection gate",
+    title: "Sanitization, verifier gate & consensus",
     detail:
-      "Before publishing, findings are checked against valid diff hunks, deduplicated against prior PR threads, and pruned by a reflection pass so weak claims never post.",
-    traceLabel: "STEP 04 / 05 · VERIFICATION GATE",
-    trace: `candidates: 4 -> verified: 2
-checks:
-  - hunk_anchor: src/config.ts:84 (valid)
-  - dedupe_prior_comments: passed
-  - reflection_confidence: 0.91 -> POST_INLINE`,
+      "Redacts high-confidence secrets and strips invisible Unicode/bidi controls before LLM calls. Verifies line anchors and citations deterministically, adjudicates external SARIF alerts, and runs adversarial reflection plus optional multi-pass consensus.",
+    traceLabel: "STEP 04 / 05 · SAFETY & VERIFICATION",
+    trace: `pre_llm_sanitize:
+  redact_secrets: active (keys, tokens, PEM)
+  invisible_unicode: stripped (tags, bidi, zw)
+gate:
+  candidates: 5 -> verified: 2
+  consensus_passes: 2 (configurable)
+  anchor_check: src/config.ts:84 (valid)`,
   },
   {
     n: "05",
-    title: "In-thread replies & durable team learning",
+    title: "Rich PR UX, Check Runs & durable memory",
     detail:
-      "Reply inline to ask follow-up questions, use /improve for targeted fixes, or tell Strivon /remember and /forget so conventions persist across future commits.",
-    traceLabel: "STEP 05 / 05 · CROSS-RUN MEMORY",
-    trace: `thread_reply:
-  trigger: "@strivon /remember Always enforce org_id"
-  persisted_to: postgres.agent_memory
-next_pr:
-  rule_recalled: true`,
+      "Posts deduplicated inline comments with Merge Signal grades, /diagram Mermaid graphs, Fix in Claude / Codex links, Check Run merge gates, SARIF 2.1.0 export, CI failure diagnosis (/checks), and cross-PR memory via /remember, /forget, and /dismiss.",
+    traceLabel: "STEP 05 / 05 · PR UX & LEARNING",
+    trace: `published:
+  check_run: "Strivon Review" (fail_on: high)
+  sarif_export: strivon.sarif (v2.1.0)
+  fix_links: Claude / Codex + AI prompt toggle
+memory:
+  command: /remember Always scope queries by org_id
+  persisted_to: postgres.agent_memory`,
   },
 ] as const;
 
 export const PRICING_PLANS = [
   {
-    title: "Strivon costs nothing per seat",
-    price: "$0 per developer",
-    detail: "Adding a fiftieth developer or an entire org adds nothing to the Strivon bill.",
+    title: "Permissive ISC license — $0 per seat",
+    price: "ISC · $0 / seat",
+    detail:
+      "No AGPL copyleft, no core feature gating, and no seat tax as your team grows from 5 to 500 engineers.",
   },
   {
-    title: "You pay your own vendors",
-    price: "Hosting + model usage",
-    detail: "You pay only for your VPS, PostgreSQL storage, and the AI tokens your PRs use.",
+    title: "BYOK + local models + cost caps",
+    price: "Tokens or local GPU",
+    detail:
+      "Bring OpenAI, Anthropic, Gemini, DeepSeek, or local Ollama/vLLM keys. Enforce --max-cost-usd in CI and spend caps/fallback chains in PostgreSQL.",
   },
   {
-    title: "Your network, your provider",
-    price: "Direct data path",
-    detail: "Review traffic flows straight from your host to your configured model provider.",
+    title: "Direct data path on your infra",
+    price: "Zero SaaS middleman",
+    detail:
+      "Code flows directly from your runner or server to your chosen provider with pre-LLM secret redaction and pinned-DNS SSRF protection.",
   },
 ] as const;
 
 export const FAQ_ITEMS = [
   {
-    question: "What is Strivon?",
+    question: "Can I run Strivon without deploying a server?",
     answer:
-      "A self-hosted GitHub App review agent. You deploy it on your own infrastructure, connect 1 of 17+ AI providers or custom endpoints, and get verified inline reviews, summaries, and thread answers.",
+      "Yes. Use the composite GitHub Action (krey-yon/pra@main) for zero-server PR review comments, $GITHUB_STEP_SUMMARY reports, Action outputs, cost caps, and SARIF 2.1.0 export—or run the local CLI (node src/cli/review.ts) against staged or branch diffs.",
+  },
+  {
+    question: "What license does Strivon use?",
+    answer:
+      "Strivon is permissively licensed under ISC—no AGPL copyleft obligations, no per-seat license fees, and no feature-gating of core review or self-hosting capabilities.",
   },
   {
     question: "How does Strivon reduce noisy AI comments?",
     answer:
-      "Every finding must anchor to a valid line-numbered hunk, clear deduplication against existing PR comments and memory, and survive an adversarial reflection pass before posting.",
+      "Findings pass deterministic line-anchor checking, duplicate suppression (including fingerprint markers on Action re-pushes), citation verification, adversarial reflection requiring a concrete trigger path, and optional multi-pass consensus (consensus_passes) tuned by strictness: quiet | balanced | thorough.",
   },
   {
-    question: "Is Strivon a self-hosted alternative to CodeRabbit?",
+    question: "Which rule files and conventions are loaded automatically?",
     answer:
-      "Yes. It reviews pull requests, comments inline on changed lines, summarizes PRs, and responds to commands in GitHub—without routing source code or credentials through third-party SaaS servers.",
+      "From the trusted base branch, Strivon loads .strivon.yml (plus owner .github/.strivon.yml), AGENTS.md, CLAUDE.md, .strivon/rules.md, .github/copilot-instructions.md, .cursorrules, .strivon/rules/*.md, and glob-scoped .cursor/rules/*.mdc—alongside PostgreSQL memory from /remember, /forget, and /dismiss.",
   },
   {
-    question: "How does repository memory work?",
+    question: "Are local models (Ollama/vLLM) and GitHub Enterprise Server supported?",
     answer:
-      "Strivon loads .strivon.yml, .strivon/rules.md, AGENTS.md, and CLAUDE.md from the base branch, and persists team conventions or dismissed finding rules in PostgreSQL via /remember, /forget, and review-thread dismissals.",
+      "Yes. Ollama and vLLM presets are built in—set STRIVON_ALLOW_LOCAL_MODELS=true (or STRIVON_ALLOW_PRIVATE_MODEL_HOSTS) to opt in while keeping cloud metadata IPs blocked. For GHES, set GITHUB_API_URL (or STRIVON_GITHUB_API_URL) to your HTTPS API origin.",
   },
   {
-    question: "Which AI providers and endpoints are supported?",
+    question: "How does Strivon handle secrets and prompt injection?",
     answer:
-      "17 built-in providers—including OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, Groq, xAI, Cerebras, Together, Fireworks—plus custom OpenAI- or Anthropic-compatible HTTPS endpoints.",
+      "Credentials stored in the Console are encrypted with AES-256-GCM. Before LLM calls, redactSecrets scrubs high-confidence keys, tokens, PostgreSQL URLs, and PEM blocks by default (opt out via redact_secrets: false), stripInvisibleUnicode removes hidden tag/bidi controls, and untrusted inputs are wrapped in strict envelopes tested against a 12-case adversarial eval corpus.",
   },
   {
-    question: "Does Strivon replace Cursor Bugbot or Greptile?",
+    question: "Where should I self-host Strivon?",
     answer:
-      "Bugbot ties into Cursor's editor ecosystem and Greptile indexes repos in the cloud. Strivon inspects diffs and cross-file context directly via read-only GitHub API tools on your own server.",
+      "On any Docker host with HTTPS (scripts/install.sh bundles PostgreSQL 16 + Caddy auto-TLS), locally via scripts/try-strivon.sh, or on Coolify, Railway (railway.json), Render (render.yaml), Fly.io (fly.toml), or behind your existing reverse proxy.",
   },
   {
-    question: "Where should I host Strivon?",
+    question: "Are your eval scores live benchmarks?",
     answer:
-      "On any Docker host with HTTPS (Hetzner, DigitalOcean, AWS, or an internal VM). Strivon ships with PostgreSQL and bundled Caddy TLS, or sits behind Dokploy, Coolify, or your own reverse proxy.",
+      "No—we label them transparently. eval/baseline.json is an offline deterministic fixture CI gate (20 core + 12 adversarial cases) checking regression safety. Live-model benchmarks use the same harness (including the Martian adapter) with your own MODEL_API_KEY.",
   },
 ] as const;
 
 export const QUICKSTART_HEADING = "Installation";
 export const QUICKSTART_INTRO =
-  "Requires Docker, a GitHub App, and one AI provider key. Start the stack, open the printed #setup=... claim link, and finish onboarding in the web console.";
+  "Try Strivon in 30 seconds via GitHub Action or local CLI, or self-host the full Docker + PostgreSQL + Admin Console stack with bundled Caddy HTTPS.";
 
 export const QUICKSTART_STEPS = [
   {
     n: "01",
     title: "Create a GitHub App",
-    body: "Register the App, generate a .pem private key, and install it on target repositories.",
+    body: "Register the App with read-only Contents and read/write Pull requests + Issues (optional Checks for merge gates), download the .pem key, and install it on target repos.",
   },
   {
     n: "02",
     title: "Run the installer and open the console",
-    body: "Run bash scripts/install.sh (or try-strivon.sh locally), open the single-use #setup=... URL, and save your credentials in the console.",
+    body: "Run bash scripts/install.sh (or try-strivon.sh locally, or use railway.json / render.yaml / fly.toml), open the printed #setup=... URL, and save your credentials.",
   },
   {
     n: "03",
     title: "Open a PR or comment a command",
-    body: "Reviews run automatically on open/push, or comment /review, /improve, /describe, /ask, or /remember as a collaborator.",
+    body: "Reviews run automatically on open/push with Check Runs, incremental diffs, and PR hygiene gates—or invoke /review, /improve, /describe, /diagram, /checks, /ask, or /remember.",
   },
 ] as const;
+
+export const ACTION_SNIPPET = `- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: krey-yon/pra@main
+  with:
+    base: origin/\${{ github.base_ref }}
+    model-provider: openai
+    model-id: gpt-5-mini
+    model-api-key: \${{ secrets.MODEL_API_KEY }}
+    github-token: \${{ secrets.GITHUB_TOKEN }}
+    post-review: "true"
+    sarif-output: strivon.sarif
+    max-cost-usd: "0.50"`;
+
+export const CLI_SNIPPET = `# Review staged changes (zero DB, zero server)
+node src/cli/review.ts review --cwd . --staged
+
+# CI gate with SARIF 2.1.0 export & cost ceiling
+node src/cli/review.ts ci --cwd . --base origin/main \\
+  --fail-on high --sarif-out strivon.sarif --max-cost-usd 0.50 --json`;
 
 export const APP_FIELDS = [
   { label: "Webhook URL", value: "https://your-host/webhooks", mono: true },
   {
     label: "Permissions",
-    value: "Contents (Read-only), Pull requests (Read & write), Issues (Read & write)",
+    value: "Contents (Read), Pull requests (Write), Issues (Write), Checks (Write, optional)",
     mono: false,
   },
   {
@@ -178,55 +219,64 @@ export const APP_FIELDS = [
 export const COMPOSE_SNIPPET = `# Production self-host setup (Docker + Postgres + Caddy)
 bash scripts/install.sh
 
-# Or run an isolated local Docker trial on localhost:7334
+# Isolated local Docker trial on localhost:7334
 bash scripts/try-strivon.sh`;
 
 export const ENV_SNIPPET = `# Printed once by the installer:
 http://127.0.0.1:7334/#setup=<private-token>
 
-# Configure in the Strivon Console:
-# 1. Create admin account
-# 2. Save GitHub App ID, Webhook Secret & .pem key
-# 3. Choose 1 of 17 providers (or custom HTTPS) & enable repos`;
+# Optional env vars:
+# STRIVON_ALLOW_LOCAL_MODELS=true   # Ollama / vLLM
+# GITHUB_API_URL=https://ghe.example.com/api/v3`;
 
 export const SLASH_COMMANDS = [
   "/review",
   "/review full",
   "/improve",
   "/describe",
+  "/diagram [focus]",
+  "/checks [focus]",
   "/ask <question>",
   "/remember <rule>",
   "/forget <rule>",
+  "/dismiss <reason>",
   "/cancel",
 ] as const;
 
 export const ALTERNATIVE_ROWS = [
   {
     tool: "Strivon",
-    deployment: "Self-hosted (Docker + Postgres)",
-    difference: "You own the runtime, hold your keys, recall repo memory, and pay $0 per seat.",
+    license: "ISC (Permissive)",
+    deployment: "GitHub Action · Local CLI · Self-hosted Docker + Postgres",
+    difference:
+      "Symbol impact + verifier + consensus, cross-PR memory, SARIF, GHES, Ollama/vLLM, and $0/seat.",
+  },
+  {
+    tool: "The-PR-Agent",
+    license: "Apache 2.0",
+    deployment: "Action · CLI · Self-hosted webhooks",
+    difference: "Wide Git-host coverage; lighter diff-only pass without durable queue or Admin UI.",
+  },
+  {
+    tool: "Kodus AI",
+    license: "AGPL-3.0",
+    deployment: "Self-hosted platform · Cloud",
+    difference: "Full platform & rules UI, but AGPL-licensed and much heavier multi-service footprint.",
   },
   {
     tool: "CodeRabbit",
-    deployment: "Cloud SaaS, self-host on enterprise plans",
-    difference: "Per-seat subscription pricing. Review traffic runs through vendor servers.",
+    license: "Proprietary",
+    deployment: "Cloud SaaS (enterprise self-host)",
+    difference: "Per-seat subscription pricing; code transits vendor infrastructure.",
   },
   {
-    tool: "Greptile",
-    deployment: "Cloud SaaS, self-host option",
-    difference: "Hosted whole-repository indexing pipeline.",
-  },
-  {
-    tool: "Cursor Bugbot",
-    deployment: "Cloud, inside the Cursor ecosystem",
-    difference: "Bug-focused review tied to Cursor accounts.",
-  },
-  {
-    tool: "Macroscope",
+    tool: "Greptile / Cursor Bugbot",
+    license: "Proprietary",
     deployment: "Cloud SaaS",
-    difference: "Hosted GitHub review with a managed SaaS pipeline.",
+    difference: "Hosted indexing or editor-tied reviews without BYOK self-hosting or local models.",
   },
 ] as const;
 
-export const SETUP_PROMPT = `Deploy Strivon (https://strivon.dev) for self-hosted agentic GitHub PR reviews.
-Run bash scripts/install.sh, point a GitHub App webhook at /webhooks, and connect your AI provider key.`;
+export const SETUP_PROMPT = `Deploy or run Strivon (https://strivon.dev, https://github.com/krey-yon/pra):
+- Zero-server GitHub Action: use krey-yon/pra@main with post-review: "true", github-token, and sarif-output: strivon.sarif
+- Self-hosted Docker + Postgres + Caddy: run bash scripts/install.sh (set STRIVON_ALLOW_LOCAL_MODELS=true for Ollama/vLLM)`;

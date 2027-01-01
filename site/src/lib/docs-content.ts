@@ -1,10 +1,62 @@
 export const DOCS_NAV = [
-  { id: "install", label: "Install & First Account" },
+  { id: "action-cli", label: "GitHub Action & CLI" },
+  { id: "install", label: "Self-Host & PaaS" },
   { id: "github-app", label: "GitHub App Setup" },
-  { id: "providers", label: "Model Providers" },
+  { id: "providers", label: "Models, Local & GHES" },
   { id: "domains", label: "Domains & HTTPS" },
+  { id: "policy", label: "Policy, Rules & Security" },
   { id: "commands", label: "PR Slash Commands" },
 ] as const;
+
+export const DOCS_ACTION_YAML = `permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@v4
+    with:
+      fetch-depth: 0
+  - id: strivon
+    uses: krey-yon/pra@main
+    with:
+      base: origin/\${{ github.base_ref }}
+      model-provider: openai
+      model-id: gpt-5-mini
+      model-api-key: \${{ secrets.MODEL_API_KEY }}
+      github-token: \${{ secrets.GITHUB_TOKEN }}
+      post-review: "true"
+      fail-on: high
+      sarif-output: strivon.sarif
+      max-cost-usd: "0.50"
+      timeout-seconds: "180"`;
+
+export const DOCS_CLI_SNIPPET = `# Review staged changes (zero DB, zero server)
+node src/cli/review.ts review --cwd /path/to/repo --staged
+
+# CI gate with SARIF 2.1.0 export, timeout, and spend ceiling
+node src/cli/review.ts ci --cwd /path/to/repo --base origin/main \\
+  --fail-on high --sarif-out strivon.sarif --max-cost-usd 0.50 --timeout 180 --json
+
+# Adjudicate external scanner alerts (Semgrep / CodeQL)
+node src/cli/review.ts ci --cwd /path/to/repo --base origin/main --sarif semgrep.sarif`;
+
+export const DOCS_POLICY_YAML = `strictness: balanced        # quiet | balanced | thorough (explicit keys override)
+min_severity: medium        # low | medium | high
+fail_on: high               # none | low | medium | high (Check Run conclusion)
+max_findings: 12            # 1..30
+consensus_passes: 2         # 1 | 2 | 3
+verify_findings: true
+redact_secrets: true        # pre-LLM redaction (tokens, keys, URLs, PEM)
+enable_suggestions: true
+fix_links: true
+hygiene:
+  max_lines: 1200
+  require_lockfile_sync: true
+  check_migrations: true    # zero-token SQL locking/destructive DDL warnings
+tools:                      # optional allowlist; can only narrow read-only tools
+  - read_file
+  - search_code
+  - list_directory`;
 
 export const INSTALL_COMMANDS = {
   production: "bash scripts/install.sh",
@@ -52,14 +104,15 @@ export const GITHUB_DUMMY_EXAMPLE = [
   },
   {
     field: "Repository permissions",
-    value: "Contents: Read-only · Issues: Read and write · Pull requests: Read and write",
-    note: "GitHub automatically marks Metadata: Read-only as Mandatory.",
+    value:
+      "Contents: Read-only · Issues: Read and write · Pull requests: Read and write · Checks: Read and write (optional)",
+    note: "GitHub marks Metadata: Read-only as Mandatory. Checks enables Strivon Review merge gates.",
     mono: false,
   },
   {
     field: "Subscribe to events",
-    value: "Issue comment · Pull request",
-    note: "Checkboxes appear after selecting Issues and Pull requests permissions.",
+    value: "Issue comment · Pull request · Pull request review comment",
+    note: "Add Workflow run if you want automatic CI failure diagnosis via /checks.",
     mono: false,
   },
   {
@@ -124,7 +177,7 @@ export const GITHUB_APP_GUIDE_STEPS: readonly GithubAppGuideStep[] = [
     exampleValue: "Contents: Read-only  |  Issues: Read and write",
     bullets: [
       "Contents: Read-only lets Strivon inspect changed files and context on the branch.",
-      "Issues: Read and write enables conversation comments and /help, /describe, and /ask replies.",
+      "Issues: Read and write enables conversation comments and /review, /describe, /diagram, and /ask replies.",
     ],
     image: "/docs/github-app/03-permissions-contents-issues.png",
     alt: "GitHub Repository permissions showing Contents set to Read-only and Issues set to Read and write",
@@ -132,11 +185,11 @@ export const GITHUB_APP_GUIDE_STEPS: readonly GithubAppGuideStep[] = [
   },
   {
     step: "2.4",
-    title: "Grant Pull requests permission",
+    title: "Grant Pull requests (and optional Checks) permissions",
     summary:
-      "Scroll further down in Repository permissions and set Pull requests to Read and write so Strivon can post inline review comments and review summaries.",
+      "Scroll further down in Repository permissions and set Pull requests to Read and write so Strivon can post inline review comments and review summaries. Optionally grant Checks: Read and write for merge-blocking Check Runs.",
     exampleLabel: "Required access",
-    exampleValue: "Pull requests: Read and write  (Metadata: Read-only is Mandatory)",
+    exampleValue: "Pull requests: Read and write  |  Checks: Read and write (optional)",
     bullets: [
       "GitHub automatically marks Metadata: Read-only as Mandatory once any repository permission is selected.",
       "Keep all other repository, organization, and account permissions set to No access.",
@@ -147,14 +200,14 @@ export const GITHUB_APP_GUIDE_STEPS: readonly GithubAppGuideStep[] = [
   },
   {
     step: "2.5",
-    title: "Subscribe to pull_request and issue_comment events",
+    title: "Subscribe to pull request & comment events",
     summary:
       "Once Pull requests and Issues permissions are selected, GitHub reveals the corresponding webhook event checkboxes under Subscribe to events.",
     exampleLabel: "Events to check",
-    exampleValue: "Check: Issue comment  +  Pull request",
+    exampleValue: "Check: Issue comment  +  Pull request  +  Pull request review comment",
     bullets: [
       "Pull request triggers automatic reviews when pull requests are opened or synchronized.",
-      "Issue comment triggers slash commands such as /review, /describe, /ask, and /help.",
+      "Issue comment and Pull request review comment enable slash commands (/review, /diagram, /checks, /ask) and in-thread replies.",
     ],
     image: "/docs/github-app/05-subscribe-to-events.png",
     alt: "GitHub Subscribe to events section with Issue comment and Pull request checkboxes checked",
@@ -195,7 +248,9 @@ export const SUPPORTED_PROVIDERS = [
   "Z.AI",
   "Baseten",
   "OpenCode",
-  "Custom HTTPS endpoint",
+  "Ollama (local)",
+  "vLLM (local/LAN)",
+  "Custom endpoint",
 ] as const;
 
 export const CUSTOM_ENDPOINT_PROTOCOLS = [
@@ -205,30 +260,63 @@ export const CUSTOM_ENDPOINT_PROTOCOLS = [
   "Google Generative AI",
 ] as const;
 
+export const INSTRUCTION_FILES = [
+  ".strivon.yml / .strivon.yaml",
+  "<owner>/.github/.strivon.yml",
+  "AGENTS.md",
+  "CLAUDE.md",
+  ".strivon/rules.md",
+  ".github/copilot-instructions.md",
+  ".cursorrules",
+  ".strivon/rules/*.md",
+  ".cursor/rules/*.mdc",
+] as const;
+
 export const DOCS_COMMAND_REFERENCE = [
   {
     command: "/review",
-    description: "Run an agentic ReAct review (incremental on subsequent pushes; use /review full for the entire PR).",
+    description:
+      "Run an agentic ReAct review (incremental on subsequent pushes; use /review full for the entire PR).",
   },
   {
     command: "/improve",
-    description: "Focus the review pass on targeted code improvements, refactorings, and concrete fixes.",
+    description:
+      "Focus the review pass on targeted reliability improvements, edge cases, and concrete fixes.",
   },
   {
     command: "/describe",
-    description: "Generate or refresh the pull request summary, change type tags, and file walkthrough.",
+    description:
+      "Generate or refresh the pull request summary, change type tags, and file walkthrough.",
+  },
+  {
+    command: "/diagram [focus]",
+    description:
+      "Generate a Mermaid architecture diagram with clickable PR file links and an mdxcn module tree.",
+  },
+  {
+    command: "/checks [focus]",
+    description:
+      "Diagnose failing CI checks using annotations and tail-sliced GitHub Actions logs.",
   },
   {
     command: "/ask <question>",
-    description: "Ask a question in the PR conversation or inline on a review comment thread.",
+    description:
+      "Ask a question in the PR conversation or inline on any review comment thread.",
   },
   {
     command: "/remember <rule>",
-    description: "Save a repository convention or team rule into PostgreSQL memory for future reviews.",
+    description:
+      "Save a repository convention or team rule into PostgreSQL memory for future reviews.",
   },
   {
     command: "/forget <rule>",
-    description: "Remove a previously saved memory entry or pattern from repository memory.",
+    description:
+      "Remove a previously saved memory entry or pattern from repository memory.",
+  },
+  {
+    command: "/dismiss <reason>",
+    description:
+      "Dismiss a finding with recorded false_positive or wontfix classification in repository memory.",
   },
   {
     command: "/cancel",
