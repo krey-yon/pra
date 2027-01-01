@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { SnapshotFile } from "../execution/contracts.ts";
+import type { SkippedFile, SnapshotFile } from "../execution/contracts.ts";
 import { groupFilesForReview, isTestFilePath } from "./diff-context.ts";
 import { normalizeEvidencePath } from "./evidence-ledger.ts";
 import type { EvidenceReceipt } from "./evidence-receipts.ts";
@@ -583,7 +583,7 @@ export function finalizeShadowComparison(
 export function computePlanCoverage(
   plan: BundlePlan,
   receipts: readonly EvidenceReceipt[],
-): { eligibleChangedLines: number; coveredChangedLines: number; coverageRatio: number } {
+): { eligibleChangedLines: number; coveredChangedLines: number; coverageRatio: number | null } {
   const eligible = new Set<string>();
   for (const candidate of plan.candidates) {
     for (const file of candidate.files) {
@@ -596,7 +596,7 @@ export function computePlanCoverage(
     }
   }
   if (eligible.size === 0) {
-    return { eligibleChangedLines: 0, coveredChangedLines: 0, coverageRatio: 1 };
+    return { eligibleChangedLines: 0, coveredChangedLines: 0, coverageRatio: null };
   }
 
   const covered = new Set<string>();
@@ -615,6 +615,72 @@ export function computePlanCoverage(
     eligibleChangedLines: eligible.size,
     coveredChangedLines: covered.size,
     coverageRatio: Math.round((covered.size / eligible.size) * 10_000) / 10_000,
+  };
+}
+
+export type CoverageReport = Readonly<{
+  eligibleChangedLines: number;
+  coveredChangedLines: number;
+  coverageRatio: number | null;
+  displayRatio: string;
+  deletionOnlyFiles: readonly string[];
+  unreviewedDeletionOnlyFiles: readonly string[];
+  skippedFilesByReason: Readonly<Record<string, number>>;
+  checkedContracts: number;
+  verificationFinished: boolean;
+}>;
+
+/**
+ * Full coverage report separating empty right-side denominators (`N/A`),
+ * deletion-only files, skipped-file reasons, and verification status.
+ */
+export function computeCoverageReport(
+  plan: BundlePlan,
+  receipts: readonly EvidenceReceipt[],
+  options: {
+    skippedFiles?: readonly SkippedFile[];
+    checkedContracts?: number;
+    verificationFinished?: boolean;
+  } = {},
+): CoverageReport {
+  const base = computePlanCoverage(plan, receipts);
+  const completedPaths = new Set<string>();
+  for (const receipt of receipts) {
+    if (!receipt.completed) continue;
+    for (const span of receipt.spans) {
+      completedPaths.add(normalizeEvidencePath(span.path));
+    }
+  }
+  const deletionOnlyFiles: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of plan.candidates) {
+    for (const file of candidate.files) {
+      const normalized = normalizeEvidencePath(file.path);
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      const isDeletionOnly =
+        file.changedLines.length === 0 &&
+        ((file.deletions ?? 0) > 0 ||
+          file.status === "removed" ||
+          /(?:^|\n)-(?!-)/.test(file.patch));
+      if (isDeletionOnly) deletionOnlyFiles.push(normalized);
+    }
+  }
+  const unreviewedDeletionOnlyFiles = deletionOnlyFiles.filter((p) => !completedPaths.has(p));
+  const skippedFilesByReason: Record<string, number> = {};
+  for (const skipped of options.skippedFiles ?? []) {
+    skippedFilesByReason[skipped.reason] = (skippedFilesByReason[skipped.reason] ?? 0) + 1;
+  }
+  return {
+    eligibleChangedLines: base.eligibleChangedLines,
+    coveredChangedLines: base.coveredChangedLines,
+    coverageRatio: base.coverageRatio,
+    displayRatio: base.coverageRatio === null ? "N/A" : `${Math.round(base.coverageRatio * 100)}%`,
+    deletionOnlyFiles,
+    unreviewedDeletionOnlyFiles,
+    skippedFilesByReason,
+    checkedContracts: options.checkedContracts ?? 0,
+    verificationFinished: options.verificationFinished ?? false,
   };
 }
 

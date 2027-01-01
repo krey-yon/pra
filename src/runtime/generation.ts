@@ -34,7 +34,7 @@ import { generatePrDiagram } from "./diagram/generator.ts";
 import {
   buildBundlePlan,
   buildInitialShadowComparison,
-  computePlanCoverage,
+  computeCoverageReport,
   finalizeShadowComparison,
   ProviderSemaphore,
   rankPendingCandidates,
@@ -1079,7 +1079,9 @@ async function generateReview(options: {
         .join(", ");
       scheduleNote = `Reviewed ${completedByIndex.size} of ${bundlePlan.candidates.length} planned bundles (${deferredByIndex.size} deferred: ${reasonSummary}).`;
     }
-    const coverage = computePlanCoverage(bundlePlan, deliveredRunReceipts);
+    const coverage = computeCoverageReport(bundlePlan, deliveredRunReceipts, {
+      skippedFiles: snapshot.skippedFiles,
+    });
     emitTrace(snapshot.trace, "stage_completed", {
       stage: "scheduling",
       mode: "enforce",
@@ -1091,6 +1093,10 @@ async function generateReview(options: {
       spentMicros: runBudgetLedger.usedAndHeldMicros().toString(),
       remainingMs: Math.round(runBudget.remainingMs()),
       coverageRatio: coverage.coverageRatio,
+      coverageDisplay: coverage.displayRatio,
+      unreviewedDeletionOnlyCount: coverage.unreviewedDeletionOnlyFiles.length,
+      accountingComplete: runBudgetLedger.isAccountingComplete(),
+      parallelismStatus: effectiveScheduler.maxActiveBundles > 1 ? "serial_enforced" : "serial",
     });
 
     if (completedByIndex.size === 0 && deferredByIndex.size > 0) {
@@ -1206,7 +1212,9 @@ async function generateReview(options: {
         elapsedMs: performance.now() - shadowStartMs,
         spentMicros: shadowSpentMicros,
       });
-      const coverage = computePlanCoverage(bundlePlan, deliveredRunReceipts);
+      const coverage = computeCoverageReport(bundlePlan, deliveredRunReceipts, {
+        skippedFiles: snapshot.skippedFiles,
+      });
       emitTrace(snapshot.trace, "stage_completed", {
         stage: "scheduling",
         mode: "shadow",
@@ -1224,6 +1232,9 @@ async function generateReview(options: {
         deferredByReason: shadowReport.projected.deferredByReason,
         remainingMs: Math.round(runBudget.remainingMs()),
         coverageRatio: coverage.coverageRatio,
+        coverageDisplay: coverage.displayRatio,
+        unreviewedDeletionOnlyCount: coverage.unreviewedDeletionOnlyFiles.length,
+        accountingComplete: runBudgetLedger.isAccountingComplete(),
       });
     }
   }

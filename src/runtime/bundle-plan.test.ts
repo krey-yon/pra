@@ -4,6 +4,7 @@ import type { SnapshotFile } from "../execution/contracts.ts";
 import {
   buildBundlePlan,
   buildInitialShadowComparison,
+  computeCoverageReport,
   computePlanCoverage,
   finalizeShadowComparison,
   ProviderSemaphore,
@@ -315,5 +316,74 @@ describe("bundle-plan pure admission and invariants", () => {
     expect(withPrior.pendingIds).toEqual(["1", "2", "3", "4"]);
     expect(withPrior.schedulerAdmittedIds).toEqual([]);
     expect(withPrior.deferredByReason.budget).toBe(4);
+  });
+
+  test("deletion-only coverage reports N/A ratio, tracks unreviewed deletions, and cancellation wakes queued waiters (Probe 11)", async () => {
+    const deletedFile: SnapshotFile = {
+      path: "src/old/fallback.ts",
+      patch: "@@ -1,3 +0,0 @@\n-export const a = 1;\n-export const b = 2;\n-export const c = 3;",
+      changedLines: [],
+      deletions: 3,
+      status: "removed",
+    };
+    const delPlan = buildBundlePlan({
+      files: [deletedFile],
+      maxBundleBytes: 10_000,
+      hasTools: true,
+      requiredPasses: 1,
+      baseSha: "b",
+      headSha: "h",
+      modelRoute: "m",
+      promptVersion: "v1",
+      policyHash: "p",
+      computeBundleKey: keyOf,
+    });
+    expect(computePlanCoverage(delPlan, [])).toEqual({
+      eligibleChangedLines: 0,
+      coveredChangedLines: 0,
+      coverageRatio: null,
+    });
+    const report = computeCoverageReport(delPlan, [], {
+      skippedFiles: [
+        { path: "dist/app.js", reason: "ignored" },
+        { path: "vendor/lib.js", reason: "ignored" },
+        { path: "huge.json", reason: "too_large" },
+      ],
+      checkedContracts: 1,
+      verificationFinished: true,
+    });
+    expect(report).toEqual({
+      eligibleChangedLines: 0,
+      coveredChangedLines: 0,
+      coverageRatio: null,
+      displayRatio: "N/A",
+      deletionOnlyFiles: ["src/old/fallback.ts"],
+      unreviewedDeletionOnlyFiles: ["src/old/fallback.ts"],
+      skippedFilesByReason: { ignored: 2, too_large: 1 },
+      checkedContracts: 1,
+      verificationFinished: true,
+    });
+
+    const reviewedReport = computeCoverageReport(delPlan, [
+      {
+        scope: { runId: "r", headSha: "h", bundleKey: "k", pass: 0, role: "review", attempt: 1 },
+        callId: "c1",
+        turn: 0,
+        spans: [{ path: "src/old/fallback.ts", start: 1, end: 3, origin: "patch", contentId: "x" }],
+        completed: true,
+      },
+    ]);
+    expect(reviewedReport.unreviewedDeletionOnlyFiles).toEqual([]);
+
+    // Aborting a queued semaphore waiter rejects immediately without leaking the active slot.
+    const sem = new ProviderSemaphore(1);
+    const releaseFirst = await sem.acquire();
+    const controller = new AbortController();
+    const waiter = sem.acquire(controller.signal);
+    controller.abort();
+    await expect(waiter).rejects.toThrow(/Aborted/);
+    expect(sem.inFlight).toBe(1);
+    releaseFirst();
+    expect(sem.inFlight).toBe(0);
   });
 });
