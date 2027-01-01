@@ -1652,3 +1652,309 @@ test("generateReview includes <static_analysis_alerts> in user prompt and adjudi
     ],
   });
 });
+
+test("Plan 01 regression: packed-out calendar.ts:41 cannot credit bundle A without delivery, shadow mode logs bounded counts, and judge cannot retroactively credit", async () => {
+  const calendarLines = Array.from({ length: 45 }, (_, i) =>
+    i === 40 ? "+export const buggy = true;" : ` context_${i + 1}`,
+  ).join("\n");
+  const calendarFile = {
+    path: "src/calendar.ts",
+    patch: `@@ -1,45 +1,45 @@\n${calendarLines}`,
+    changedLines: [41],
+    hunkRightLines: Array.from({ length: 45 }, (_, i) => i + 1),
+  };
+  // 10 auth files fill bundle 1 (maxFilesPerBundle = 10) so calendar.ts lands in bundle 2.
+  const padFiles = Array.from({ length: 9 }, (_, i) => ({
+    path: `src/auth/pad_${i}.ts`,
+    patch: `@@ -1,1 +1,1 @@\n+export const pad${i} = ${i};`,
+    changedLines: [1],
+    hunkRightLines: [1],
+  }));
+  const consumerFile = {
+    path: "src/auth/consumer.ts",
+    patch: "@@ -1,1 +1,1 @@\n+import { buggy } from '../calendar';",
+    changedLines: [1],
+    hunkRightLines: [1],
+  };
+  const bundleFiles = [consumerFile, ...padFiles, calendarFile];
+
+  const makeTools = (allowCalendarRead: boolean) => ({
+    readFile: async (path: string, ref: "head" | "base", startLine = 1, endLine = 45) => {
+      if (allowCalendarRead && path === "src/calendar.ts" && ref === "head") {
+        return {
+          ok: true as const,
+          path,
+          ref,
+          refSha: "head",
+          snapshotId: "head:head",
+          totalLines: 45,
+          startLine: 40,
+          endLine: 42,
+          rows: [
+            { line: 40, text: "context_40" },
+            { line: 41, text: "export const buggy = true;" },
+            { line: 42, text: "context_42" },
+          ],
+          truncated: false,
+        };
+      }
+      return {
+        ok: false as const,
+        code: "not_found" as const,
+        message: `${path}:${startLine}-${endLine} missing`,
+        retryable: false,
+      };
+    },
+    searchCode: async () => ({
+      ok: true as const,
+      items: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    }),
+    listDirectory: async () => ({
+      ok: true as const,
+      path: "",
+      ref: "head" as const,
+      refSha: "head",
+      snapshotId: "head:head",
+      entries: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    }),
+  });
+
+  // 1. In enforce mode, bundle 1 cites src/calendar.ts:41 which lives in bundle 2 (never delivered to bundle 1).
+  //    Even after repair, it is dropped and degradedVerification is true.
+  const enforcedTraces: Array<{ event: string; payload: Record<string, unknown> }> = [];
+  const enforcedGen = createGeneration(
+    config,
+    async (_m, ctx) => {
+      const prompt = String((ctx as { messages: Array<{ content: unknown }> }).messages[0]?.content ?? "");
+      if (prompt.includes("Batch 2 of 2")) {
+        return response(JSON.stringify({ summary: "Calendar bundle ok", findings: [] }));
+      }
+      return response(
+        JSON.stringify({
+          summary: "Bundle review",
+          findings: [
+            {
+              path: "src/auth/consumer.ts",
+              line: 1,
+              severity: "high",
+              body: "Breaks because of src/calendar.ts:41.",
+            },
+          ],
+        }),
+      );
+    },
+    { evidenceMode: "enforce" },
+  );
+  const enforcedOut = await enforcedGen.generate(
+    run,
+    {
+      ...snapshot,
+      files: bundleFiles,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: true\nfail_on_severity: high"),
+      repoTools: makeTools(false),
+      trace: (event, payload) => enforcedTraces.push({ event, payload }),
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(enforcedOut.findings).toEqual([]);
+  expect(enforcedOut.degradedVerification).toBe(true);
+  expect(enforcedOut.verificationStatus).toBe("degraded");
+  expect(enforcedOut.verdict).toMatchObject({
+    decision: "comment",
+    checkConclusion: "neutral",
+    exitCode: 0,
+  });
+
+  // 2. Shadow mode records bounded disagreement counts with zero file paths or source text.
+  const shadowTraces: Array<{ event: string; payload: Record<string, unknown> }> = [];
+  const shadowGen = createGeneration(
+    config,
+    async (_m, ctx) => {
+      const prompt = String((ctx as { messages: Array<{ content: unknown }> }).messages[0]?.content ?? "");
+      if (prompt.includes("Batch 2 of 2")) {
+        return response(JSON.stringify({ summary: "Calendar bundle ok", findings: [] }));
+      }
+      return response(
+        JSON.stringify({
+          summary: "Shadow review",
+          findings: [
+            {
+              path: "src/auth/consumer.ts",
+              line: 1,
+              severity: "medium",
+              body: "Cites src/calendar.ts:41.",
+            },
+          ],
+        }),
+      );
+    },
+    { evidenceMode: "shadow" },
+  );
+  const shadowOut = await shadowGen.generate(
+    run,
+    {
+      ...snapshot,
+      files: bundleFiles,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools: makeTools(false),
+      trace: (event, payload) => shadowTraces.push({ event, payload }),
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(shadowOut.verificationStatus).toBe("skipped");
+  expect(shadowOut.findings).toHaveLength(1);
+  const receiptTrace = shadowTraces.find((t) => t.event === "evidence_receipt");
+  expect(receiptTrace).toBeDefined();
+  expect(receiptTrace?.payload.mode).toBe("shadow");
+  expect(receiptTrace?.payload.disagreements).toBe(1);
+  expect(JSON.stringify(receiptTrace?.payload)).not.toContain("calendar.ts");
+  expect(JSON.stringify(receiptTrace?.payload)).not.toContain("consumer.ts");
+  expect(JSON.stringify(receiptTrace?.payload)).not.toContain("buggy");
+
+  // 3. Separate judge reading src/calendar.ts:41 cannot retroactively credit the reviewer claim.
+  let judgeReadCalled = false;
+  const judgeTools = {
+    ...makeTools(true),
+    readFile: async (path: string, ref: "head" | "base", startLine = 1, endLine = 45) => {
+      if (path === "src/calendar.ts") judgeReadCalled = true;
+      return makeTools(true).readFile(path, ref, startLine, endLine);
+    },
+  };
+  const reviewerOnly = createGeneration(
+    config,
+    async (_m, ctx) => {
+      const sys = (ctx as { systemPrompt?: string }).systemPrompt ?? "";
+      const prompt = String((ctx as { messages: Array<{ content: unknown }> }).messages[0]?.content ?? "");
+      if (sys.includes("Evidence Verification Gate") && !judgeReadCalled) {
+        return {
+          role: "assistant",
+          api: "openai-completions",
+          provider: "custom",
+          model: "fixture-model",
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+          usage: {
+            input: 10,
+            output: 10,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 20,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [
+            {
+              type: "toolCall",
+              id: "j-read",
+              name: "read_file",
+              arguments: { path: "src/calendar.ts", ref: "head", startLine: 40, endLine: 42 },
+            },
+          ],
+        } as AssistantMessage;
+      }
+      if (sys.includes("Evidence Verification Gate")) {
+        return response(
+          JSON.stringify({
+            decisions: [{ index: 0, keep: true, evidence_status: "confirmed", trigger_condition: "ok", confidence: "high" }],
+          }),
+        );
+      }
+      if (prompt.includes("Batch 2 of 2")) {
+        return response(JSON.stringify({ summary: "Calendar bundle ok", findings: [] }));
+      }
+      return response(
+        JSON.stringify({
+          summary: "Consumer review",
+          findings: [
+            {
+              path: "src/auth/consumer.ts",
+              line: 1,
+              severity: "high",
+              body: "Breaks because of src/calendar.ts:41.",
+            },
+          ],
+        }),
+      );
+    },
+    { evidenceMode: "enforce" },
+  );
+  const judgeOut = await reviewerOnly.generate(
+    run,
+    {
+      ...snapshot,
+      files: bundleFiles,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: true"),
+      repoTools: judgeTools,
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(judgeOut.findings).toEqual([]);
+  expect(judgeOut.degradedVerification).toBe(true);
+
+  // 4. Giving bundle A src/calendar.ts:41 through a read_file turn accepts the finding.
+  let didRead = false;
+  const acceptedGen = createGeneration(
+    config,
+    async () => {
+      if (!didRead) {
+        didRead = true;
+        return {
+          role: "assistant",
+          api: "openai-completions",
+          provider: "custom",
+          model: "fixture-model",
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+          usage: {
+            input: 10,
+            output: 10,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 20,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [
+            {
+              type: "toolCall",
+              id: "a-read",
+              name: "read_file",
+              arguments: { path: "src/calendar.ts", ref: "head", startLine: 40, endLine: 42 },
+            },
+          ],
+        } as AssistantMessage;
+      }
+      return response(
+        JSON.stringify({
+          summary: "Verified review",
+          findings: [
+            {
+              path: "src/auth/consumer.ts",
+              line: 1,
+              severity: "high",
+              body: "Breaks because of src/calendar.ts:41.",
+            },
+          ],
+        }),
+      );
+    },
+    { evidenceMode: "enforce" },
+  );
+  const acceptedOut = await acceptedGen.generate(
+    run,
+    {
+      ...snapshot,
+      files: [consumerFile],
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false\nfail_on_severity: high"),
+      repoTools: makeTools(true),
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(acceptedOut.findings).toHaveLength(1);
+  expect(acceptedOut.degradedVerification).toBeUndefined();
+  expect(acceptedOut.verdict).toMatchObject({
+    decision: "request_changes",
+    checkConclusion: "failure",
+    exitCode: 1,
+  });
+});

@@ -245,7 +245,97 @@ test("runConsensusPasses runs pass 0 directly when passCount is clamped to 1", a
     toolEvidence: ["read:src/a.ts"],
     passCount: 1,
     succeededCount: 1,
+    receipts: [],
+    candidateProvenance: [],
+    degradedEvidence: false,
+    evidenceDisagreements: {},
   });
+});
+
+test("runConsensusPasses drops unreceipted findings and produces identical results across all 6 completion orders", async () => {
+  const { computeCandidateId } = await import("./evidence-receipts.ts");
+  const supported = finding({
+    path: "src/a.ts",
+    line: 10,
+    category: "reliability",
+    body: "Verified bug body",
+  });
+  const unsupported = finding({
+    path: "src/b.ts",
+    line: 20,
+    category: "security",
+    body: "Unsupported finding without completed receipt",
+  });
+  const makeScope = (pass: number) => ({
+    runId: "r1",
+    headSha: "h1",
+    bundleKey: "k1",
+    pass,
+    role: "review" as const,
+    attempt: 1,
+  });
+
+  const orders = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ];
+  const outputs = [];
+  for (const order of orders) {
+    const out = await runConsensusPasses({
+      passCount: 3,
+      runPass: async (index) => {
+        const delayMs = order.indexOf(index) * 5;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        if (index === 0) {
+          return {
+            body: "Pass 0",
+            findings: [supported, unsupported],
+            partial: false,
+            usage: null,
+            toolEvidence: [],
+            receipts: [{ scope: makeScope(0), callId: "call-0", turn: 0, spans: [], completed: true }],
+            candidateProvenance: [
+              { candidateId: computeCandidateId(supported), path: "src/a.ts", line: 10, receiptIds: ["call-0"] },
+              { candidateId: computeCandidateId(unsupported), path: "src/b.ts", line: 20, receiptIds: ["missing"] },
+            ],
+          };
+        }
+        return {
+          body: `Pass ${index}`,
+          findings: [supported],
+          partial: false,
+          usage: null,
+          toolEvidence: [],
+          receipts: [
+            { scope: makeScope(index), callId: `call-${index}`, turn: 0, spans: [], completed: true },
+          ],
+          candidateProvenance: [
+            {
+              candidateId: computeCandidateId(supported),
+              path: "src/a.ts",
+              line: 10,
+              receiptIds: [`call-${index}`],
+            },
+          ],
+        };
+      },
+    });
+    outputs.push({
+      findings: out.findings,
+      provenance: out.candidateProvenance,
+    });
+  }
+
+  expect(outputs[0]?.findings).toHaveLength(1);
+  expect(outputs[0]?.findings[0]).toMatchObject({ path: "src/a.ts", line: 10, agreementCount: 3 });
+  expect(outputs[0]?.provenance[0]?.receiptIds).toEqual(["call-0", "call-1", "call-2"]);
+  for (const other of outputs.slice(1)) {
+    expect(other).toEqual(outputs[0]);
+  }
 });
 
 test("runConsensusPasses executes K >= 2 passes in parallel, merges outputs, and caps passCount at 3", async () => {

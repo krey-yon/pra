@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Finding, ModelUsage } from "../execution/contracts.ts";
 import type { ModelConfig } from "./config.ts";
+import { computeCandidateId, type CandidateProvenance, type EvidenceReceipt } from "./evidence-receipts.ts";
 import { roundCostUsd } from "./pricing.ts";
 
 const SEVERITY_RANK: Record<Finding["severity"], number> = {
@@ -20,11 +21,22 @@ export type ConsensusPassResult = {
   partial: boolean;
   usage: ModelUsage | null;
   toolEvidence: string[];
+  receipts?: readonly EvidenceReceipt[];
+  candidateProvenance?: readonly CandidateProvenance[];
+  degradedEvidence?: boolean;
+  evidenceDisagreements?: Readonly<Record<string, number>>;
 };
 
-export type ConsensusMergedResult = ConsensusPassResult & {
+export type ConsensusMergedResult = Omit<
+  ConsensusPassResult,
+  "receipts" | "candidateProvenance" | "degradedEvidence" | "evidenceDisagreements"
+> & {
   passCount: number;
   succeededCount: number;
+  receipts: EvidenceReceipt[];
+  candidateProvenance: CandidateProvenance[];
+  degradedEvidence: boolean;
+  evidenceDisagreements: Record<string, number>;
 };
 
 /**
@@ -102,7 +114,11 @@ function isStrongerFinding(candidate: Finding, current: Finding): boolean {
   if (suggestionDiff !== 0) return suggestionDiff > 0;
   const titleDiff = Number(Boolean(candidate.title?.trim())) - Number(Boolean(current.title?.trim()));
   if (titleDiff !== 0) return titleDiff > 0;
-  return candidate.body.length > current.body.length;
+  const lenDiff = candidate.body.length - current.body.length;
+  if (lenDiff !== 0) return lenDiff > 0;
+  // Tie-break deterministically so pass completion order never changes the representative.
+  if (candidate.body !== current.body) return candidate.body < current.body;
+  return (candidate.title ?? "") < (current.title ?? "");
 }
 
 type FindingCluster = {
@@ -111,6 +127,7 @@ type FindingCluster = {
   tokens: Set<string>;
   category: string;
   passes: Set<number>;
+  receiptIds: Set<string>;
 };
 
 /**
@@ -118,14 +135,28 @@ type FindingCluster = {
  * representative per cluster, and annotates each with distinct-pass `agreementCount`.
  */
 export function clusterConsensusFindings(passFindings: readonly (readonly Finding[])[]): Finding[] {
+  return clusterConsensusFindingsWithProvenance(passFindings).findings;
+}
+
+function clusterConsensusFindingsWithProvenance(
+  passFindings: readonly (readonly Finding[])[],
+  passProvenance?: readonly (readonly CandidateProvenance[] | undefined)[],
+): { findings: Finding[]; candidateProvenance: CandidateProvenance[] } {
   const clusters: FindingCluster[] = [];
 
   for (let passIndex = 0; passIndex < passFindings.length; passIndex++) {
     const findings = passFindings[passIndex]!;
+    const provList = passProvenance?.[passIndex] ?? [];
+    const provByCandidateId = new Map<string, readonly string[]>();
+    for (const entry of provList) {
+      provByCandidateId.set(entry.candidateId, entry.receiptIds);
+    }
+
     for (const finding of findings) {
       const path = normalizePath(finding.path);
       const category = normalizeCategory(finding.category);
       const tokens = bodyTokens(finding.body);
+      const receiptIds = provByCandidateId.get(computeCandidateId(finding)) ?? [];
 
       const match = clusters.find((cluster) => {
         if (cluster.path !== path) return false;
@@ -141,11 +172,13 @@ export function clusterConsensusFindings(passFindings: readonly (readonly Findin
           tokens,
           category,
           passes: new Set([passIndex]),
+          receiptIds: new Set(receiptIds),
         });
         continue;
       }
 
       match.passes.add(passIndex);
+      for (const id of receiptIds) match.receiptIds.add(id);
       if (isStrongerFinding(finding, match.representative)) {
         match.representative = finding;
         match.tokens = tokens;
@@ -154,21 +187,33 @@ export function clusterConsensusFindings(passFindings: readonly (readonly Findin
     }
   }
 
-  return clusters
-    .map((cluster) => ({
-      ...cluster.representative,
-      agreementCount: cluster.passes.size,
-    }))
-    .sort((a, b) => {
-      const agreementDiff = (b.agreementCount ?? 0) - (a.agreementCount ?? 0);
-      if (agreementDiff !== 0) return agreementDiff;
-      const severityDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
-      if (severityDiff !== 0) return severityDiff;
-      const pathA = normalizePath(a.path);
-      const pathB = normalizePath(b.path);
-      if (pathA !== pathB) return pathA < pathB ? -1 : 1;
-      return a.line - b.line;
-    });
+  const ordered = clusters.sort((a, b) => {
+    const agreementDiff = b.passes.size - a.passes.size;
+    if (agreementDiff !== 0) return agreementDiff;
+    const severityDiff =
+      SEVERITY_RANK[b.representative.severity] - SEVERITY_RANK[a.representative.severity];
+    if (severityDiff !== 0) return severityDiff;
+    const pathA = normalizePath(a.representative.path);
+    const pathB = normalizePath(b.representative.path);
+    if (pathA !== pathB) return pathA < pathB ? -1 : 1;
+    if (a.representative.line !== b.representative.line) {
+      return a.representative.line - b.representative.line;
+    }
+    if (a.representative.body === b.representative.body) return 0;
+    return a.representative.body < b.representative.body ? -1 : 1;
+  });
+
+  const findings = ordered.map((cluster) => ({
+    ...cluster.representative,
+    agreementCount: cluster.passes.size,
+  }));
+  const candidateProvenance: CandidateProvenance[] = ordered.map((cluster) => ({
+    candidateId: computeCandidateId(cluster.representative),
+    path: cluster.representative.path,
+    line: cluster.representative.line,
+    receiptIds: [...cluster.receiptIds].sort(),
+  }));
+  return { findings, candidateProvenance };
 }
 
 function classifyFamily(value: string): string | null {
@@ -287,9 +332,38 @@ function pickRepresentativeBody(results: readonly ConsensusPassResult[]): string
   return best;
 }
 
+function mergeDisagreements(
+  lists: readonly (Readonly<Record<string, number>> | undefined)[],
+): Record<string, number> {
+  const merged: Record<string, number> = {};
+  for (const map of lists) {
+    if (!map) continue;
+    for (const [reason, count] of Object.entries(map)) {
+      if (typeof count === "number" && Number.isFinite(count) && count > 0) {
+        merged[reason] = (merged[reason] ?? 0) + count;
+      }
+    }
+  }
+  return merged;
+}
+
+function filterFindingsByPassReceipts(result: ConsensusPassResult): Finding[] {
+  if (!result.receipts || !result.candidateProvenance) return result.findings;
+  const completedCallIds = new Set(
+    result.receipts.filter((receipt) => receipt.completed).map((receipt) => receipt.callId),
+  );
+  const validCandidateIds = new Set<string>();
+  for (const entry of result.candidateProvenance) {
+    if (entry.receiptIds.some((id) => completedCallIds.has(id))) {
+      validCandidateIds.add(entry.candidateId);
+    }
+  }
+  return result.findings.filter((finding) => validCandidateIds.has(computeCandidateId(finding)));
+}
+
 /**
  * Executes 1 to 3 consensus review passes in parallel and merges findings,
- * token usage, tool evidence, and representative summary.
+ * token usage, tool evidence, receipts, provenance, and representative summary.
  */
 export async function runConsensusPasses<T extends ConsensusPassResult>(options: {
   passCount: number;
@@ -302,24 +376,29 @@ export async function runConsensusPasses<T extends ConsensusPassResult>(options:
     const result = await options.runPass(0);
     return {
       body: result.body,
-      findings: result.findings,
+      findings: filterFindingsByPassReceipts(result),
       partial: result.partial,
       usage: result.usage,
       toolEvidence: result.toolEvidence,
       passCount: 1,
       succeededCount: 1,
+      receipts: [...(result.receipts ?? [])],
+      candidateProvenance: [...(result.candidateProvenance ?? [])],
+      degradedEvidence: Boolean(result.degradedEvidence),
+      evidenceDisagreements: mergeDisagreements([result.evidenceDisagreements]),
     };
   }
 
   const settled = await Promise.allSettled(
     Array.from({ length: passCount }, (_, index) => options.runPass(index)),
   );
-  const succeeded: T[] = [];
+  const succeeded: Array<{ passIndex: number; value: T }> = [];
   let hasRejection = false;
   let firstRejection: unknown;
-  for (const entry of settled) {
+  for (let index = 0; index < settled.length; index++) {
+    const entry = settled[index]!;
     if (entry.status === "fulfilled") {
-      succeeded.push(entry.value);
+      succeeded.push({ passIndex: index, value: entry.value });
     } else if (!hasRejection) {
       hasRejection = true;
       firstRejection = entry.reason;
@@ -328,13 +407,25 @@ export async function runConsensusPasses<T extends ConsensusPassResult>(options:
 
   if (succeeded.length === 0) throw firstRejection;
 
+  // Sort by passIndex so clustering sees passes in deterministic order regardless of completion timing.
+  succeeded.sort((a, b) => a.passIndex - b.passIndex);
+  const values = succeeded.map((entry) => entry.value);
+  const clustered = clusterConsensusFindingsWithProvenance(
+    values.map((entry) => filterFindingsByPassReceipts(entry)),
+    values.map((entry) => entry.candidateProvenance),
+  );
+
   return {
-    body: pickRepresentativeBody(succeeded),
-    findings: clusterConsensusFindings(succeeded.map((entry) => entry.findings)),
-    partial: hasRejection || succeeded.some((entry) => entry.partial),
-    usage: mergeConsensusUsage(succeeded.map((entry) => entry.usage)),
-    toolEvidence: mergeToolEvidence(succeeded.map((entry) => entry.toolEvidence)),
+    body: pickRepresentativeBody(values),
+    findings: clustered.findings,
+    partial: hasRejection || values.some((entry) => entry.partial),
+    usage: mergeConsensusUsage(values.map((entry) => entry.usage)),
+    toolEvidence: mergeToolEvidence(values.map((entry) => entry.toolEvidence)),
     passCount,
-    succeededCount: succeeded.length,
+    succeededCount: values.length,
+    receipts: values.flatMap((entry) => entry.receipts ?? []),
+    candidateProvenance: clustered.candidateProvenance,
+    degradedEvidence: values.some((entry) => Boolean(entry.degradedEvidence)),
+    evidenceDisagreements: mergeDisagreements(values.map((entry) => entry.evidenceDisagreements)),
   };
 }
