@@ -212,3 +212,37 @@ test("parseRepoPolicyYaml parses valid consensus_passes and min_confidence_score
     expect(parseRepoPolicyYaml(`min_confidence_score: ${raw}`).minConfidenceScore).toBeUndefined();
   }
 });
+
+test("parseRepoPolicyYaml parses and clamps optional scheduler narrowing block", () => {
+  const parsed = parseRepoPolicyYaml(
+    [
+      "scheduler:",
+      "  max_bundles: 5",
+      "  max_active_bundles: 1",
+      "  max_active_calls: 2",
+      "  max_optional_calls: 0",
+      "  max_run_micros: 200000",
+      "  final_reserve_micros: 40000",
+      "  final_reserve_ms: 12000",
+    ].join("\n"),
+  );
+  expect(parsed.scheduler).toEqual({
+    maxBundles: 5,
+    maxActiveBundles: 1,
+    maxActiveCalls: 2,
+    maxOptionalCalls: 0,
+    maxRunMicros: "200000",
+    finalReserveMicros: "40000",
+    finalReserveMs: 12_000,
+  });
+
+  const invalid = parseRepoPolicyYaml(
+    [
+      "scheduler:",
+      "  max_bundles: 99",
+      "  max_run_micros: -50",
+      "  final_reserve_ms: 999999",
+    ].join("\n"),
+  );
+  expect(invalid.scheduler).toBeUndefined();
+});

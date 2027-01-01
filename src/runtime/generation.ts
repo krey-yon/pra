@@ -91,6 +91,7 @@ import { emitTrace } from "./trace.ts";
 import {
   observeCompletion,
   UsageCalibrator,
+  usdToMicros,
   withCallUsageContext,
   type UsageCalibrationMode,
   type UsageEvent,
@@ -615,7 +616,7 @@ async function generateReview(options: {
   const policyHash = computePolicyHash(policy);
   const modelRoute = `${config.provider}/${config.modelId}`;
   const promptVersion = REVIEW_PROMPT_VERSION;
-  const effectiveScheduler = resolveEffectiveSchedulerConfig(options.scheduler);
+  const effectiveScheduler = resolveEffectiveSchedulerConfig(options.scheduler, policy.scheduler);
   const bundlePlan = buildBundlePlan({
     files: snapshot.files,
     maxBundleBytes: bundleLimitBytes,
@@ -631,10 +632,13 @@ async function generateReview(options: {
     maxTokens,
     computeBundleKey,
   });
+  const isEnforcedSchedule = effectiveScheduler.mode === "enforce" && hasTools;
   const bundles = hasTools
-    ? bundlePlan.candidates.slice(0, 4).map((candidate) => [...candidate.files])
+    ? isEnforcedSchedule
+      ? bundlePlan.candidates.map((candidate) => [...candidate.files])
+      : bundlePlan.candidates.slice(0, 4).map((candidate) => [...candidate.files])
     : [snapshot.files];
-  const omittedBundles = hasTools && bundlePlan.candidates.length > 4;
+  const omittedBundles = !isEnforcedSchedule && hasTools && bundlePlan.candidates.length > 4;
   const providerSemaphore = new ProviderSemaphore(effectiveScheduler.maxActiveCalls);
   const gatedComplete: Completion = async (m, c, o) => {
     const release = await providerSemaphore.acquire(o.signal);
@@ -660,14 +664,16 @@ async function generateReview(options: {
   let usedCachedCheckpoint = false;
 
   const bundleSpecs: Array<{
+    planIndex: number;
     bundleFiles: SnapshotFile[];
     bundleLabel?: string;
     maxTurns: number;
     allowPartialDropOnRepair: boolean;
   }> =
     bundles.length === 0
-      ? [{ bundleFiles: [], maxTurns: 2, allowPartialDropOnRepair: false }]
+      ? [{ planIndex: 0, bundleFiles: [], maxTurns: 2, allowPartialDropOnRepair: false }]
       : bundles.map((bundleFiles, i) => ({
+          planIndex: i,
           bundleFiles,
           bundleLabel: bundles.length > 1 ? `Batch ${i + 1} of ${bundles.length}` : undefined,
           maxTurns: hasTools ? (bundles.length > 1 ? 4 : 6) : 1,
@@ -692,201 +698,379 @@ async function generateReview(options: {
     .digest("hex")
     .slice(0, 24);
 
-  for (let i = 0; i < bundleSpecs.length; i++) {
-    const spec = bundleSpecs[i]!;
-    const bundleKey = computeBundleKey(spec.bundleFiles);
-    const snapshotContentId =
-      snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
-    const cached = useCheckpoints ? checkpointByIndex.get(i) : undefined;
-    let result: BundleRunResult | null = null;
-    let fromCheckpoint = false;
-    if (
-      cached &&
-      cached.bundleKey === bundleKey &&
-      cached.headSha === snapshot.headSha
-    ) {
-      if (evidenceMode === "shadow") {
-        if (!validateCheckpointManifest(cached.evidenceManifest, {
-          headSha: snapshot.headSha,
-          bundleKey,
-          planIdentity,
-          policyHash,
-          modelRoute,
-          promptVersion,
-          snapshotContentId,
-        })) {
-          emitEvidenceTrace(snapshot.trace, {
-            mode: evidenceMode,
-            role: "review",
-            pass: 0,
-            receipts: 0,
-            verified: cached.findings.length,
-            rejected: 0,
-            reasons: { checkpoint_manifest_missing: 1 },
-            disagreements: 1,
-          });
-        }
-        if (hasTools && cached.toolEvidence.length > 0 && legacySnapshotLedger) {
-          restoreCheckpointEvidence(cached.toolEvidence, legacySnapshotLedger, snapshot.headSha);
-        }
-        result = {
-          body: cached.body,
-          findings: cached.findings,
-          partial: cached.partial,
-          usage: cached.usage,
-          toolEvidence: cached.toolEvidence,
-          receipts: [],
-          candidateProvenance: [],
-          degradedEvidence: false,
-          evidenceDisagreements: {},
-        };
-        fromCheckpoint = true;
-      } else {
-        const manifest = validateCheckpointManifest(cached.evidenceManifest, {
-          headSha: snapshot.headSha,
-          bundleKey,
-          planIdentity,
-          policyHash,
-          modelRoute,
-          promptVersion,
-          snapshotContentId,
+  const tryRestoreBundleCheckpoint = async (
+    spec: (typeof bundleSpecs)[number],
+    bundleKey: string,
+    snapshotContentId: string,
+  ): Promise<BundleRunResult | null> => {
+    if (!useCheckpoints) return null;
+    const cached = checkpointByIndex.get(spec.planIndex);
+    if (!cached || cached.bundleKey !== bundleKey || cached.headSha !== snapshot.headSha) {
+      return null;
+    }
+    const expected = {
+      headSha: snapshot.headSha,
+      bundleKey,
+      planIdentity,
+      policyHash,
+      modelRoute,
+      promptVersion,
+      snapshotContentId,
+    };
+    if (evidenceMode === "shadow") {
+      if (!validateCheckpointManifest(cached.evidenceManifest, expected)) {
+        emitEvidenceTrace(snapshot.trace, {
+          mode: evidenceMode,
+          role: "review",
+          pass: 0,
+          receipts: 0,
+          verified: cached.findings.length,
+          rejected: 0,
+          reasons: { checkpoint_manifest_missing: 1 },
+          disagreements: 1,
         });
-        if (manifest) {
-          const rehydrated = await rehydrateAndVerifyCheckpointSpans(
-            manifest,
-            snapshot,
-            policy,
-            signal,
-          );
-          if (rehydrated.ok) {
-            const acceptedIds = new Set(manifest.acceptedCandidateIds);
-            const findingsMatchManifest =
-              cached.findings.length === manifest.acceptedCandidateIds.length &&
-              cached.findings.every((finding) => acceptedIds.has(computeCandidateId(finding)));
-            if (findingsMatchManifest) {
-              const verifiedCheck = rehydrated.ledger.assertFindingsHaveEvidence(cached.findings);
-              result = {
-                body: cached.body,
-                findings: verifiedCheck.verified,
-                partial: cached.partial,
-                usage: cached.usage,
-                toolEvidence: cached.toolEvidence,
-                receipts: [
-                  {
-                    scope: manifest.scope,
-                    callId: `checkpoint:${i}`,
-                    turn: 0,
-                    spans: rehydrated.spans,
-                    ...(manifest.clampedLines ? { clampedLines: manifest.clampedLines } : {}),
-                    completed: true,
-                  },
-                ],
-                candidateProvenance: [],
-                degradedEvidence: verifiedCheck.rejected.length > 0,
-                evidenceDisagreements: {},
-              };
-              fromCheckpoint = true;
-            }
-          }
-        }
       }
-    }
-    if (!result) {
-      const baseBundleOptions = {
-        run,
-        snapshot,
-        bundleFiles: spec.bundleFiles,
-        bundleKey,
-        bundleLabel: spec.bundleLabel,
-        relatedTests,
-        maxTurns: spec.maxTurns,
-        allowPartialDropOnRepair: spec.allowPartialDropOnRepair,
-        allowOutOfDiff: hasTools,
-        model,
-        complete: gatedComplete,
-        config,
-        systemPrompt,
-        budget,
-        workingBudget,
-        maxTokens,
-        compactionThresholdBytes,
-        maxFindings: policy.maxFindings,
-        evidenceMode,
-        ...(legacySnapshotLedger ? { legacyLedger: legacySnapshotLedger } : {}),
-        calibrator: options.calibrator,
-        usageCalibrationMode: options.usageCalibrationMode,
-        runBudget,
-        signal,
+      if (hasTools && cached.toolEvidence.length > 0 && legacySnapshotLedger) {
+        restoreCheckpointEvidence(cached.toolEvidence, legacySnapshotLedger, snapshot.headSha);
+      }
+      return {
+        body: cached.body,
+        findings: cached.findings,
+        partial: cached.partial,
+        usage: cached.usage,
+        toolEvidence: cached.toolEvidence,
+        receipts: [],
+        candidateProvenance: [],
+        degradedEvidence: false,
+        evidenceDisagreements: {},
       };
-      result =
-        passCount > 1 && spec.bundleFiles.length > 0
-          ? await runConsensusPasses({
-              passCount,
-              runPass: (passIndex) =>
-                runAndAnchorBundle({
-                  ...baseBundleOptions,
-                  passIndex,
-                  bundleFiles: permuteFilesForPass(spec.bundleFiles, passIndex),
-                }),
-            })
-          : await runAndAnchorBundle({ ...baseBundleOptions, passIndex: 0 });
-      if (useCheckpoints) {
-        const completedReceipts = result.receipts.filter((receipt) => receipt.completed);
-        const manifestSpans = deduplicateSpans(completedReceipts.flatMap((r) => r.spans));
-        const manifestClamped = mergeClampedLineGroups(
-          completedReceipts.flatMap((r) => r.clampedLines ?? []),
-        );
-        const evidenceManifest: CheckpointEvidenceManifest = {
-          version: 1,
-          scope: {
-            runId: run.id,
-            headSha: snapshot.headSha,
-            bundleKey,
-            pass: 0,
-            role: "review",
-            attempt: run.attempts,
-          },
-          planIdentity,
-          policyHash,
-          modelRoute,
-          promptVersion,
-          snapshotContentId,
-          spans: manifestSpans,
-          ...(manifestClamped.length > 0 ? { clampedLines: manifestClamped } : {}),
-          receipts: result.receipts.map((r) => ({
-            callId: r.callId,
-            turn: r.turn,
-            completed: r.completed,
-          })),
-          acceptedCandidateIds: result.findings.map(computeCandidateId),
-        };
-        await snapshot.checkpoints!
-          .save({
-            bundleIndex: i,
-            headSha: snapshot.headSha,
-            bundleKey,
-            body: result.body,
-            findings: result.findings,
-            partial: result.partial,
-            usage: result.usage,
-            toolEvidence: result.toolEvidence,
-            evidenceManifest,
+    }
+    const manifest = validateCheckpointManifest(cached.evidenceManifest, expected);
+    if (!manifest) return null;
+    const rehydrated = await rehydrateAndVerifyCheckpointSpans(
+      manifest,
+      snapshot,
+      policy,
+      signal,
+    );
+    if (!rehydrated.ok) return null;
+    const acceptedIds = new Set(manifest.acceptedCandidateIds);
+    const findingsMatchManifest =
+      cached.findings.length === manifest.acceptedCandidateIds.length &&
+      cached.findings.every((finding) => acceptedIds.has(computeCandidateId(finding)));
+    if (!findingsMatchManifest) return null;
+    const verifiedCheck = rehydrated.ledger.assertFindingsHaveEvidence(cached.findings);
+    return {
+      body: cached.body,
+      findings: verifiedCheck.verified,
+      partial: cached.partial,
+      usage: cached.usage,
+      toolEvidence: cached.toolEvidence,
+      receipts: [
+        {
+          scope: manifest.scope,
+          callId: `checkpoint:${spec.planIndex}`,
+          turn: 0,
+          spans: rehydrated.spans,
+          ...(manifest.clampedLines ? { clampedLines: manifest.clampedLines } : {}),
+          completed: true,
+        },
+      ],
+      candidateProvenance: [],
+      degradedEvidence: verifiedCheck.rejected.length > 0,
+      evidenceDisagreements: {},
+    };
+  };
+
+  const runAndPersistBundle = async (
+    spec: (typeof bundleSpecs)[number],
+    bundleKey: string,
+    snapshotContentId: string,
+  ): Promise<BundleRunResult> => {
+    const baseBundleOptions = {
+      run,
+      snapshot,
+      bundleFiles: spec.bundleFiles,
+      bundleKey,
+      bundleLabel: spec.bundleLabel,
+      relatedTests,
+      maxTurns: spec.maxTurns,
+      allowPartialDropOnRepair: spec.allowPartialDropOnRepair,
+      allowOutOfDiff: hasTools,
+      model,
+      complete: gatedComplete,
+      config,
+      systemPrompt,
+      budget,
+      workingBudget,
+      maxTokens,
+      compactionThresholdBytes,
+      maxFindings: policy.maxFindings,
+      evidenceMode,
+      ...(legacySnapshotLedger ? { legacyLedger: legacySnapshotLedger } : {}),
+      calibrator: options.calibrator,
+      usageCalibrationMode: options.usageCalibrationMode,
+      runBudget,
+      signal,
+    };
+    const result =
+      passCount > 1 && spec.bundleFiles.length > 0
+        ? await runConsensusPasses({
+            passCount,
+            runPass: (passIndex) =>
+              runAndAnchorBundle({
+                ...baseBundleOptions,
+                passIndex,
+                bundleFiles: permuteFilesForPass(spec.bundleFiles, passIndex),
+              }),
           })
-          .catch(() => {});
+        : await runAndAnchorBundle({ ...baseBundleOptions, passIndex: 0 });
+    if (useCheckpoints) {
+      const completedReceipts = result.receipts.filter((receipt) => receipt.completed);
+      const manifestSpans = deduplicateSpans(completedReceipts.flatMap((r) => r.spans));
+      const manifestClamped = mergeClampedLineGroups(
+        completedReceipts.flatMap((r) => r.clampedLines ?? []),
+      );
+      const evidenceManifest: CheckpointEvidenceManifest = {
+        version: 1,
+        scope: {
+          runId: run.id,
+          headSha: snapshot.headSha,
+          bundleKey,
+          pass: 0,
+          role: "review",
+          attempt: run.attempts,
+        },
+        planIdentity,
+        policyHash,
+        modelRoute,
+        promptVersion,
+        snapshotContentId,
+        spans: manifestSpans,
+        ...(manifestClamped.length > 0 ? { clampedLines: manifestClamped } : {}),
+        receipts: result.receipts.map((r) => ({
+          callId: r.callId,
+          turn: r.turn,
+          completed: r.completed,
+        })),
+        acceptedCandidateIds: result.findings.map(computeCandidateId),
+      };
+      await snapshot.checkpoints!
+        .save({
+          bundleIndex: spec.planIndex,
+          headSha: snapshot.headSha,
+          bundleKey,
+          body: result.body,
+          findings: result.findings,
+          partial: result.partial,
+          usage: result.usage,
+          toolEvidence: result.toolEvidence,
+          evidenceManifest,
+        })
+        .catch(() => {});
+    }
+    return result;
+  };
+
+  let scheduleNote = "";
+  if (isEnforcedSchedule && bundlePlan.candidates.length > 0) {
+    const completedByIndex = new Map<number, { result: BundleRunResult; fromCheckpoint: boolean }>();
+    const deferredByIndex = new Map<number, SkipReason>();
+    const pending = new Map(bundlePlan.candidates.map((candidate) => [candidate.planIndex, candidate]));
+
+    // Restore valid matching checkpoints first at zero new cost.
+    for (const candidate of bundlePlan.candidates) {
+      const spec = bundleSpecs[candidate.planIndex]!;
+      const snapshotContentId =
+        snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
+      const restored = await tryRestoreBundleCheckpoint(spec, candidate.key, snapshotContentId);
+      if (restored) {
+        completedByIndex.set(candidate.planIndex, { result: restored, fromCheckpoint: true });
+        pending.delete(candidate.planIndex);
       }
     }
-    totalUsage = addUsage(totalUsage, result.usage);
-    if (fromCheckpoint) {
-      usedCachedCheckpoint = true;
-    } else {
-      incrementalUsage = addUsage(incrementalUsage, result.usage);
+
+    const restoredCount = completedByIndex.size;
+    let attemptedCount = 0;
+    let spentMicros =
+      snapshot.priorUsageMicros && /^\d+$/.test(snapshot.priorUsageMicros)
+        ? BigInt(snapshot.priorUsageMicros)
+        : 0n;
+    const capMicros =
+      effectiveScheduler.maxRunMicros !== null ? BigInt(effectiveScheduler.maxRunMicros) : null;
+    const finalReserveMicros = BigInt(effectiveScheduler.finalReserveMicros);
+
+    while (pending.size > 0) {
+      if (signal.aborted) {
+        for (const index of pending.keys()) deferredByIndex.set(index, "cancelled");
+        break;
+      }
+      if (runBudget.expired()) {
+        for (const index of pending.keys()) deferredByIndex.set(index, "time");
+        break;
+      }
+
+      const workTimeMs = Math.max(0, runBudget.remainingMs() - effectiveScheduler.finalReserveMs);
+      const spendableMicros =
+        capMicros !== null
+          ? capMicros > spentMicros + finalReserveMicros
+            ? capMicros - spentMicros - finalReserveMicros
+            : 0n
+          : null;
+      const remainingSlots = Math.max(0, effectiveScheduler.maxBundles - completedByIndex.size);
+
+      const ranked = rankPendingCandidates([...pending.values()]);
+      const decision = selectCandidates(
+        ranked.map((candidate) => ({
+          id: String(candidate.planIndex),
+          reserveMicros: candidate.reserveMicros,
+          predictedMs: candidate.predictedMs,
+          priority: candidate.priority,
+        })),
+        {
+          spendableMicros,
+          workTimeMs,
+          maxBundles: remainingSlots,
+        },
+      );
+
+      if (decision.accepted.length === 0) {
+        for (const gap of decision.gaps) {
+          deferredByIndex.set(Number(gap.id), gap.reason);
+        }
+        break;
+      }
+
+      const nextIndex = Number(decision.accepted[0]!);
+      const candidate = pending.get(nextIndex)!;
+      pending.delete(nextIndex);
+      attemptedCount++;
+      const spec = bundleSpecs[nextIndex]!;
+      const snapshotContentId =
+        snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
+      try {
+        const result = await runAndPersistBundle(spec, candidate.key, snapshotContentId);
+        completedByIndex.set(nextIndex, { result, fromCheckpoint: false });
+        const actualMicros = usdToMicros(result.usage?.costUsd);
+        if (actualMicros !== null) {
+          spentMicros += BigInt(actualMicros);
+        } else if (candidate.reserveMicros !== null) {
+          spentMicros += candidate.reserveMicros;
+        }
+      } catch (err) {
+        if (err instanceof AppError && err.code === "model_context_limit") {
+          deferredByIndex.set(nextIndex, "oversize");
+          partial = true;
+          continue;
+        }
+        throw err;
+      }
     }
-    partial = partial || result.partial;
-    anyBundleDegradedEvidence = anyBundleDegradedEvidence || result.degradedEvidence;
-    collectedEvidence.push(...result.toolEvidence);
-    deliveredRunReceipts.push(...result.receipts);
-    bundleSummaries.push(result.body);
-    rawFindings.push(...result.findings);
+
+    // Merge accepted results strictly in immutable planIndex ascending order.
+    const orderedIndexes = [...completedByIndex.keys()].sort((a, b) => a - b);
+    for (const planIndex of orderedIndexes) {
+      const entry = completedByIndex.get(planIndex)!;
+      totalUsage = addUsage(totalUsage, entry.result.usage);
+      if (entry.fromCheckpoint) {
+        usedCachedCheckpoint = true;
+      } else {
+        incrementalUsage = addUsage(incrementalUsage, entry.result.usage);
+      }
+      partial = partial || entry.result.partial;
+      anyBundleDegradedEvidence = anyBundleDegradedEvidence || entry.result.degradedEvidence;
+      collectedEvidence.push(...entry.result.toolEvidence);
+      deliveredRunReceipts.push(...entry.result.receipts);
+      bundleSummaries.push(entry.result.body);
+      rawFindings.push(...entry.result.findings);
+    }
+
+    const deferredByReason: Partial<Record<SkipReason, number>> = {};
+    for (const reason of deferredByIndex.values()) {
+      deferredByReason[reason] = (deferredByReason[reason] ?? 0) + 1;
+    }
+    if (deferredByIndex.size > 0) {
+      partial = true;
+      const reasonSummary = Object.entries(deferredByReason)
+        .map(([reason, count]) => `${count} ${reason}`)
+        .join(", ");
+      scheduleNote = `Reviewed ${completedByIndex.size} of ${bundlePlan.candidates.length} planned bundles (${deferredByIndex.size} deferred: ${reasonSummary}).`;
+    }
+    const coverage = computePlanCoverage(bundlePlan, deliveredRunReceipts);
+    emitTrace(snapshot.trace, "stage_completed", {
+      stage: "scheduling",
+      mode: "enforce",
+      candidates: bundlePlan.candidates.length,
+      attempted: attemptedCount,
+      restored: restoredCount,
+      completed: completedByIndex.size,
+      deferredByReason,
+      spentMicros: spentMicros.toString(),
+      remainingMs: Math.round(runBudget.remainingMs()),
+      coverageRatio: coverage.coverageRatio,
+    });
+
+    if (completedByIndex.size === 0 && deferredByIndex.size > 0) {
+      const body = `${scheduleNote} No primary bundle fit within the remaining review budget or deadline.\n\nCoverage is partial: some files or context were omitted by the configured review limits.`;
+      const hygiene = evaluateHygieneGates(snapshot, policy);
+      const verdict = computeReviewVerdict({
+        findings: [],
+        priorFindings: snapshot.memory?.prFindings,
+        hygiene,
+        partial: true,
+        degradedVerification: false,
+        inventoryComplete: snapshot.memory?.inventoryComplete ?? true,
+        headSha: snapshot.headSha,
+        reviewedHeadSha: snapshot.headSha,
+        policy,
+      });
+      return {
+        body,
+        findings: [],
+        observations: [],
+        partial: true,
+        usage: totalUsage,
+        ...(usedCachedCheckpoint
+          ? { incrementalCostUsd: incrementalUsage ? (incrementalUsage.costUsd ?? null) : 0 }
+          : {}),
+        verdict,
+        verificationStatus: "skipped",
+        mergeSignal: computeMergeSignal({
+          files: snapshot.files,
+          findings: [],
+          riskCategories: riskProfile.categories,
+          riskTags: riskProfile.summary ? riskProfile.summary.split(", ").filter(Boolean) : [],
+          partial: true,
+        }),
+        riskCategories: riskProfile.categories,
+        ...(hygiene.checks.length > 0 ? { hygiene } : {}),
+      };
+    }
+  } else {
+    for (let i = 0; i < bundleSpecs.length; i++) {
+      const spec = bundleSpecs[i]!;
+      const bundleKey = computeBundleKey(spec.bundleFiles);
+      const snapshotContentId =
+        snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
+      let result = await tryRestoreBundleCheckpoint(spec, bundleKey, snapshotContentId);
+      let fromCheckpoint = result !== null;
+      if (!result) {
+        result = await runAndPersistBundle(spec, bundleKey, snapshotContentId);
+        fromCheckpoint = false;
+      }
+      totalUsage = addUsage(totalUsage, result.usage);
+      if (fromCheckpoint) {
+        usedCachedCheckpoint = true;
+      } else {
+        incrementalUsage = addUsage(incrementalUsage, result.usage);
+      }
+      partial = partial || result.partial;
+      anyBundleDegradedEvidence = anyBundleDegradedEvidence || result.degradedEvidence;
+      collectedEvidence.push(...result.toolEvidence);
+      deliveredRunReceipts.push(...result.receipts);
+      bundleSummaries.push(result.body);
+      rawFindings.push(...result.findings);
+    }
   }
 
   if (effectiveScheduler.mode === "shadow" && bundlePlan.candidates.length > 1) {
@@ -1006,6 +1190,9 @@ async function generateReview(options: {
   let body = cleanHtmlComments(uniqueSummaries.join("\n\n")).trim();
   if (!body) throw outputError();
 
+  if (scheduleNote) {
+    body += `\n\n${scheduleNote}`;
+  }
   if (partial) {
     body +=
       "\n\nCoverage is partial: some files or context were omitted by the configured review limits.";

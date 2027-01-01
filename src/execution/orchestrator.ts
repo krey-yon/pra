@@ -357,6 +357,14 @@ async function performRun(
           save: (checkpoint) => store.saveBundleCheckpoint!(lease, checkpoint).catch(() => {}),
         };
       }
+      if (store.loadRunUsageJournalSummary) {
+        const journalSummary = await store.loadRunUsageJournalSummary(run.id).catch(() => null);
+        if (journalSummary) {
+          snapshot.priorUsageMicros = (
+            BigInt(journalSummary.knownMicros) + BigInt(journalSummary.uncertainHoldMicros)
+          ).toString();
+        }
+      }
       if (store.recordUsageAttemptSent && store.settleUsageAttempt) {
         snapshot.usageJournal = {
           onBeforeSend: (event, reservedMicros) =>

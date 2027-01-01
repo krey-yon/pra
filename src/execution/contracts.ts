@@ -1,3 +1,4 @@
+import type { SchedulerPolicyOverrides } from "../runtime/bundle-plan.ts";
 import type { CheckpointEvidenceManifest } from "../runtime/evidence-receipts.ts";
 import type { UsageEvent, UsageJournalSink } from "../runtime/usage-observer.ts";
 export type Command = "review" | "describe" | "ask" | "diagram" | "checks";
@@ -248,6 +249,7 @@ export type RepoPolicy = {
   consensusPasses?: 1 | 2 | 3;
   minConfidenceScore?: number;
   hygiene?: HygienePolicy;
+  scheduler?: SchedulerPolicyOverrides;
 };
 export type RememberedFinding = {
   fingerprint: string;
@@ -403,6 +405,8 @@ export type Snapshot = {
   repoTools?: RepoToolGateway;
   checkpoints?: BundleCheckpointStore;
   usageJournal?: UsageJournalSink;
+  /** Prior known + uncertain hold microdollars incurred in earlier attempts of this run. */
+  priorUsageMicros?: string;
   externalAlerts?: ExternalStaticAlert[];
   trace?: (event: string, payload: Record<string, unknown>) => void;
 };

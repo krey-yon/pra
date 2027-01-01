@@ -1,3 +1,4 @@
+import type { SchedulerPolicyOverrides } from "./bundle-plan.ts";
 import type {
   Finding,
   FindingConfidence,
@@ -119,7 +120,9 @@ export function parseRepoPolicyYaml(
   let currentList: "extends" | ListField | null = null;
   let multilineBlock: "extra_instructions" | null = null;
   let inHygieneBlock = false;
+  let inSchedulerBlock = false;
   const hygiene: HygienePolicy = {};
+  const scheduler: { -readonly [K in keyof SchedulerPolicyOverrides]: SchedulerPolicyOverrides[K] } = {};
   const instructionLines: string[] = [];
 
   for (const rawLine of lines) {
@@ -146,6 +149,17 @@ export function parseRepoPolicyYaml(
         continue;
       }
       inHygieneBlock = false;
+    }
+
+    if (inSchedulerBlock) {
+      if (/^\s+\S/.test(lineWithoutComment)) {
+        const kv = /^([a-zA-Z0-9_.-]+)\s*:\s*(.*)$/.exec(lineWithoutComment.trim());
+        if (kv) {
+          applySchedulerKey(scheduler, kv[1]!.toLowerCase(), kv[2]!.trim());
+        }
+        continue;
+      }
+      inSchedulerBlock = false;
     }
 
     if (currentList !== null) {
@@ -178,6 +192,11 @@ export function parseRepoPolicyYaml(
 
     if (key === "hygiene") {
       if (!val) inHygieneBlock = true;
+      continue;
+    }
+
+    if (key === "scheduler") {
+      if (!val) inSchedulerBlock = true;
       continue;
     }
 
@@ -275,7 +294,39 @@ export function parseRepoPolicyYaml(
   if (base.hygiene || Object.keys(hygiene).length > 0) {
     resolved.hygiene = { ...base.hygiene, ...hygiene };
   }
+  if (base.scheduler || Object.keys(scheduler).length > 0) {
+    resolved.scheduler = { ...base.scheduler, ...scheduler };
+  }
   return resolved;
+}
+
+function applySchedulerKey(
+  scheduler: { -readonly [K in keyof SchedulerPolicyOverrides]: SchedulerPolicyOverrides[K] },
+  key: string,
+  val: string,
+): void {
+  const cleaned = unquote(val).trim();
+  if (cleaned === "") return;
+  if (key === "max_bundles") {
+    const n = Number(cleaned);
+    if (Number.isInteger(n) && n >= 1 && n <= 16) scheduler.maxBundles = n;
+  } else if (key === "max_active_bundles") {
+    const n = Number(cleaned);
+    if (Number.isInteger(n) && n >= 1 && n <= 4) scheduler.maxActiveBundles = n;
+  } else if (key === "max_active_calls") {
+    const n = Number(cleaned);
+    if (Number.isInteger(n) && n >= 1 && n <= 6) scheduler.maxActiveCalls = n;
+  } else if (key === "max_optional_calls") {
+    const n = Number(cleaned);
+    if (Number.isInteger(n) && n >= 0 && n <= 4) scheduler.maxOptionalCalls = n;
+  } else if (key === "max_run_micros") {
+    if (/^\d+$/.test(cleaned)) scheduler.maxRunMicros = cleaned;
+  } else if (key === "final_reserve_micros") {
+    if (/^\d+$/.test(cleaned)) scheduler.finalReserveMicros = cleaned;
+  } else if (key === "final_reserve_ms") {
+    const n = Number(cleaned);
+    if (Number.isInteger(n) && n >= 0 && n <= 60_000) scheduler.finalReserveMs = n;
+  }
 }
 
 function applyHygieneKey(hygiene: HygienePolicy, key: string, val: string): void {

@@ -2219,3 +2219,180 @@ test("replayed $0.03 checkpoint plus $0.02 new bundle reports logical costUsd 0.
   expect(resumed.usage?.costUsd).toBe(0.05);
   expect(resumed.incrementalCostUsd).toBe(0.02);
 });
+
+test("enforce scheduler admits 5+ bundles, protects reserves, handles zero-bundle and unknown-rate caps, and deducts priorUsageMicros", async () => {
+  const makeModFiles = (mod: string, count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      path: `src/${mod}/f_${i}.ts`,
+      patch: `@@ -1,1 +1,1 @@\n+export const ${mod}_${i} = ${i};`,
+      changedLines: [1],
+    }));
+  // 5 modules x 10 files = 5 distinct bundles (legacy/shadow stops at 4).
+  const fiveBundleFiles = [
+    ...makeModFiles("m0", 10),
+    ...makeModFiles("m1", 10),
+    ...makeModFiles("m2", 10),
+    ...makeModFiles("m3", 10),
+    ...makeModFiles("m4", 10),
+  ];
+  const repoTools = {
+    readFile: async () => ({
+      ok: false as const,
+      code: "not_found" as const,
+      message: "missing",
+      retryable: false,
+    }),
+    searchCode: async () => ({
+      ok: true as const,
+      items: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    }),
+    listDirectory: async () => ({
+      ok: true as const,
+      path: "",
+      ref: "head" as const,
+      refSha: "head",
+      snapshotId: "head:head",
+      entries: [],
+      completeness: { status: "unknown" as const, reason: "gateway_does_not_report_completeness" },
+    }),
+  };
+
+  // 1. Enforce mode admits all 5 bundles (beyond legacy cap of 4).
+  const pricedConfig = {
+    ...config,
+    pricing: { inputPerMillion: 1, outputPerMillion: 2, cacheReadPerMillion: 0.5 },
+  };
+  let calls = 0;
+  const enforcedAll = await createGeneration(
+    pricedConfig,
+    async () => {
+      calls++;
+      return {
+        ...response(JSON.stringify({ summary: `B${calls}`, findings: [] })),
+        usage: {
+          input: 100,
+          output: 20,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 120,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+        },
+      } as AssistantMessage;
+    },
+    {
+      scheduler: {
+        mode: "enforce",
+        maxBundles: 8,
+        maxRunMicros: "500000",
+        finalReserveMicros: "50000",
+        finalReserveMs: 1_000,
+      },
+    },
+  ).generate(
+    run,
+    {
+      ...snapshot,
+      files: fiveBundleFiles,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(calls).toBe(5);
+  expect(enforcedAll.partial).toBe(false);
+
+  // 2. Shadow mode stays capped at 4 bundles.
+  let shadowCalls = 0;
+  const shadowOut = await createGeneration(
+    pricedConfig,
+    async () => {
+      shadowCalls++;
+      return response(JSON.stringify({ summary: `S${shadowCalls}`, findings: [] }));
+    },
+    { scheduler: { mode: "shadow", maxBundles: 8 } },
+  ).generate(
+    run,
+    {
+      ...snapshot,
+      files: fiveBundleFiles,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(shadowCalls).toBe(4);
+  expect(shadowOut.partial).toBe(true);
+
+  // 3. Budget below finalReserveMicros returns cleanly with 0 primary calls and partial verdict.
+  const zeroComplete = vi.fn(async () => response(JSON.stringify({ summary: "never", findings: [] })));
+  const zeroOut = await createGeneration(pricedConfig, zeroComplete, {
+    scheduler: {
+      mode: "enforce",
+      maxBundles: 8,
+      maxRunMicros: "40000",
+      finalReserveMicros: "50000",
+      finalReserveMs: 1_000,
+    },
+  }).generate(
+    run,
+    {
+      ...snapshot,
+      files: fiveBundleFiles,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(zeroComplete).not.toHaveBeenCalled();
+  expect(zeroOut.partial).toBe(true);
+  expect(zeroOut.body).toContain("Reviewed 0 of 5 planned bundles");
+  expect(zeroOut.verdict).toMatchObject({ decision: "comment", checkConclusion: "neutral", exitCode: 0 });
+
+  // 4. Unknown pricing under finite maxRunMicros declines strict admission (0 calls).
+  const unpricedComplete = vi.fn(async () => response(JSON.stringify({ summary: "never", findings: [] })));
+  const unpricedOut = await createGeneration(config, unpricedComplete, {
+    scheduler: {
+      mode: "enforce",
+      maxBundles: 8,
+      maxRunMicros: "250000",
+      finalReserveMicros: "50000",
+      finalReserveMs: 1_000,
+    },
+  }).generate(
+    run,
+    {
+      ...snapshot,
+      files: fiveBundleFiles,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(unpricedComplete).not.toHaveBeenCalled();
+  expect(unpricedOut.partial).toBe(true);
+
+  // 5. priorUsageMicros consuming remaining headroom leaves 0 primary admissions.
+  const priorOut = await createGeneration(pricedConfig, zeroComplete, {
+    scheduler: {
+      mode: "enforce",
+      maxBundles: 8,
+      maxRunMicros: "100000",
+      finalReserveMicros: "50000",
+      finalReserveMs: 1_000,
+    },
+  }).generate(
+    run,
+    {
+      ...snapshot,
+      priorUsageMicros: "60000",
+      files: fiveBundleFiles,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+    },
+    AbortSignal.timeout(3_000),
+  );
+  expect(zeroComplete).not.toHaveBeenCalled();
+  expect(priorOut.partial).toBe(true);
+  expect(priorOut.body).toContain("deferred: 5 budget");
+});
