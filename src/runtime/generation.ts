@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createModels,
   createProvider,
@@ -15,6 +16,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { AppError } from "../errors/app-error.ts";
 import type {
+  BundleCheckpoint,
   Finding,
   GeneratedOutput,
   GenerationGateway,
@@ -26,6 +28,7 @@ import type {
 import { logError } from "../log/log.ts";
 import { mergeUsage, runBoundedAgentLoop } from "./agent-loop.ts";
 import { endpoint, invalid, type ModelConfig } from "./config.ts";
+import { permuteFilesForPass, runConsensusPasses } from "./consensus.ts";
 import { generatePrDiagram } from "./diagram/generator.ts";
 import { buildTestContextSummary, groupFilesForReview } from "./diff-context.ts";
 import { EvidenceLedger } from "./evidence-ledger.ts";
@@ -55,6 +58,7 @@ import { createRunBudget, type RunBudget } from "./tools/budget.ts";
 import { TOOL_LIMITS } from "./tools/limits.ts";
 import { resolveToolAllowlist } from "./tools/registry.ts";
 import { sliceCodePoints } from "./tools/render.ts";
+import { createSubmitReviewTerminalTool } from "./tools/submit-review.ts";
 import {
   filterFindings,
   reflectOnFindings,
@@ -166,9 +170,104 @@ function addUsage(
   };
 }
 
+function buildOptionalRoute(
+  routeConfig: ModelConfig | undefined,
+  routeComplete: Completion | undefined,
+  injected: Completion | undefined,
+): { model: Model<Api>; complete: Completion; config: ModelConfig } | undefined {
+  if (!routeConfig) return undefined;
+  const routeModel = getModel(routeConfig);
+  let resolvedComplete: Completion;
+  if (routeComplete) {
+    resolvedComplete = routeComplete;
+  } else if (injected) {
+    resolvedComplete = injected;
+  } else {
+    const routeApi = apis[routeModel.api as keyof typeof apis];
+    if (!routeApi) throw invalid();
+    const routeModels = createModels();
+    routeModels.setProvider(
+      createProvider({
+        id: routeConfig.provider,
+        models: [routeModel],
+        baseUrl: routeModel.baseUrl,
+        auth: {
+          apiKey: {
+            name: "Host model credential",
+            resolve: async () => ({ auth: { apiKey: routeConfig.apiKey } }),
+          },
+        },
+        api: routeApi(),
+      }),
+    );
+    resolvedComplete = (m, c, o) => routeModels.completeSimple(m, c, o);
+  }
+  return { model: routeModel, complete: resolvedComplete, config: routeConfig };
+}
+
+function computeBundleKey(files: readonly SnapshotFile[]): string {
+  const hash = createHash("sha256");
+  const sorted = files.map((file) => `${file.path}\0${file.patch}`).sort();
+  for (const entry of sorted) {
+    hash.update(entry);
+    hash.update("\n");
+  }
+  return hash.digest("hex");
+}
+
+const TOOL_OUTPUT_OPEN_TAG = '<tool_output trust="untrusted">';
+const TOOL_OUTPUT_CLOSE_TAG = "</tool_output>";
+const NUMBERED_ROW_RE = /^\s*(\d+)\s*\|\s?(.*)$/;
+
+function restoreCheckpointEvidence(
+  toolEvidence: readonly string[],
+  evidenceLedger: EvidenceLedger,
+  headSha: string,
+): void {
+  for (const entry of toolEvidence) {
+    const trimmed = entry.trim();
+    if (!trimmed.startsWith(TOOL_OUTPUT_OPEN_TAG) || !trimmed.endsWith(TOOL_OUTPUT_CLOSE_TAG)) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(
+        trimmed.slice(TOOL_OUTPUT_OPEN_TAG.length, -TOOL_OUTPUT_CLOSE_TAG.length).trim(),
+      );
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object") continue;
+    const record = parsed as {
+      source?: { path?: unknown; ref?: unknown; refSha?: unknown };
+      payload?: { kind?: unknown; lines?: unknown };
+    };
+    if (
+      record.payload?.kind !== "read" ||
+      !Array.isArray(record.payload.lines) ||
+      typeof record.source?.path !== "string" ||
+      record.source.ref !== "head" ||
+      record.source.refSha !== headSha
+    ) {
+      continue;
+    }
+    for (const rawLine of record.payload.lines) {
+      if (typeof rawLine !== "string") continue;
+      const match = NUMBERED_ROW_RE.exec(rawLine);
+      if (!match) continue;
+      const lineNo = Number(match[1]);
+      if (Number.isSafeInteger(lineNo) && lineNo >= 1) {
+        evidenceLedger.recordInterval(record.source.path, headSha, lineNo, lineNo);
+      }
+    }
+  }
+}
+
 export type GenerationOptions = {
   utilityModelConfig?: ModelConfig;
   utilityComplete?: Completion;
+  judgeModelConfig?: ModelConfig;
+  judgeComplete?: Completion;
 };
 
 export function createGeneration(
@@ -196,39 +295,16 @@ export function createGeneration(
   );
   const complete: Completion = injected ?? ((m, c, o) => models.completeSimple(m, c, o));
 
-  const utilityModel = options.utilityModelConfig ? getModel(options.utilityModelConfig) : null;
-  let utilityComplete: Completion | null = null;
-  if (utilityModel && options.utilityModelConfig) {
-    if (options.utilityComplete) {
-      utilityComplete = options.utilityComplete;
-    } else if (injected) {
-      utilityComplete = injected;
-    } else {
-      const utilityApi = apis[utilityModel.api as keyof typeof apis];
-      if (!utilityApi) throw invalid();
-      const utilityModels = createModels();
-      const utilityConfig = options.utilityModelConfig;
-      utilityModels.setProvider(
-        createProvider({
-          id: utilityConfig.provider,
-          models: [utilityModel],
-          baseUrl: utilityModel.baseUrl,
-          auth: {
-            apiKey: {
-              name: "Host model credential",
-              resolve: async () => ({ auth: { apiKey: utilityConfig.apiKey } }),
-            },
-          },
-          api: utilityApi(),
-        }),
-      );
-      utilityComplete = (m, c, o) => utilityModels.completeSimple(m, c, o);
-    }
-  }
-  const utilityRoute =
-    utilityModel && utilityComplete && options.utilityModelConfig
-      ? { model: utilityModel, complete: utilityComplete, config: options.utilityModelConfig }
-      : undefined;
+  const utilityRoute = buildOptionalRoute(
+    options.utilityModelConfig,
+    options.utilityComplete,
+    injected,
+  );
+  const judgeRoute = buildOptionalRoute(
+    options.judgeModelConfig,
+    options.judgeComplete,
+    injected,
+  );
 
   return {
     async generate(run, snapshot, signal) {
@@ -268,6 +344,9 @@ export function createGeneration(
           hasTools,
           utility: utilityRoute
             ? { model: utilityRoute.model, complete: utilityRoute.complete }
+            : undefined,
+          judge: judgeRoute
+            ? { model: judgeRoute.model, complete: judgeRoute.complete }
             : undefined,
           runBudget,
           signal,
@@ -396,6 +475,7 @@ async function generateReview(options: {
   policy: NonNullable<Snapshot["repoPolicy"]>;
   hasTools: boolean;
   utility?: { model: Model<Api>; complete: Completion };
+  judge?: { model: Model<Api>; complete: Completion };
   runBudget: RunBudget;
   signal: AbortSignal;
 }): Promise<GeneratedOutput> {
@@ -476,29 +556,85 @@ async function generateReview(options: {
           allowPartialDropOnRepair: true,
         }));
 
-  for (const spec of bundleSpecs) {
-    const result = await runAndAnchorBundle({
-      run,
-      snapshot,
-      bundleFiles: spec.bundleFiles,
-      bundleLabel: spec.bundleLabel,
-      relatedTests,
-      maxTurns: spec.maxTurns,
-      allowPartialDropOnRepair: spec.allowPartialDropOnRepair,
-      allowOutOfDiff: hasTools,
-      model,
-      complete,
-      config,
-      systemPrompt,
-      budget,
-      workingBudget,
-      maxTokens,
-      compactionThresholdBytes,
-      maxFindings: policy.maxFindings,
-      evidenceLedger,
-      runBudget,
-      signal,
-    });
+  const useCheckpoints = Boolean(snapshot.checkpoints) && bundleSpecs.length > 1;
+  const savedCheckpoints = useCheckpoints
+    ? await snapshot.checkpoints!.load(run.id, snapshot.headSha).catch(() => [])
+    : [];
+  const checkpointByIndex = new Map<number, BundleCheckpoint>();
+  for (const entry of savedCheckpoints) {
+    checkpointByIndex.set(entry.bundleIndex, entry);
+  }
+  const passCount = policy.consensusPasses ?? 1;
+
+  for (let i = 0; i < bundleSpecs.length; i++) {
+    const spec = bundleSpecs[i]!;
+    const bundleKey = useCheckpoints ? computeBundleKey(spec.bundleFiles) : "";
+    const cached = useCheckpoints ? checkpointByIndex.get(i) : undefined;
+    let result: BundleRunResult;
+    if (
+      cached &&
+      cached.bundleKey === bundleKey &&
+      cached.headSha === snapshot.headSha
+    ) {
+      result = {
+        body: cached.body,
+        findings: cached.findings,
+        partial: cached.partial,
+        usage: cached.usage,
+        toolEvidence: cached.toolEvidence,
+      };
+      if (hasTools && cached.toolEvidence.length > 0) {
+        restoreCheckpointEvidence(cached.toolEvidence, evidenceLedger, snapshot.headSha);
+      }
+    } else {
+      const baseBundleOptions = {
+        run,
+        snapshot,
+        bundleFiles: spec.bundleFiles,
+        bundleLabel: spec.bundleLabel,
+        relatedTests,
+        maxTurns: spec.maxTurns,
+        allowPartialDropOnRepair: spec.allowPartialDropOnRepair,
+        allowOutOfDiff: hasTools,
+        model,
+        complete,
+        config,
+        systemPrompt,
+        budget,
+        workingBudget,
+        maxTokens,
+        compactionThresholdBytes,
+        maxFindings: policy.maxFindings,
+        evidenceLedger,
+        runBudget,
+        signal,
+      };
+      result =
+        passCount > 1 && spec.bundleFiles.length > 0
+          ? await runConsensusPasses({
+              passCount,
+              runPass: (passIndex) =>
+                runAndAnchorBundle({
+                  ...baseBundleOptions,
+                  bundleFiles: permuteFilesForPass(spec.bundleFiles, passIndex),
+                }),
+            })
+          : await runAndAnchorBundle(baseBundleOptions);
+      if (useCheckpoints) {
+        await snapshot.checkpoints!
+          .save({
+            bundleIndex: i,
+            headSha: snapshot.headSha,
+            bundleKey,
+            body: result.body,
+            findings: result.findings,
+            partial: result.partial,
+            usage: result.usage,
+            toolEvidence: result.toolEvidence,
+          })
+          .catch(() => {});
+      }
+    }
     totalUsage = addUsage(totalUsage, result.usage);
     partial = partial || result.partial;
     collectedEvidence.push(...result.toolEvidence);
@@ -525,8 +661,14 @@ async function generateReview(options: {
       toolEvidence: collectedEvidence,
       model,
       complete,
+      ...(options.judge
+        ? { judgeModel: options.judge.model, judgeComplete: options.judge.complete }
+        : {}),
       ...(options.utility
         ? { utilityModel: options.utility.model, utilityComplete: options.utility.complete }
+        : {}),
+      ...(policy.minConfidenceScore !== undefined
+        ? { minConfidenceScore: policy.minConfidenceScore }
         : {}),
       runBudget,
       evidenceLedger,
@@ -686,6 +828,20 @@ async function runAndAnchorBundle(options: {
   }
 
   const sessionId = `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`;
+  const anchorFiles = bundleFiles.length === 0 ? [] : packed.includedFiles;
+  const allowedTools = resolveToolAllowlist({
+    phase: "investigation",
+    repoPolicy: snapshot.repoPolicy,
+  });
+  const hasTools = snapshot.repoTools !== undefined && allowedTools.size > 0;
+  const reservedTerminalTool = hasTools
+    ? createSubmitReviewTerminalTool({
+        anchorFiles,
+        maxFindings,
+        allowOutOfDiff,
+        evidenceLedger,
+      })
+    : undefined;
   const res = await runBoundedAgentLoop({
     model,
     complete,
@@ -697,12 +853,10 @@ async function runAndAnchorBundle(options: {
     provider: config.provider,
     modelId: config.modelId,
     repoTools: snapshot.repoTools,
-    allowedTools: resolveToolAllowlist({
-      phase: "investigation",
-      repoPolicy: snapshot.repoPolicy,
-    }),
+    allowedTools,
     runBudget,
     evidenceLedger,
+    ...(reservedTerminalTool ? { reservedTerminalTool } : {}),
     maxInputBytes: budget,
     trace: snapshot.trace,
     sessionId,
@@ -710,7 +864,6 @@ async function runAndAnchorBundle(options: {
     signal,
   });
 
-  const anchorFiles = bundleFiles.length === 0 ? [] : packed.includedFiles;
   let usage = res.usage;
 
   let parsed: { body: string; findings: Finding[] } | null = null;

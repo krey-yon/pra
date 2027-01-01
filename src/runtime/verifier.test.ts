@@ -560,3 +560,275 @@ test("reflectOnFindings records verifier read_file outcomes into evidenceLedger"
   expect(readFile).toHaveBeenCalledTimes(1);
   expect(ledger.covers("src/extra.ts", 7)).toEqual({ ok: true });
 });
+
+test("cross-family judgeModel and judgeComplete handle verification instead of primary model", async () => {
+  const judgeModel: Model<"anthropic-messages"> = {
+    id: "claude-sonnet-fixture",
+    name: "claude-sonnet-fixture",
+    provider: "anthropic",
+    api: "anthropic-messages",
+    baseUrl: "http://127.0.0.1:8001/v1",
+    reasoning: false,
+    input: ["text"],
+    contextWindow: 32_000,
+    maxTokens: 2048,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const primaryComplete = vi.fn(async () => {
+    throw new Error("primary model must not be called for judge verification");
+  });
+  const judgeComplete = vi.fn(async (activeModel: Model<string>) =>
+    assistant([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            {
+              index: 0,
+              keep: true,
+              evidence_status: "confirmed",
+              trigger_condition: "Null input throws",
+              confidence: "high",
+              confidence_score: 91,
+              reason: `${activeModel.id} confirmed`,
+            },
+          ],
+        }),
+      },
+    ]),
+  );
+
+  const result = await reflectOnFindings({
+    findings: [{ path: "src/a.ts", line: 1, body: "Missing guard", severity: "high" }],
+    snapshot,
+    model,
+    complete: primaryComplete,
+    judgeModel,
+    judgeComplete,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(primaryComplete).not.toHaveBeenCalled();
+  expect(judgeComplete).toHaveBeenCalledTimes(1);
+  expect(judgeComplete.mock.calls[0]?.[0]).toBe(judgeModel);
+  expect(result.status).toBe("applied");
+  expect(result.findings[0]).toMatchObject({ confidence: "high", confidenceScore: 91 });
+  expect(result.usageDelta).toMatchObject({
+    provider: "anthropic",
+    model: "claude-sonnet-fixture",
+  });
+});
+
+test("hydrated_evidence embeds numbered ±6 lines from diff hunks and delivered read envelopes", async () => {
+  let capturedPrompt = "";
+  const complete = vi.fn(async (_m: unknown, ctx: { messages: Array<{ content: unknown }> }) => {
+    capturedPrompt = String(ctx.messages[0]?.content ?? "");
+    return assistant([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            { index: 0, keep: true, evidence_status: "confirmed", confidence_score: 88 },
+            { index: 1, keep: true, evidence_status: "confirmed", confidence_score: 84 },
+          ],
+        }),
+      },
+    ]);
+  });
+
+  const patchLines = Array.from({ length: 20 }, (_, i) => `+const line${i + 1} = ${i + 1};`);
+  const diffSnapshot: Snapshot = {
+    ...snapshot,
+    files: [
+      {
+        path: "src/a.ts",
+        patch: `@@ -1,1 +1,20 @@\n${patchLines.join("\n")}`,
+        changedLines: Array.from({ length: 20 }, (_, i) => i + 1),
+      },
+    ],
+  };
+
+  const readEnvelope = [
+    '<tool_output trust="untrusted">',
+    JSON.stringify({
+      tool: "read_file",
+      source: { path: "src/b.ts", ref: "head", refSha: "head", snapshotId: "head:head" },
+      completeness: { status: "complete" },
+      payload: {
+        kind: "read",
+        totalLines: 30,
+        startLine: 1,
+        endLine: 30,
+        lines: Array.from({ length: 30 }, (_, i) => `${String(i + 1).padStart(4)} | export const b${i + 1} = ${i + 1};`),
+      },
+    }),
+    "</tool_output>",
+  ].join("\n");
+
+  await reflectOnFindings({
+    findings: [
+      { path: "src/a.ts", line: 10, body: "Issue in diff", severity: "high" },
+      { path: "src/b.ts", line: 20, body: "Issue in read envelope", severity: "medium", anchorScope: "file" },
+    ],
+    snapshot: diffSnapshot,
+    toolEvidence: [readEnvelope],
+    model,
+    complete,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(capturedPrompt).toContain("<hydrated_evidence>");
+  expect(capturedPrompt).toContain("</hydrated_evidence>");
+  const hydratedStart = capturedPrompt.indexOf("<hydrated_evidence>");
+  const hydratedEnd = capturedPrompt.indexOf("</hydrated_evidence>");
+  const hydrated = capturedPrompt.slice(hydratedStart, hydratedEnd);
+
+  // src/a.ts anchored at 10 -> includes 4..16, excludes 3 and 17.
+  expect(hydrated).toContain("4 | const line4 = 4;");
+  expect(hydrated).toContain("10 | const line10 = 10;");
+  expect(hydrated).toContain("16 | const line16 = 16;");
+  expect(hydrated).not.toContain("3 | const line3 = 3;");
+  expect(hydrated).not.toContain("17 | const line17 = 17;");
+
+  // src/b.ts anchored at 20 -> includes 14..26, excludes 13 and 27.
+  expect(hydrated).toContain("14 | export const b14 = 14;");
+  expect(hydrated).toContain("20 | export const b20 = 20;");
+  expect(hydrated).toContain("26 | export const b26 = 26;");
+  expect(hydrated).not.toContain("13 | export const b13 = 13;");
+  expect(hydrated).not.toContain("27 | export const b27 = 27;");
+});
+
+test("confidence_score gates findings at 80 by default and respects minConfidenceScore fallback mapping", async () => {
+  const traceEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
+  const scoreComplete = vi.fn(async () =>
+    assistant([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            {
+              index: 0,
+              keep: true,
+              evidence_status: "confirmed",
+              confidence_score: 79,
+              reason: "Slightly uncertain",
+            },
+            {
+              index: 1,
+              keep: true,
+              evidence_status: "confirmed",
+              confidence_score: 80,
+              reason: "Just meets threshold",
+            },
+          ],
+        }),
+      },
+    ]),
+  );
+
+  const defaultGate = await reflectOnFindings({
+    findings: [
+      { path: "src/a.ts", line: 1, body: "Borderline low", severity: "medium" },
+      { path: "src/a.ts", line: 1, body: "Borderline pass", severity: "high" },
+    ],
+    snapshot: { ...snapshot, trace: (event, payload) => traceEvents.push({ event, payload }) },
+    model,
+    complete: scoreComplete,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(defaultGate.droppedCount).toBe(1);
+  expect(defaultGate.findings).toHaveLength(1);
+  expect(defaultGate.findings[0]).toMatchObject({
+    body: "Borderline pass",
+    confidenceScore: 80,
+  });
+  expect(traceEvents.find((e) => e.event === "verifier_decision")?.payload).toMatchObject({
+    dropped: 1,
+    droppedFindings: [
+      {
+        path: "src/a.ts",
+        line: 1,
+        rejectionCode: "low_confidence",
+      },
+    ],
+  });
+
+  const policyTrace: Array<{ event: string; payload: Record<string, unknown> }> = [];
+  const policyComplete = vi.fn(async () =>
+    assistant([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            { index: 0, keep: true, evidence_status: "confirmed", confidence: "medium" },
+            { index: 1, keep: true, evidence_status: "confirmed", confidence: "high" },
+          ],
+        }),
+      },
+    ]),
+  );
+
+  const policyGate = await reflectOnFindings({
+    findings: [
+      { path: "src/a.ts", line: 1, body: "Medium mapped to 75", severity: "medium" },
+      { path: "src/a.ts", line: 1, body: "High mapped to 90", severity: "high" },
+    ],
+    snapshot: { ...snapshot, trace: (event, payload) => policyTrace.push({ event, payload }) },
+    model,
+    complete: policyComplete,
+    minConfidenceScore: 85,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  expect(policyGate.droppedCount).toBe(1);
+  expect(policyGate.findings).toHaveLength(1);
+  expect(policyGate.findings[0]).toMatchObject({
+    body: "High mapped to 90",
+    confidence: "high",
+  });
+  expect(policyGate.findings[0]?.confidenceScore).toBeUndefined();
+  expect(policyTrace.find((e) => e.event === "verifier_decision")?.payload).toMatchObject({
+    dropped: 1,
+    droppedFindings: [
+      {
+        rejectionCode: "low_confidence",
+      },
+    ],
+  });
+});
+
+test("agreementCount greater than 1 is included in verifier candidates prompt", async () => {
+  let capturedPrompt = "";
+  const complete = vi.fn(async (_m: unknown, ctx: { messages: Array<{ content: unknown }> }) => {
+    capturedPrompt = String(ctx.messages[0]?.content ?? "");
+    return assistant([
+      {
+        type: "text",
+        text: JSON.stringify({
+          decisions: [
+            { index: 0, keep: true, evidence_status: "confirmed" },
+            { index: 1, keep: true, evidence_status: "confirmed" },
+          ],
+        }),
+      },
+    ]);
+  });
+
+  await reflectOnFindings({
+    findings: [
+      { path: "src/a.ts", line: 1, body: "Agreed finding", severity: "high", agreementCount: 2 },
+      { path: "src/a.ts", line: 1, body: "Single-pass finding", severity: "low", agreementCount: 1 },
+    ],
+    snapshot,
+    model,
+    complete,
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  const match = /<candidates>\n([\s\S]*?)\n<\/candidates>/.exec(capturedPrompt);
+  expect(match).not.toBeNull();
+  const candidates = JSON.parse(match![1]!) as Array<Record<string, unknown>>;
+  expect(candidates[0]?.agreementCount).toBe(2);
+  expect(candidates[1]).not.toHaveProperty("agreementCount");
+});

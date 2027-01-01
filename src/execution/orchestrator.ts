@@ -351,6 +351,12 @@ async function performRun(
       const reservationId = budget.reservationId;
       const generationStartedAt = Date.now();
       let generated: GeneratedOutput;
+      if (run.command === "review" && store.loadBundleCheckpoints && store.saveBundleCheckpoint) {
+        snapshot.checkpoints = {
+          load: (runId, headSha) => store.loadBundleCheckpoints!(runId, headSha).catch(() => []),
+          save: (checkpoint) => store.saveBundleCheckpoint!(lease, checkpoint).catch(() => {}),
+        };
+      }
       try {
         generated = await deps.generation.generate(run, snapshot, signal);
       } catch (error) {

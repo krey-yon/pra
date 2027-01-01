@@ -2163,3 +2163,131 @@ test("orchestrator dismisses approval review when HEAD moves after APPROVE publi
     expect.any(AbortSignal),
   );
 });
+
+test("orchestrator attaches snapshot.checkpoints on review runs and swallows transient errors", async () => {
+  const { store } = makeStore(testRun("run-cp-review"));
+  const expectedCheckpoint = {
+    bundleIndex: 0,
+    headSha: "h1",
+    bundleKey: "bundle-0",
+    body: "Partial summary",
+    findings: [],
+    partial: false,
+    usage: null,
+    toolEvidence: [],
+  };
+  const loadBundleCheckpoints = vi
+    .fn()
+    .mockResolvedValueOnce([expectedCheckpoint])
+    .mockRejectedValueOnce(new Error("db read timeout"));
+  const saveBundleCheckpoint = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("db write timeout"));
+  Object.assign(store, { loadBundleCheckpoints, saveBundleCheckpoint });
+
+  let capturedSnapshot: Snapshot | undefined;
+  let loadedOk: unknown;
+  let loadedAfterError: unknown;
+  await executeRun(store, "run-cp-review", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-cp-1"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: {
+      generate: vi.fn(async (_r, snapshot) => {
+        capturedSnapshot = snapshot;
+        loadedOk = await snapshot.checkpoints!.load("run-cp-review", "h1");
+        loadedAfterError = await snapshot.checkpoints!.load("run-cp-review", "h1");
+        await snapshot.checkpoints!.save(expectedCheckpoint);
+        await expect(snapshot.checkpoints!.save(expectedCheckpoint)).resolves.toBeUndefined();
+        return {
+          body: "Review",
+          findings: [],
+          partial: false,
+          usage: null,
+        };
+      }),
+    },
+  });
+
+  expect(capturedSnapshot?.checkpoints).toBeDefined();
+  expect(loadedOk).toEqual([expectedCheckpoint]);
+  expect(loadedAfterError).toEqual([]);
+  expect(loadBundleCheckpoints).toHaveBeenCalledWith("run-cp-review", "h1");
+  expect(loadBundleCheckpoints).toHaveBeenCalledTimes(2);
+  expect(saveBundleCheckpoint).toHaveBeenCalledWith(
+    expect.objectContaining({
+      token: "lease-1",
+      fence: 1,
+      run: expect.objectContaining({ id: "run-cp-review" }),
+    }),
+    expectedCheckpoint,
+  );
+  expect(saveBundleCheckpoint).toHaveBeenCalledTimes(2);
+
+  // Store omitting checkpoint methods leaves snapshot.checkpoints unset.
+  const withoutMethods = makeStore(testRun("run-cp-none"));
+  let snapshotWithoutMethods: Snapshot | undefined;
+  await executeRun(withoutMethods.store, "run-cp-none", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish: vi.fn(async () => "rev-cp-none"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: {
+      generate: vi.fn(async (_r, snapshot) => {
+        snapshotWithoutMethods = snapshot;
+        return {
+          body: "Review",
+          findings: [],
+          partial: false,
+          usage: null,
+        };
+      }),
+    },
+  });
+  expect(snapshotWithoutMethods?.checkpoints).toBeUndefined();
+});
+
+test("orchestrator does not attach snapshot.checkpoints on non-review commands", async () => {
+  const { store } = makeStore({
+    ...testRun("run-cp-ask"),
+    command: "ask",
+    question: "What changed?",
+  });
+  const loadBundleCheckpoints = vi.fn(async () => []);
+  const saveBundleCheckpoint = vi.fn(async () => {});
+  Object.assign(store, { loadBundleCheckpoints, saveBundleCheckpoint });
+
+  let capturedSnapshot: Snapshot | undefined;
+  await executeRun(store, "run-cp-ask", {
+    scm: {
+      snapshot: vi.fn(async () => ({ ...baseSnapshot, headSha: "h1" })),
+      canExecute: vi.fn(async () => true),
+      currentHead: vi.fn(async () => ({ headSha: "h1", open: true, isFork: false })),
+      publish: vi.fn(async () => "comment-cp-ask"),
+      reconcile: vi.fn(async () => ({ kind: "absent" as const })),
+    },
+    generation: {
+      generate: vi.fn(async (_r, snapshot) => {
+        capturedSnapshot = snapshot;
+        return {
+          body: "Answer",
+          findings: [],
+          partial: false,
+          usage: null,
+        };
+      }),
+    },
+  });
+
+  expect(capturedSnapshot?.checkpoints).toBeUndefined();
+  expect(loadBundleCheckpoints).not.toHaveBeenCalled();
+  expect(saveBundleCheckpoint).not.toHaveBeenCalled();
+});

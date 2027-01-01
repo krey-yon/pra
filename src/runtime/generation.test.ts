@@ -1,11 +1,11 @@
 import { generateKeyPairSync } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { createGeneration } from "./generation.ts";
+import { createGeneration, type Completion } from "./generation.ts";
 import { endpoint, loadRuntimeConfig } from "./config.ts";
 import { fingerprintFinding } from "./memory.ts";
 import { parseRepoPolicyYaml } from "./repo-policy.ts";
-import type { Run, Snapshot } from "../execution/contracts.ts";
+import type { BundleCheckpoint, Run, Snapshot } from "../execution/contracts.ts";
 const config = {
   provider: "custom",
   modelId: "fixture-model",
@@ -1208,4 +1208,363 @@ test("generate attaches canonical verdict for blocking, out-of-diff, partial, de
     exitCode: 0,
   });
   expect(incompleteInventory.verdict?.reasons).toContain("Prior finding inventory is incomplete.");
+});
+
+test("submit_review terminates review loop with 1-turn rejection and self-repair", async () => {
+  const calls: Array<{ tools?: Array<{ name: string }>; messages: unknown[] }> = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m, ctx) => {
+    const typed = ctx as { tools?: Array<{ name: string }>; messages: unknown[] };
+    calls.push({ tools: typed.tools, messages: typed.messages });
+    turn++;
+    if (turn === 1) {
+      return {
+        role: "assistant",
+        api: "openai-completions",
+        provider: "custom",
+        model: "fixture-model",
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+        usage: {
+          input: 10,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        content: [
+          {
+            type: "toolCall",
+            id: "submit-bad",
+            name: "submit_review",
+            arguments: {
+              summary: "Draft review",
+              findings: [
+                {
+                  path: "src/a.ts",
+                  line: 99,
+                  body: "Unanchored finding",
+                  severity: "high",
+                },
+              ],
+            },
+          },
+        ],
+      } as AssistantMessage;
+    }
+    return {
+      role: "assistant",
+      api: "openai-completions",
+      provider: "custom",
+      model: "fixture-model",
+      stopReason: "toolUse",
+      timestamp: Date.now(),
+      usage: {
+        input: 10,
+        output: 10,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 20,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      content: [
+        {
+          type: "toolCall",
+          id: "submit-ok",
+          name: "submit_review",
+          arguments: {
+            summary: "Final submitted review",
+            findings: [
+              {
+                path: "src/a.ts",
+                line: 1,
+                body: "Validated bug on changed line",
+                severity: "high",
+              },
+            ],
+          },
+        },
+      ],
+    } as AssistantMessage;
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools: {
+        readFile: async () => ({
+          ok: false as const,
+          code: "not_found" as const,
+          message: "missing",
+          retryable: false,
+        }),
+        searchCode: async () => ({
+          ok: true as const,
+          items: [],
+          completeness: {
+            status: "unknown" as const,
+            reason: "gateway_does_not_report_completeness",
+          },
+        }),
+        listDirectory: async () => ({
+          ok: true as const,
+          path: "",
+          ref: "head" as const,
+          refSha: "head",
+          snapshotId: "head:head",
+          entries: [],
+          completeness: {
+            status: "unknown" as const,
+            reason: "gateway_does_not_report_completeness",
+          },
+        }),
+      },
+    },
+    AbortSignal.timeout(2_000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(calls[0]?.tools?.some((t) => t.name === "submit_review")).toBe(true);
+  expect(JSON.stringify(calls[1]?.messages)).toContain("lacked delivered head-ref evidence");
+  expect(output.body).toBe("Final submitted review");
+  expect(output.findings).toEqual([
+    {
+      path: "src/a.ts",
+      line: 1,
+      body: "Validated bug on changed line",
+      severity: "high",
+    },
+  ]);
+});
+
+test("consensusPasses 2 runs parallel passes with reversed file order and attaches agreementCount 2", async () => {
+  const seenOrders: string[][] = [];
+  const complete = vi.fn(async (_m, ctx) => {
+    const prompt = String((ctx as { messages: Array<{ content: unknown }> }).messages[0]?.content ?? "");
+    const firstPos = prompt.indexOf("src/first.ts");
+    const secondPos = prompt.indexOf("src/second.ts");
+    seenOrders.push(firstPos < secondPos ? ["src/first.ts", "src/second.ts"] : ["src/second.ts", "src/first.ts"]);
+    return response(
+      JSON.stringify({
+        summary: `Pass ${seenOrders.length} summary`,
+        findings: [
+          {
+            path: "src/first.ts",
+            line: 1,
+            category: "reliability",
+            body: "Missing guard causes unhandled exception",
+            severity: "high",
+          },
+        ],
+      }),
+    );
+  });
+
+  const output = await createGeneration(config, complete).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        { path: "src/first.ts", patch: "@@ -1 +1 @@\n+first()", changedLines: [1] },
+        { path: "src/second.ts", patch: "@@ -1 +1 @@\n+second()", changedLines: [1] },
+      ],
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false\nconsensus_passes: 2"),
+    },
+    AbortSignal.timeout(2_000),
+  );
+
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(seenOrders).toEqual([
+    ["src/first.ts", "src/second.ts"],
+    ["src/second.ts", "src/first.ts"],
+  ]);
+  expect(output.findings).toHaveLength(1);
+  expect(output.findings[0]).toMatchObject({
+    path: "src/first.ts",
+    line: 1,
+    agreementCount: 2,
+  });
+});
+
+test("createGeneration routes verification to cross-family judge and enforces minConfidenceScore", async () => {
+  const judgeConfig = {
+    provider: "anthropic",
+    modelId: "claude-sonnet-fixture",
+    apiKey: "judge-key",
+    api: "anthropic-messages",
+    baseUrl: "http://127.0.0.1:8001/v1",
+    contextWindow: 32_000,
+    maxTokens: 2048,
+  };
+  const primaryComplete = vi.fn(async () =>
+    response(
+      JSON.stringify({
+        summary: "Reviewed diff",
+        findings: [
+          { path: "src/a.ts", line: 1, severity: "high", body: "Low score candidate" },
+          { path: "src/a.ts", line: 2, severity: "high", body: "High score candidate" },
+        ],
+      }),
+    ),
+  );
+  const judgeComplete = vi.fn<Completion>(async () =>
+    response(
+      JSON.stringify({
+        decisions: [
+          {
+            index: 0,
+            keep: true,
+            evidence_status: "confirmed",
+            confidence_score: 79,
+            reason: "Too weak",
+          },
+          {
+            index: 1,
+            keep: true,
+            evidence_status: "confirmed",
+            confidence_score: 80,
+            reason: "Confirmed bug",
+          },
+        ],
+      }),
+    ),
+  );
+
+  const output = await createGeneration(config, primaryComplete, {
+    judgeModelConfig: judgeConfig,
+    judgeComplete,
+  }).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        {
+          path: "src/a.ts",
+          patch: "@@ -1,2 +1,2 @@\n-before1\n+after1\n+after2",
+          changedLines: [1, 2],
+        },
+      ],
+      repoPolicy: parseRepoPolicyYaml("verify_findings: true\nmin_confidence_score: 80"),
+    },
+    AbortSignal.timeout(2_000),
+  );
+
+  expect(primaryComplete).toHaveBeenCalledTimes(1);
+  expect(judgeComplete).toHaveBeenCalledTimes(1);
+  expect(judgeComplete.mock.calls[0]?.[0]).toMatchObject({
+    provider: "anthropic",
+    id: "claude-sonnet-fixture",
+  });
+  expect(output.verificationStatus).toBe("applied");
+  expect(output.findings).toHaveLength(1);
+  expect(output.findings[0]).toMatchObject({
+    body: "High score candidate",
+    confidenceScore: 80,
+  });
+});
+
+test("per-bundle checkpoint resumes matching bundle, re-runs invalidated bundleKey, and saves completed bundle", async () => {
+  const largePatch = (name: string, suffix: string) =>
+    `@@ -1,1 +1,2 @@\n+export const ${name} = "${suffix}${"x".repeat(10_000)}";`;
+  const repoTools = {
+    readFile: async () => ({
+      ok: false as const,
+      code: "not_found" as const,
+      message: "missing",
+      retryable: false,
+    }),
+    searchCode: async () => ({
+      ok: true as const,
+      items: [],
+      completeness: {
+        status: "unknown" as const,
+        reason: "gateway_does_not_report_completeness",
+      },
+    }),
+    listDirectory: async () => ({
+      ok: true as const,
+      path: "",
+      ref: "head" as const,
+      refSha: "head",
+      snapshotId: "head:head",
+      entries: [],
+      completeness: {
+        status: "unknown" as const,
+        reason: "gateway_does_not_report_completeness",
+      },
+    }),
+  };
+
+  let stored: BundleCheckpoint[] = [];
+  const checkpoints = {
+    load: vi.fn(async () => stored),
+    save: vi.fn(async (cp: BundleCheckpoint) => {
+      stored = [...stored.filter((entry) => entry.bundleIndex !== cp.bundleIndex), cp];
+    }),
+  };
+
+  // First run populates checkpoints for both bundles.
+  let firstCall = 0;
+  await createGeneration(
+    { ...config, contextWindow: 14_000, maxTokens: 2_048 },
+    async () => {
+      firstCall++;
+      return response(JSON.stringify({ summary: `Initial bundle ${firstCall}`, findings: [] }));
+    },
+  ).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        { path: "src/modA/first.ts", patch: largePatch("first", "v1-"), changedLines: [1] },
+        { path: "src/modB/second.ts", patch: largePatch("second", "v1-"), changedLines: [1] },
+      ],
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+      checkpoints,
+    },
+    AbortSignal.timeout(2_000),
+  );
+  expect(firstCall).toBe(2);
+  expect(checkpoints.save).toHaveBeenCalledTimes(2);
+
+  // Second run keeps bundle 0 identical (cache hit) and changes bundle 1 patch (cache miss).
+  checkpoints.save.mockClear();
+  const secondComplete = vi.fn(async (_m, ctx) => {
+    const prompt = String((ctx as { messages: Array<{ content: unknown }> }).messages[0]?.content ?? "");
+    expect(prompt).toContain("src/modB/second.ts");
+    expect(prompt).not.toContain("src/modA/first.ts");
+    return response(JSON.stringify({ summary: "Refreshed bundle 2", findings: [] }));
+  });
+
+  const resumed = await createGeneration(
+    { ...config, contextWindow: 14_000, maxTokens: 2_048 },
+    secondComplete,
+  ).generate(
+    run,
+    {
+      ...snapshot,
+      files: [
+        { path: "src/modA/first.ts", patch: largePatch("first", "v1-"), changedLines: [1] },
+        { path: "src/modB/second.ts", patch: largePatch("second", "v2-"), changedLines: [1] },
+      ],
+      repoPolicy: parseRepoPolicyYaml("verify_findings: false"),
+      repoTools,
+      checkpoints,
+    },
+    AbortSignal.timeout(2_000),
+  );
+
+  expect(secondComplete).toHaveBeenCalledTimes(1);
+  expect(checkpoints.save).toHaveBeenCalledTimes(1);
+  expect(checkpoints.save.mock.calls[0]?.[0]).toMatchObject({
+    bundleIndex: 1,
+    headSha: "head",
+    body: "Refreshed bundle 2",
+  });
+  expect(resumed.body).toContain("Initial bundle 1");
+  expect(resumed.body).toContain("Refreshed bundle 2");
 });

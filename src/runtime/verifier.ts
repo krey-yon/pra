@@ -452,6 +452,7 @@ const REJECTION_CODES = new Set([
   "out_of_contract",
   "wrong_anchor",
   "library_misread",
+  "low_confidence",
 ] as const);
 
 type VerifierRejectionCode =
@@ -461,19 +462,151 @@ type VerifierRejectionCode =
   | "unreachable"
   | "out_of_contract"
   | "wrong_anchor"
-  | "library_misread";
+  | "library_misread"
+  | "low_confidence";
+
+const DEFAULT_CONFIDENCE_SCORE_THRESHOLD = 80;
+const CONFIDENCE_TO_SCORE: Record<FindingConfidence, number> = {
+  high: 90,
+  medium: 75,
+  low: 50,
+};
+
+const HYDRATE_WINDOW_RADIUS = 6;
+const HYDRATE_PER_CANDIDATE_MAX_CHARS = 1_200;
+const HYDRATE_TOTAL_MAX_CHARS = 6_000;
+const TOOL_OUTPUT_OPEN_TAG = '<tool_output trust="untrusted">';
+const TOOL_OUTPUT_CLOSE_TAG = "</tool_output>";
+const NUMBERED_ROW_RE = /^\s*(\d+)\s*\|\s?(.*)$/;
 
 type VerifierDecision = {
   keep: boolean;
   severity?: Finding["severity"];
   confidence?: FindingConfidence;
+  confidenceScore?: number;
   reason?: string;
   evidenceStatus?: string;
   rejectionCode?: VerifierRejectionCode;
 };
 
+function parseReadEnvelopeLines(
+  entry: string,
+): { path: string; lines: Array<[number, string]> } | null {
+  const trimmed = entry.trim();
+  let jsonText = trimmed;
+  if (trimmed.startsWith(TOOL_OUTPUT_OPEN_TAG) && trimmed.endsWith(TOOL_OUTPUT_CLOSE_TAG)) {
+    jsonText = trimmed
+      .slice(TOOL_OUTPUT_OPEN_TAG.length, -TOOL_OUTPUT_CLOSE_TAG.length)
+      .trim();
+  }
+  if (!jsonText.startsWith("{")) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const record = parsed as {
+    source?: { path?: unknown; ref?: unknown };
+    payload?: { kind?: unknown; lines?: unknown };
+  };
+  const payload = record.payload;
+  if (!payload || !Array.isArray(payload.lines)) return null;
+  if (payload.kind !== undefined && payload.kind !== "read") return null;
+  const path = record.source?.path;
+  if (typeof path !== "string" || !path.trim()) return null;
+  if (record.source?.ref !== undefined && record.source.ref !== "head") return null;
+  const lines: Array<[number, string]> = [];
+  for (const rawLine of payload.lines) {
+    if (typeof rawLine !== "string") continue;
+    const match = NUMBERED_ROW_RE.exec(rawLine);
+    if (!match) continue;
+    const lineNo = Number(match[1]);
+    if (!Number.isSafeInteger(lineNo) || lineNo < 1) continue;
+    lines.push([lineNo, match[2] ?? ""]);
+  }
+  if (lines.length === 0) return null;
+  return { path: path.trim().replace(/^\.\//, ""), lines };
+}
+
+function hydrateCandidateEvidence(
+  findings: readonly Finding[],
+  snapshot: Snapshot,
+  toolEvidence: readonly string[],
+): string {
+  if (findings.length === 0) return "";
+  const linesByPath = new Map<string, Map<number, string>>();
+  const ensureMap = (filePath: string): Map<number, string> => {
+    const normalized = filePath.trim().replace(/^\.\//, "");
+    let map = linesByPath.get(normalized);
+    if (!map) {
+      map = new Map<number, string>();
+      linesByPath.set(normalized, map);
+    }
+    return map;
+  };
+
+  const candidatePaths = new Set(findings.map((f) => f.path.trim().replace(/^\.\//, "")));
+  for (const file of snapshot.files) {
+    const normalized = file.path.trim().replace(/^\.\//, "");
+    if (!candidatePaths.has(normalized)) continue;
+    const target = ensureMap(normalized);
+    for (const [lineNo, text] of parsePatchRightLineText(file.patch)) {
+      target.set(lineNo, text);
+    }
+  }
+
+  for (const entry of toolEvidence) {
+    const parsed = parseReadEnvelopeLines(entry);
+    if (!parsed || !candidatePaths.has(parsed.path)) continue;
+    const target = ensureMap(parsed.path);
+    for (const [lineNo, text] of parsed.lines) {
+      target.set(lineNo, text);
+    }
+  }
+
+  const blocks: string[] = [];
+  let totalChars = 0;
+  for (let index = 0; index < findings.length; index++) {
+    const finding = findings[index]!;
+    const normalized = finding.path.trim().replace(/^\.\//, "");
+    const lineMap = linesByPath.get(normalized);
+    if (!lineMap || lineMap.size === 0) continue;
+
+    const anchorStart =
+      typeof finding.startLine === "number" && finding.startLine < finding.line
+        ? finding.startLine
+        : finding.line;
+    const windowStart = Math.max(1, anchorStart - HYDRATE_WINDOW_RADIUS);
+    const windowEnd = finding.line + HYDRATE_WINDOW_RADIUS;
+    const matched = [...lineMap.entries()]
+      .filter(([lineNo]) => lineNo >= windowStart && lineNo <= windowEnd)
+      .sort(([a], [b]) => a - b);
+    if (matched.length === 0) continue;
+
+    const header = `### [#${index}] ${neutralizeTagOpeners(finding.path)}:${finding.line}`;
+    const body = matched
+      .map(([lineNo, text]) => `${lineNo} | ${neutralizeTagOpeners(text)}`)
+      .join("\n");
+    const block = sliceCodePoints(`${header}\n${body}`, HYDRATE_PER_CANDIDATE_MAX_CHARS);
+    const separatorChars = blocks.length > 0 ? 2 : 0;
+    const remaining = HYDRATE_TOTAL_MAX_CHARS - totalChars - separatorChars;
+    if (remaining <= 0) break;
+    if (block.length <= remaining) {
+      blocks.push(block);
+      totalChars += separatorChars + block.length;
+    } else {
+      blocks.push(sliceCodePoints(block, remaining));
+      break;
+    }
+  }
+
+  return blocks.join("\n\n");
+}
+
 // Helper kept explicit so callers receive a Map keyed by candidate index.
-function mapDecisions(text: string): Map<number, VerifierDecision> {
+function mapDecisions(text: string, minConfidenceScore?: number): Map<number, VerifierDecision> {
   const parsed = extractJsonObject(text) as { decisions?: unknown };
   const rawDecisions = Array.isArray(parsed.decisions) ? parsed.decisions : [];
   const decisionByIndex = new Map<number, VerifierDecision>();
@@ -485,10 +618,6 @@ function mapDecisions(text: string): Map<number, VerifierDecision> {
         typeof item.evidence_status === "string" ? item.evidence_status.toLowerCase() : undefined;
       const trigger =
         typeof item.trigger_condition === "string" ? item.trigger_condition.trim() : undefined;
-      const keep =
-        item.keep &&
-        evidenceStatus !== "refuted" &&
-        !(evidenceStatus === "unverified" && (!trigger || trigger.length < 4));
       const sev =
         item.severity === "low" || item.severity === "medium" || item.severity === "high"
           ? item.severity
@@ -497,19 +626,53 @@ function mapDecisions(text: string): Map<number, VerifierDecision> {
         item.confidence === "low" || item.confidence === "medium" || item.confidence === "high"
           ? item.confidence
           : undefined;
+      const confidenceScore =
+        typeof item.confidence_score === "number" &&
+        Number.isFinite(item.confidence_score) &&
+        item.confidence_score >= 0 &&
+        item.confidence_score <= 100
+          ? Math.round(item.confidence_score)
+          : undefined;
+      const baseKeep =
+        item.keep &&
+        evidenceStatus !== "refuted" &&
+        !(evidenceStatus === "unverified" && (!trigger || trigger.length < 4));
+      let effectiveThreshold: number | undefined;
+      let effectiveScore: number | undefined;
+      let failsConfidenceGate = false;
+      if (minConfidenceScore !== undefined) {
+        effectiveThreshold = minConfidenceScore;
+        effectiveScore =
+          confidenceScore ?? (confidence ? CONFIDENCE_TO_SCORE[confidence] : undefined);
+        failsConfidenceGate = effectiveScore === undefined || effectiveScore < effectiveThreshold;
+      } else if (confidenceScore !== undefined) {
+        effectiveThreshold = DEFAULT_CONFIDENCE_SCORE_THRESHOLD;
+        effectiveScore = confidenceScore;
+        failsConfidenceGate = confidenceScore < DEFAULT_CONFIDENCE_SCORE_THRESHOLD;
+      }
+      const droppedByConfidence = baseKeep && failsConfidenceGate;
+      const keep = baseKeep && !failsConfidenceGate;
       const rawRejectionCode =
         typeof item.rejection_code === "string"
           ? item.rejection_code.trim().toLowerCase()
           : undefined;
-      const rejectionCode =
-        rawRejectionCode && REJECTION_CODES.has(rawRejectionCode as VerifierRejectionCode)
+      const rejectionCode = droppedByConfidence
+        ? "low_confidence"
+        : rawRejectionCode && REJECTION_CODES.has(rawRejectionCode as VerifierRejectionCode)
           ? (rawRejectionCode as VerifierRejectionCode)
           : undefined;
+      const reason =
+        typeof item.reason === "string"
+          ? item.reason.slice(0, 200)
+          : droppedByConfidence && effectiveThreshold !== undefined
+            ? `Confidence score ${effectiveScore ?? "missing"} below threshold ${effectiveThreshold}`
+            : undefined;
       decisionByIndex.set(item.index, {
         keep,
         severity: sev,
         confidence,
-        ...(typeof item.reason === "string" ? { reason: item.reason.slice(0, 200) } : {}),
+        ...(confidenceScore !== undefined ? { confidenceScore } : {}),
+        ...(reason !== undefined ? { reason } : {}),
         ...(evidenceStatus ? { evidenceStatus: evidenceStatus.slice(0, 40) } : {}),
         ...(rejectionCode ? { rejectionCode } : {}),
       });
@@ -530,8 +693,11 @@ export async function reflectOnFindings(options: {
   toolEvidence?: readonly string[];
   model: Model<Api>;
   complete: CompleteFn;
+  judgeModel?: Model<Api>;
+  judgeComplete?: CompleteFn;
   utilityModel?: Model<Api>;
   utilityComplete?: CompleteFn;
+  minConfidenceScore?: number;
   runBudget?: RunBudget;
   evidenceLedger?: EvidenceLedger;
   sessionId?: string;
@@ -548,11 +714,16 @@ export async function reflectOnFindings(options: {
     return { findings, droppedCount: 0, usageDelta: null, degraded: false, status: "skipped" };
   }
 
+  const verifierModel = options.judgeModel ?? model;
+  const verifierComplete = options.judgeComplete ?? complete;
+  const minConfidenceScore = options.minConfidenceScore ?? snapshot.repoPolicy?.minConfidenceScore;
+
   const numberedCandidates = findings.map((f, index) => ({
     index,
     path: f.path,
     line: f.line,
     severity: f.severity,
+    ...((f.agreementCount ?? 1) > 1 ? { agreementCount: f.agreementCount } : {}),
     body: f.body.slice(0, 1_200),
   }));
 
@@ -604,6 +775,11 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
       ].join("\n")
     : "";
 
+  const hydratedEvidence = hydrateCandidateEvidence(findings, snapshot, toolEvidence);
+  const hydratedSection = hydratedEvidence
+    ? `<hydrated_evidence>\n${hydratedEvidence}\n</hydrated_evidence>`
+    : "";
+
   const userPrompt = [
     `<candidates>\n${neutralizeTagOpeners(JSON.stringify(numberedCandidates, null, 2))}\n</candidates>`,
     conventionsSection,
@@ -612,6 +788,7 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
     priorFindingsSection,
     priorCommentsSection,
     evidenceSection,
+    hydratedSection,
     `<relevant_diffs>\n${patchSnippets}\n</relevant_diffs>`,
   ]
     .filter(Boolean)
@@ -631,9 +808,10 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
     withTools: boolean,
     useUtility = false,
   ): Promise<string | null> {
-    const activeModel = useUtility && options.utilityModel ? options.utilityModel : model;
+    const activeModel =
+      useUtility && options.utilityModel ? options.utilityModel : verifierModel;
     const activeComplete =
-      useUtility && options.utilityComplete ? options.utilityComplete : complete;
+      useUtility && options.utilityComplete ? options.utilityComplete : verifierComplete;
     if (withTools && repoTools && allowedTools.size > 0) {
       try {
         const loop = await runBoundedAgentLoop({
@@ -641,11 +819,11 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
           complete: activeComplete,
           systemPrompt: buildVerifySystemPrompt({ hasTools: true }),
           userPrompt: prompt,
-          maxTokens: Math.min(1536, model.maxTokens),
+          maxTokens: Math.min(1536, activeModel.maxTokens),
           compactionThresholdBytes: 24_000,
           maxTurns: 3,
-          provider: model.provider,
-          modelId: model.id,
+          provider: activeModel.provider,
+          modelId: activeModel.id,
           repoTools,
           allowedTools,
           runBudget: options.runBudget,
@@ -724,7 +902,7 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
       !Array.isArray((parsed as { decisions?: unknown }).decisions)
     )
       return null;
-    const mapped = mapDecisions(text);
+    const mapped = mapDecisions(text, minConfidenceScore);
     for (let i = 0; i < findings.length; i++) {
       if (!mapped.has(i)) return null;
     }
@@ -784,6 +962,7 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
     const updated: Finding = { ...f };
     if (decision?.severity) updated.severity = decision.severity;
     if (decision?.confidence) updated.confidence = decision.confidence;
+    if (decision?.confidenceScore !== undefined) updated.confidenceScore = decision.confidenceScore;
     verified.push(updated);
   }
   emitTrace(trace, "verifier_decision", {
