@@ -206,13 +206,39 @@ export function renderToolOutcome(outcome: ToolOutcome, maxBytes: number): Rende
   return renderSuccess(outcome, maxBytes);
 }
 
+const WRAPPER_TAG_NAMES = [
+  "pr_metadata",
+  "changed_files",
+  "trusted_repo_conventions",
+  "learned_repo_memory",
+  "change_impact_summary",
+  "linked_issues",
+  "related_tests",
+  "skipped_files",
+  "prior_pr_findings",
+  "prior_review_comments",
+  "ci_checks",
+  "ci_failures",
+  "thread_context",
+  "review_batch",
+  "tool_output",
+  "candidates",
+  "relevant_diffs",
+  "untrusted_[a-f0-9]+",
+].join("|");
+
+const NEUTRALIZE_TAG_RE = new RegExp(
+  `<(?:!--|\\/?(?:${WRAPPER_TAG_NAMES})(?=[\\s/>]|$))`,
+  "gi",
+);
+
 /**
- * Escapes a "<" that could open a tag ("</", "<!", "<?" or "<letter") so
- * untrusted diff or candidate text cannot forge a section delimiter or a fake
- * trusted block. Comparisons like "a < b" are untouched.
+ * Escapes HTML comment openers (`<!--`) and Strivon prompt/envelope wrapper tags
+ * so untrusted diff or candidate text cannot forge a section delimiter or a fake
+ * trusted block. Normal generics, JSX tags, and comparisons stay readable.
  */
 export function neutralizeTagOpeners(text: string): string {
-  return text.replace(/<(?=[/!?A-Za-z])/g, "\\u003c");
+  return text.replace(NEUTRALIZE_TAG_RE, (match) => `\\u003c${match.slice(1)}`);
 }
 
 /** Slices by code points so a surrogate pair is never split. */

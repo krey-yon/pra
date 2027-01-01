@@ -314,6 +314,26 @@ export function prioritizeFiles(files: readonly SnapshotFile[]): SnapshotFile[] 
   return [...files].sort((a, b) => filePriorityScore(b) - filePriorityScore(a));
 }
 
+function estimatedExpandedContextBytes(file: SnapshotFile): number {
+  if (!file.expandedContext?.length) return 0;
+  let bytes = 0;
+  for (const ctx of file.expandedContext) {
+    for (const entry of ctx.beforeLines) {
+      bytes += Buffer.byteLength(formatContextLine(entry), "utf8") + 1;
+    }
+    if (ctx.afterLines) {
+      for (const entry of ctx.afterLines) {
+        bytes += Buffer.byteLength(formatContextLine(entry), "utf8") + 1;
+      }
+    }
+  }
+  return bytes;
+}
+
+function estimatedFileBytes(file: SnapshotFile): number {
+  return Buffer.byteLength(file.patch, "utf8") + estimatedExpandedContextBytes(file);
+}
+
 /**
  * Splits a large PR into cohesive module/directory bundles for divide-and-conquer
  * agentic review so tail files are not silently starved.
@@ -324,7 +344,7 @@ export function groupFilesForReview(
   maxFilesPerBundle = 10,
 ): SnapshotFile[][] {
   if (files.length === 0) return [];
-  const totalBytes = files.reduce((sum, f) => sum + Buffer.byteLength(f.patch, "utf8"), 0);
+  const totalBytes = files.reduce((sum, f) => sum + estimatedFileBytes(f), 0);
   if (files.length <= maxFilesPerBundle && totalBytes <= maxBundleBytes) {
     return [[...files]];
   }
@@ -338,14 +358,23 @@ export function groupFilesForReview(
     buckets.set(key, list);
   }
 
+  // Order module buckets by their highest filePriorityScore so security/auth/migration
+  // modules always claim the leading bundle slots ahead of docs/config/low-priority modules.
+  const orderedBuckets = [...buckets.values()]
+    .map((units) => ({
+      units,
+      maxScore: Math.max(...units.flatMap((unit) => unit.map(filePriorityScore))),
+    }))
+    .sort((a, b) => b.maxScore - a.maxScore);
+
   const bundles: SnapshotFile[][] = [];
   let current: SnapshotFile[] = [];
   let currentBytes = 0;
 
-  for (const group of buckets.values()) {
-    for (const unit of group) {
+  for (const { units } of orderedBuckets) {
+    for (const unit of units) {
       const unitBytes = unit.reduce(
-        (sum, file) => sum + Math.max(512, Buffer.byteLength(file.patch, "utf8")),
+        (sum, file) => sum + Math.max(512, estimatedFileBytes(file)),
         0,
       );
       const wouldExceed =

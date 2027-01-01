@@ -1,6 +1,13 @@
 import { expect, test } from "vitest";
 import type { Run, Snapshot, SnapshotFile } from "../execution/contracts.ts";
-import { buildReviewSystemPrompt, formatContextPrompt } from "./prompts.ts";
+import { groupFilesForReview } from "./diff-context.ts";
+import { reviewBudget } from "./model-budget.ts";
+import {
+  buildReviewSystemPrompt,
+  buildVerifySystemPrompt,
+  formatContextPrompt,
+} from "./prompts.ts";
+import { buildRiskProfile } from "./risk-profile.ts";
 
 const baseRun: Run = {
   id: "run-1",
@@ -325,5 +332,104 @@ test("formatContextPrompt sheds optional header sections before starving changed
   expect(packed.text).not.toContain("<prior_review_comments>");
   expect(packed.text).not.toContain("<related_tests>");
   expect(Buffer.byteLength(packed.text, "utf8")).toBeLessThanOrEqual(tightBudget);
+});
+
+test("reviewBudget enables 16k output tokens for reasoning models and falls back on tight windows", () => {
+  const reasoning = reviewBudget(200_000, 16_384, { reasoning: true });
+  expect(reasoning.maxTokens).toBe(16_384);
+
+  const standard = reviewBudget(200_000, 16_384);
+  expect(standard.maxTokens).toBe(4_096);
+
+  const tightReasoning = reviewBudget(20_000, 16_384, { reasoning: true });
+  expect(tightReasoning.maxTokens).toBe(4_096);
+  expect(tightReasoning.maxContextTokens).toBeGreaterThanOrEqual(1_000);
+
+  expect(() => reviewBudget(5_000, 16_384, { reasoning: true })).toThrow(
+    "selected model has insufficient review context budget",
+  );
+});
+
+test("groupFilesForReview orders security and migration bundles ahead of docs/UI and counts expanded context bytes", () => {
+  const patch = `@@ -1 +1 @@\n+${"x".repeat(600)}`;
+  const files: SnapshotFile[] = [
+    { path: "docs/guide.md", patch, changedLines: [1] },
+    { path: "src/ui/button.tsx", patch, changedLines: [1] },
+    { path: "migrations/001_init.sql", patch, changedLines: [1] },
+    { path: "src/auth/login.ts", patch, changedLines: [1] },
+  ];
+
+  const bundles = groupFilesForReview(files, 700, 4);
+  expect(bundles).toHaveLength(4);
+  const firstPaths = bundles.slice(0, 2).map((b) => b[0]!.path);
+  expect(firstPaths).toContain("migrations/001_init.sql");
+  expect(firstPaths).toContain("src/auth/login.ts");
+  expect(bundles.at(-1)?.[0]?.path).toBe("docs/guide.md");
+
+  const smallPatch = "@@ -10,1 +10,1 @@\n+return ok;";
+  const expandedLines = Array.from({ length: 20 }, (_, i) => ({
+    line: i + 1,
+    text: `const contextLine${i} = "${"z".repeat(40)}";`,
+  }));
+  const withExpanded: SnapshotFile[] = [
+    {
+      path: "src/a/one.ts",
+      patch: smallPatch,
+      changedLines: [10],
+      expandedContext: [{ hunkStartLine: 10, beforeLines: expandedLines }],
+    },
+    {
+      path: "src/b/two.ts",
+      patch: smallPatch,
+      changedLines: [10],
+      expandedContext: [{ hunkStartLine: 10, beforeLines: expandedLines }],
+    },
+  ];
+  // Raw patches together are < 100 bytes, but expanded context pushes them well past 1,500 bytes.
+  const expandedBundles = groupFilesForReview(withExpanded, 1_500, 10);
+  expect(expandedBundles).toHaveLength(2);
+});
+
+test("review, security risk, and verify prompts include compact bug-hunting rules and rejection codes", () => {
+  const reviewPrompt = buildReviewSystemPrompt({
+    mode: "review",
+    enableSuggestions: true,
+    hasTools: true,
+  });
+  expect(reviewPrompt).toContain("scattered state carriers");
+  expect(reviewPrompt).toContain("acquire/release");
+  expect(reviewPrompt).toContain("async `forEach`/`map`");
+  expect(reviewPrompt).toContain("Never flag duplicate code unless a concrete input diverges");
+  expect(reviewPrompt).toContain("Never flag missing locks without a reachable interleaving");
+  expect(reviewPrompt).toContain("Never flag a slower container returning the same result");
+  expect(reviewPrompt).toContain("brownfield repos lacking tests");
+  expect(reviewPrompt).toContain("Never leak internal retry, budget, or stack phrasing");
+
+  const risk = buildRiskProfile([
+    { path: "src/auth/jwt.ts", patch: "@@ -1 +1 @@\n+verifyJwt(token)", changedLines: [1] },
+  ]);
+  const securityGuidance = risk.guidance.find((g) => g.startsWith("SECURITY PASS:"));
+  expect(securityGuidance).toBeDefined();
+  expect(securityGuidance).toContain("query-param pollution");
+  expect(securityGuidance).toContain("%2F");
+  expect(securityGuidance).toContain("JWT algorithm pinning");
+  expect(securityGuidance).toContain("X-Forwarded-For");
+  expect(securityGuidance).toContain("IDOR hierarchy IDs");
+  expect(securityGuidance).toContain("inverted auth predicates");
+  expect(securityGuidance).toContain("CDN/WAF never excuses missing handler auth");
+
+  const verifyPrompt = buildVerifySystemPrompt({ hasTools: true });
+  for (const code of [
+    "unconfirmed_trigger",
+    "already_covered",
+    "guarded",
+    "unreachable",
+    "out_of_contract",
+    "wrong_anchor",
+    "library_misread",
+  ]) {
+    expect(verifyPrompt).toContain(code);
+  }
+  expect(verifyPrompt).toContain('"rejection_code"');
 });
 

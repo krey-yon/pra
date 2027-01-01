@@ -16,7 +16,11 @@ export type ReviewBudget = {
  * Computes conservative token and byte budgets from a model's declared limits.
  * Reserves room for system instructions, tool turns, and structured output.
  */
-export function reviewBudget(contextWindow: number, modelMaxTokens: number): ReviewBudget {
+export function reviewBudget(
+  contextWindow: number,
+  modelMaxTokens: number,
+  options?: { reasoning?: boolean },
+): ReviewBudget {
   if (
     !Number.isSafeInteger(contextWindow) ||
     !Number.isSafeInteger(modelMaxTokens) ||
@@ -25,10 +29,16 @@ export function reviewBudget(contextWindow: number, modelMaxTokens: number): Rev
   ) {
     throw new AppError("model_context_limit", "model context limits are invalid");
   }
-  const maxTokens = Math.min(8192, Math.max(1024, Math.min(4096, modelMaxTokens)));
+  const standardMaxTokens = Math.max(1024, Math.min(4_096, modelMaxTokens));
+  const cap = options?.reasoning ? 16_384 : 4_096;
+  let maxTokens = Math.max(1024, Math.min(cap, modelMaxTokens));
   const toolReserveTokens = Math.min(8_000, Math.floor(contextWindow * 0.15));
   const systemReserveTokens = 3_500;
-  const availableInputTokens = contextWindow - maxTokens - toolReserveTokens - systemReserveTokens;
+  let availableInputTokens = contextWindow - maxTokens - toolReserveTokens - systemReserveTokens;
+  if (availableInputTokens < 1_000 && options?.reasoning && maxTokens > standardMaxTokens) {
+    maxTokens = standardMaxTokens;
+    availableInputTokens = contextWindow - maxTokens - toolReserveTokens - systemReserveTokens;
+  }
   if (availableInputTokens < 1_000) {
     throw new AppError(
       "model_context_limit",

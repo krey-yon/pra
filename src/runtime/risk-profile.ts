@@ -105,7 +105,7 @@ export function buildRiskProfile(files: readonly SnapshotFile[]): RiskProfile {
       active.set("security_auth", {
         label: "auth/security",
         instruction:
-          "SECURITY PASS: Verify authentication, tenant/org scoping, actor permission checks, signature verification, SQL parameterization, path sanitization, and SSRF guards on modified trust boundaries.",
+          "SECURITY PASS: Verify authentication, tenant/org scoping, actor permission checks, signature verification, SQL parameterization, path sanitization, and SSRF guards on modified trust boundaries. Check query-param pollution, `%2F`/`%00`/path-normalization bypasses, JWT algorithm pinning, untrusted `X-Forwarded-For`, IDOR hierarchy IDs (`teamId`/`userId` vs authenticated principal), and inverted auth predicates; CDN/WAF never excuses missing handler auth.",
       });
     }
 
