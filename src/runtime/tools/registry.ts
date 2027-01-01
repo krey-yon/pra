@@ -92,6 +92,7 @@ export type ToolData =
       endLine: number;
       rows: Array<{ line: number; text: string }>;
       truncated: boolean;
+      clampedLines?: number[];
     }
   | {
       kind: "search";
@@ -220,6 +221,9 @@ export const REPO_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
           endLine: result.endLine,
           rows: result.rows,
           truncated: result.truncated,
+          ...(result.clampedLines && result.clampedLines.length > 0
+            ? { clampedLines: result.clampedLines }
+            : {}),
         },
         completeness: result.truncated
           ? { status: "partial", reason: "line_span_limit" }

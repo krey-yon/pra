@@ -1,95 +1,107 @@
 import { expect, test } from "vitest";
 import type { SnapshotFile } from "../execution/contracts.ts";
-import { parseAndAnchorReview } from "./line-anchor.ts";
+import { formatCommentableRanges, parseAndAnchorReview } from "./line-anchor.ts";
 
 function reviewJson(
-  findings: Array<{ path: string; line: number; body: string; severity: "low" | "medium" | "high" }>,
+  findings: Array<{
+    path: string;
+    line: number;
+    startLine?: number;
+    body: string;
+    severity: "low" | "medium" | "high";
+  }>,
 ): string {
   return JSON.stringify({ summary: "Review summary", findings });
 }
 
-test("parseAndAnchorReview snaps findings within +-3 lines and prefers changedLines over hunkRightLines on ties", () => {
+test("parseAndAnchorReview requires exact RIGHT-side line matches in hunkRightLines", () => {
   const files: SnapshotFile[] = [
     {
       path: "src/a.ts",
-      patch: "@@ -8,7 +8,7 @@",
+      patch: "@@ -8,5 +8,5 @@",
       changedLines: [12],
-      hunkRightLines: [8, 12],
+      hunkRightLines: [8, 9, 10, 12],
     },
     {
-      path: "src/b.ts",
-      patch: "@@ -20,5 +20,5 @@",
-      changedLines: [24],
-      hunkRightLines: [20, 24, 28],
-    },
-    {
-      path: "src/c.ts",
-      patch: "@@ -40,6 +40,6 @@",
-      changedLines: [40, 44],
-      hunkRightLines: [40, 44],
+      path: "src/fallback.ts",
+      patch: "@@ -20,2 +20,2 @@",
+      changedLines: [20, 21],
+      hunkRightLines: [],
     },
   ];
 
-  // Distance 2 to both 8 (hunkRightLines) and 12 (changedLines): prefers changedLines (12).
-  const tieWithChanged = parseAndAnchorReview(
-    reviewJson([{ path: "src/a.ts", line: 10, body: "Off by 2", severity: "high" }]),
+  const exactContext = parseAndAnchorReview(
+    reviewJson([{ path: "src/a.ts", line: 9, body: "Context line", severity: "medium" }]),
     files,
   );
-  expect(tieWithChanged.findings).toEqual([
-    { path: "src/a.ts", line: 12, body: "Off by 2", severity: "high" },
+  expect(exactContext.findings).toEqual([
+    { path: "src/a.ts", line: 9, body: "Context line", severity: "medium" },
   ]);
 
-  // Distance 1 to 20 (hunkRightLines) vs distance 3 to 24 (changedLines): nearest wins (20).
-  const nearestHunkRight = parseAndAnchorReview(
-    reviewJson([{ path: "src/b.ts", line: 21, body: "Near context", severity: "medium" }]),
+  const exactFallback = parseAndAnchorReview(
+    reviewJson([{ path: "src/fallback.ts", line: 21, body: "Fallback changed", severity: "low" }]),
     files,
   );
-  expect(nearestHunkRight.findings).toEqual([
-    { path: "src/b.ts", line: 20, body: "Near context", severity: "medium" },
-  ]);
-
-  // Distance 3 from changedLines [12] (boundary of +-3): snaps to 12.
-  const exactDistanceThree = parseAndAnchorReview(
-    reviewJson([{ path: "src/a.ts", line: 15, body: "Exact +3 from 12", severity: "medium" }]),
-    files,
-  );
-  expect(exactDistanceThree.findings[0]?.line).toBe(12);
-
-  // Equidistant tie within changedLines ([40, 44] from 42): prefers lower line number (40).
-  const tieLowerLine = parseAndAnchorReview(
-    reviewJson([{ path: "src/c.ts", line: 42, body: "Equidistant changed", severity: "low" }]),
-    files,
-  );
-  expect(tieLowerLine.findings[0]?.line).toBe(40);
+  expect(exactFallback.findings[0]?.line).toBe(21);
 });
 
-test("parseAndAnchorReview rejects lines >= 4 away from any hunk line", () => {
+test("parseAndAnchorReview rejects off-by-1 and off-by-2 lines without snapping and includes range hints", () => {
   const files: SnapshotFile[] = [
-    { path: "src/a.ts", patch: "@@ -1 +1 @@\n+x", changedLines: [1] },
     {
-      path: "src/b.ts",
-      patch: "@@ -9,3 +9,3 @@",
-      changedLines: [10],
-      hunkRightLines: [9, 10, 11],
+      path: "src/a.ts",
+      patch: "@@ -8,5 +8,5 @@",
+      changedLines: [12],
+      hunkRightLines: [8, 9, 10, 12],
     },
   ];
 
   expect(() =>
     parseAndAnchorReview(
-      reviewJson([{ path: "src/a.ts", line: 5, body: "Too far", severity: "low" }]),
+      reviewJson([{ path: "src/a.ts", line: 11, body: "Off by 1", severity: "high" }]),
       files,
     ),
-  ).toThrow(/anchored/);
+  ).toThrow(/invalid_model_output|anchored.*\[8-10, 12\]/);
 
   expect(() =>
     parseAndAnchorReview(
-      reviewJson([{ path: "src/b.ts", line: 15, body: "4 away from 11", severity: "medium" }]),
+      reviewJson([{ path: "src/a.ts", line: 14, body: "Off by 2", severity: "medium" }]),
       files,
     ),
-  ).toThrow(/anchored/);
+  ).toThrow(/\[8-10, 12\]/);
+
+  expect(() =>
+    parseAndAnchorReview(
+      reviewJson([{ path: "src/a.ts", line: 7, body: "Off by -1", severity: "low" }]),
+      files,
+    ),
+  ).toThrow(/\[8-10, 12\]/);
 });
 
-test("parseAndAnchorReview with allowPartialDrop preserves valid siblings and fails when zero survive", () => {
+test("parseAndAnchorReview validates contiguous multi-line suggestion ranges", () => {
+  const files: SnapshotFile[] = [
+    {
+      path: "src/a.ts",
+      patch: "@@ -8,5 +8,5 @@",
+      changedLines: [10],
+      hunkRightLines: [8, 9, 10, 12],
+    },
+  ];
+
+  const validSpan = parseAndAnchorReview(
+    reviewJson([{ path: "src/a.ts", startLine: 8, line: 10, body: "Span", severity: "high" }]),
+    files,
+  );
+  expect(validSpan.findings[0]).toMatchObject({ path: "src/a.ts", startLine: 8, line: 10 });
+
+  expect(() =>
+    parseAndAnchorReview(
+      reviewJson([{ path: "src/a.ts", startLine: 10, line: 12, body: "Gap at 11", severity: "high" }]),
+      files,
+    ),
+  ).toThrow(/multi-line suggestion range/);
+});
+
+test("parseAndAnchorReview with allowPartialDrop preserves exact valid siblings and fails with range hint when zero survive", () => {
   const files: SnapshotFile[] = [
     {
       path: "src/a.ts",
@@ -102,29 +114,55 @@ test("parseAndAnchorReview with allowPartialDrop preserves valid siblings and fa
   const partial = parseAndAnchorReview(
     reviewJson([
       { path: "src/missing.ts", line: 1, body: "Unknown file", severity: "low" },
-      { path: "src/a.ts", line: 50, body: "Unanchored line", severity: "low" },
-      { path: "src/a.ts", line: 12, body: "Valid off-by-1", severity: "high" },
+      { path: "src/a.ts", line: 12, body: "Off by 1", severity: "low" },
+      { path: "src/a.ts", line: 11, body: "Exact valid", severity: "high" },
     ]),
     files,
     20,
     { allowPartialDrop: true },
   );
   expect(partial.findings).toEqual([
-    { path: "src/a.ts", line: 11, body: "Valid off-by-1", severity: "high" },
+    { path: "src/a.ts", line: 11, body: "Exact valid", severity: "high" },
   ]);
 
   expect(() =>
     parseAndAnchorReview(
       reviewJson([
+        { path: "src/a.ts", line: 12, body: "Off by 1", severity: "low" },
         { path: "src/missing.ts", line: 1, body: "Unknown file", severity: "low" },
-        { path: "src/a.ts", line: 50, body: "Unanchored line", severity: "low" },
       ]),
       files,
       20,
       { allowPartialDrop: true },
     ),
-  ).toThrow(/anchored/);
+  ).toThrow(/\[10-11\]/);
 
   const empty = parseAndAnchorReview(reviewJson([]), files, 20, { allowPartialDrop: true });
   expect(empty.findings).toEqual([]);
+});
+
+test("formatCommentableRanges compresses contiguous RIGHT-side lines", () => {
+  const files: SnapshotFile[] = [
+    {
+      path: "src/a.ts",
+      patch: "",
+      changedLines: [10],
+      hunkRightLines: [12, 8, 9, 10, 12, 15, 16],
+    },
+    {
+      path: "src/b.ts",
+      patch: "",
+      changedLines: [3, 4],
+    },
+    {
+      path: "src/empty.ts",
+      patch: "",
+      changedLines: [],
+      hunkRightLines: [],
+    },
+  ];
+
+  expect(formatCommentableRanges(files)).toBe(
+    ["- src/a.ts: [8-10, 12, 15-16]", "- src/b.ts: [3-4]", "- src/empty.ts: []"].join("\n"),
+  );
 });

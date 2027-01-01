@@ -174,3 +174,42 @@ test("sliceCodePoints never splits a surrogate pair", () => {
   expect(sliceCodePoints(text, 3)).toBe(text);
   expect(sliceCodePoints(text, 2).isWellFormed()).toBe(true);
 });
+
+test("renderToolOutcome updates effective read data and filters clampedLines on byte-budget truncation", () => {
+  const rows = Array.from({ length: 40 }, (_, index) => ({
+    line: index + 1,
+    text: "x".repeat(80),
+  }));
+  const outcome: ToolSuccess = {
+    ...readOutcome,
+    data: {
+      ...readData,
+      totalLines: 40,
+      startLine: 1,
+      endLine: 40,
+      rows,
+      clampedLines: [1, 2, 35, 39],
+    },
+  };
+  const rendered = renderToolOutcome(outcome, 1_024);
+  expect(rendered.outcome.ok).toBe(true);
+  if (!rendered.outcome.ok || rendered.outcome.data.kind !== "read") {
+    throw new Error("expected read outcome");
+  }
+  const record = parseEnvelope(rendered.text) as {
+    payload: { lines: string[]; endLine: number };
+  };
+  const deliveredCount = record.payload.lines.length;
+  expect(deliveredCount).toBeGreaterThan(0);
+  expect(deliveredCount).toBeLessThan(40);
+  expect(rendered.outcome.data.rows).toHaveLength(deliveredCount);
+  expect(rendered.outcome.data.endLine).toBe(record.payload.endLine);
+  expect(rendered.outcome.data.truncated).toBe(true);
+  expect(rendered.outcome.data.clampedLines).toEqual(
+    [1, 2, 35, 39].filter((line) => line <= record.payload.endLine),
+  );
+  expect(rendered.outcome.continuation).toEqual({
+    kind: "read",
+    nextLine: record.payload.endLine + 1,
+  });
+});

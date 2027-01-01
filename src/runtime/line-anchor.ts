@@ -105,6 +105,44 @@ export function partitionFindingsByAnchor(
   return { inlineFindings, annotationFindings };
 }
 
+function rightSideLines(file: Pick<SnapshotFile, "changedLines" | "hunkRightLines">): number[] {
+  return file.hunkRightLines && file.hunkRightLines.length > 0
+    ? file.hunkRightLines
+    : file.changedLines;
+}
+
+function compressRanges(lines: readonly number[]): string {
+  const unique = [...new Set(lines.filter((line) => Number.isSafeInteger(line) && line >= 1))].sort(
+    (a, b) => a - b,
+  );
+  if (unique.length === 0) return "[]";
+  const parts: string[] = [];
+  let start = unique[0]!;
+  let end = start;
+  for (let i = 1; i < unique.length; i++) {
+    const line = unique[i]!;
+    if (line === end + 1) {
+      end = line;
+    } else {
+      parts.push(start === end ? `${start}` : `${start}-${end}`);
+      start = line;
+      end = line;
+    }
+  }
+  parts.push(start === end ? `${start}` : `${start}-${end}`);
+  return `[${parts.join(", ")}]`;
+}
+
+/**
+ * Compresses each file's commentable RIGHT-side diff lines into compact
+ * `[a-b, c]` ranges for prompts and anchor-error hints.
+ */
+export function formatCommentableRanges(files: readonly SnapshotFile[]): string {
+  return files
+    .map((file) => `- ${file.path}: ${compressRanges(rightSideLines(file))}`)
+    .join("\n");
+}
+
 /** True when every line in [startLine..endLine] is inside one contiguous diff hunk. */
 export function isContiguousHunkSpan(
   file: Pick<SnapshotFile, "changedLines" | "hunkRightLines">,
@@ -118,7 +156,7 @@ export function isContiguousHunkSpan(
     startLine > endLine
   )
     return false;
-  const allowed = new Set<number>(file.hunkRightLines ?? file.changedLines);
+  const allowed = new Set<number>(rightSideLines(file));
   if (allowed.size === 0) return false;
   for (let line = startLine; line <= endLine; line++) {
     if (!allowed.has(line)) return false;
@@ -162,6 +200,7 @@ export function parseAndAnchorReview(
   }
 
   let firstAnchorFailure: string | undefined;
+  let firstAnchorRanges: string | undefined;
 
   for (const rawFinding of value.findings.slice(0, maxFindings)) {
     if (
@@ -191,11 +230,15 @@ export function parseAndAnchorReview(
       (targetFile ? true : validRepoPath(normalizedPath));
     if ((!targetFile || anchoredLine === null) && !allowAnnotation) {
       const detail = `${(targetFile?.path ?? rawFinding.path).slice(0, 120)}:${rawFinding.line}`;
+      const validRanges = targetFile ? compressRanges(rightSideLines(targetFile)) : undefined;
       if (allowPartialDrop) {
-        firstAnchorFailure ??= detail;
+        if (!firstAnchorFailure) {
+          firstAnchorFailure = detail;
+          firstAnchorRanges = validRanges;
+        }
         continue;
       }
-      throw anchorError(detail);
+      throw anchorError(detail, validRanges);
     }
 
     const cleanedBody = cleanHtmlComments(rawFinding.body).trim();
@@ -248,7 +291,7 @@ export function parseAndAnchorReview(
   }
 
   if (allowPartialDrop && value.findings.length > 0 && findings.length === 0) {
-    throw anchorError(firstAnchorFailure);
+    throw anchorError(firstAnchorFailure, firstAnchorRanges);
   }
 
   const summary = cleanHtmlComments(value.summary).trim();
@@ -256,53 +299,29 @@ export function parseAndAnchorReview(
   return { body: summary, findings };
 }
 
-const MAX_LINE_SNAP_DISTANCE = 3;
-
 /**
- * Matches either an added line or a right-side context line present inside the
- * file's GitHub diff hunks (both are valid `side: "RIGHT"` comment anchors),
- * snapping off-by-a-few-lines predictions within +-3 lines of an active hunk line.
+ * Matches only an exact RIGHT-side line present inside the file's GitHub diff
+ * hunks (`hunkRightLines`, falling back to `changedLines` when empty).
  */
 function resolveHunkLine(file: SnapshotFile, requestedLine: number): number | null {
-  if (file.changedLines.includes(requestedLine)) return requestedLine;
-  if (file.hunkRightLines?.includes(requestedLine)) {
-    return requestedLine;
-  }
-
-  let bestLine: number | null = null;
-  let bestDist = MAX_LINE_SNAP_DISTANCE + 1;
-  let bestIsChanged = false;
-
-  const consider = (line: number, isChanged: boolean) => {
-    const dist = Math.abs(line - requestedLine);
-    if (dist > MAX_LINE_SNAP_DISTANCE) return;
-    if (
-      dist < bestDist ||
-      (dist === bestDist && isChanged && !bestIsChanged) ||
-      (dist === bestDist && isChanged === bestIsChanged && (bestLine === null || line < bestLine))
-    ) {
-      bestLine = line;
-      bestDist = dist;
-      bestIsChanged = isChanged;
-    }
-  };
-
-  for (const line of file.changedLines) consider(line, true);
-  for (const line of file.hunkRightLines ?? []) consider(line, false);
-
-  return bestLine;
+  return rightSideLines(file).includes(requestedLine) ? requestedLine : null;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function anchorError(detail?: string): AppError {
+function anchorError(detail?: string, validRanges?: string): AppError {
+  if (!detail) {
+    return new AppError(
+      "invalid_model_output",
+      "model finding is not anchored to an available changed line",
+    );
+  }
+  const hint = validRanges ? `; valid RIGHT-side ranges: ${validRanges}` : "";
   return new AppError(
     "invalid_model_output",
-    detail
-      ? `model finding is not anchored to an available changed line (${detail})`
-      : "model finding is not anchored to an available changed line",
+    `model finding is not anchored to an available changed line (${detail}${hint})`,
   );
 }
 

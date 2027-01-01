@@ -87,6 +87,22 @@ export type HygieneGateReport = {
   warnCount: number;
   bypassed: boolean;
 };
+export type ReviewVerdict = {
+  decision: "approve" | "request_changes" | "comment";
+  checkConclusion: CheckRunOutcome["conclusion"];
+  exitCode: 0 | 1;
+  blockingCount: number;
+  openPriorBlockingCount: number;
+  reasons: string[];
+};
+export type BudgetReservation = {
+  allowed: boolean;
+  policy: "hold" | "fallback";
+  reservationId?: string;
+  limitUsd?: number;
+  spentUsd?: number;
+  reason?: string;
+};
 export type GeneratedOutput = {
   body: string;
   /** Findings safe to notify inline at this head (repeat notifications suppressed). */
@@ -109,6 +125,7 @@ export type GeneratedOutput = {
   };
   dryRun?: boolean;
   hygiene?: HygieneGateReport;
+  verdict?: ReviewVerdict;
 };
 export type RepoApprovalMode = "forks" | "none" | "all";
 export type Run = RunInput & {
@@ -116,6 +133,7 @@ export type Run = RunInput & {
   status: RunStatus;
   headSha: string | null;
   previousReviewedHead?: string | null;
+  checkRunId?: string | null;
   output: GeneratedOutput | null;
   attempts: number;
   approvedBy?: string | null;
@@ -222,6 +240,7 @@ export type RepoRule = {
 export type PrMemoryContext = {
   prFindings: RememberedFinding[];
   repoRules: RepoRule[];
+  inventoryComplete?: boolean;
 };
 export type RepoToolErrorCode =
   | "invalid_arguments"
@@ -263,6 +282,7 @@ export type RepoReadSuccess = {
   endLine: number;
   rows: Array<{ line: number; text: string }>;
   truncated: boolean;
+  clampedLines?: number[];
 };
 
 export type RepoSearchSuccess = {
@@ -392,7 +412,8 @@ export interface ScmGateway {
     status: "in_progress" | "completed",
     outcome?: CheckRunOutcome,
     signal?: AbortSignal,
-  ): Promise<void>;
+  ): Promise<string | void>;
+  dismissReview?(run: Run, reviewId: string, message: string, signal: AbortSignal): Promise<void>;
   listBotReviewThreads?(run: Run, signal: AbortSignal): Promise<BotReviewThread[]>;
   resolveReviewThreads?(
     run: Run,

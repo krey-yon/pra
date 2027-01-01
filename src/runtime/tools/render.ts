@@ -176,20 +176,39 @@ function renderSuccess(outcome: ToolSuccess, maxBytes: number): RenderedToolOutc
   }
 
   const truncated = packed.delivered < count;
-  const effective: ToolOutcome = truncated
-    ? {
+  let effective: ToolOutcome = outcome;
+  if (truncated) {
+    if (data.kind === "read") {
+      const deliveredRows = data.rows.slice(0, packed.delivered);
+      const lastLine =
+        deliveredRows.length > 0 ? deliveredRows[deliveredRows.length - 1]!.line : data.startLine;
+      const deliveredLineSet = new Set(deliveredRows.map((row) => row.line));
+      const filteredClamped = data.clampedLines?.filter((line) => deliveredLineSet.has(line));
+      const { clampedLines: _droppedClamped, ...restData } = data;
+      effective = {
+        ...outcome,
+        data: {
+          ...restData,
+          rows: deliveredRows,
+          endLine: lastLine,
+          truncated: true,
+          ...(filteredClamped && filteredClamped.length > 0
+            ? { clampedLines: filteredClamped }
+            : {}),
+        },
+        completeness: { status: "partial", reason: "result_byte_limit" },
+        continuation: {
+          kind: "read" as const,
+          nextLine: lastLine + 1,
+        },
+      };
+    } else {
+      effective = {
         ...outcome,
         completeness: { status: "partial", reason: "result_byte_limit" },
-        ...(data.kind === "read"
-          ? {
-              continuation: {
-                kind: "read" as const,
-                nextLine: data.rows[packed.delivered - 1]!.line + 1,
-              },
-            }
-          : {}),
-      }
-    : outcome;
+      };
+    }
+  }
 
   return { text: envelope(packed.record), outcome: effective };
 }
