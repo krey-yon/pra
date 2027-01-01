@@ -72,7 +72,10 @@ export const SUBMIT_REVIEW_TOOL: Tool = {
 
 export type ReservedTerminalTool = {
   tool: Tool;
-  accept(args: unknown): { ok: true; text: string } | { ok: false; message: string };
+  accept(
+    args: unknown,
+    context?: { evidenceLedger?: EvidenceLedger },
+  ): { ok: true; text: string } | { ok: false; message: string };
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -105,7 +108,8 @@ export function createSubmitReviewTerminalTool(options: {
 }): ReservedTerminalTool {
   return {
     tool: SUBMIT_REVIEW_TOOL,
-    accept(args: unknown) {
+    accept(args: unknown, context?: { evidenceLedger?: EvidenceLedger }) {
+      const activeLedger = context?.evidenceLedger ?? options.evidenceLedger;
       if (
         !isPlainObject(args) ||
         typeof args.summary !== "string" ||
@@ -116,7 +120,7 @@ export function createSubmitReviewTerminalTool(options: {
           message: buildRepairMessage(
             "Invalid submit_review arguments: expected an object with string `summary` and array `findings`.",
             options.anchorFiles,
-            options.evidenceLedger,
+            activeLedger,
           ),
         };
       }
@@ -130,7 +134,7 @@ export function createSubmitReviewTerminalTool(options: {
           message: buildRepairMessage(
             "Invalid submit_review arguments: payload could not be serialized as JSON.",
             options.anchorFiles,
-            options.evidenceLedger,
+            activeLedger,
           ),
         };
       }
@@ -145,14 +149,14 @@ export function createSubmitReviewTerminalTool(options: {
         if (err instanceof AppError) {
           return {
             ok: false,
-            message: buildRepairMessage(err.message, options.anchorFiles, options.evidenceLedger),
+            message: buildRepairMessage(err.message, options.anchorFiles, activeLedger),
           };
         }
         throw err;
       }
 
-      if (options.evidenceLedger) {
-        const evidence = options.evidenceLedger.assertFindingsHaveEvidence(parsed.findings);
+      if (activeLedger) {
+        const evidence = activeLedger.assertFindingsHaveEvidence(parsed.findings);
         if (evidence.rejected.length > 0) {
           const lines = evidence.rejected.map(
             (item) =>
@@ -163,7 +167,7 @@ export function createSubmitReviewTerminalTool(options: {
             message: buildRepairMessage(
               `One or more findings lacked delivered head-ref evidence:\n${lines.join("\n")}`,
               options.anchorFiles,
-              options.evidenceLedger,
+              activeLedger,
             ),
           };
         }

@@ -1255,7 +1255,7 @@ test("invalid submit_review returns an escaped error toolResult and succeeds on 
   expect(JSON.parse(out.text)).toMatchObject({ summary: "Fixed anchor." });
 });
 
-test("sibling read_file and submit_review in one turn records read evidence before accept()", async () => {
+test("sibling read_file and submit_review in one turn rejects turn 1 then accepts turn 2", async () => {
   const anchorFiles = [
     {
       path: "src/auth.ts",
@@ -1292,13 +1292,45 @@ test("sibling read_file and submit_review in one turn records read evidence befo
     })),
   });
 
-  const complete = vi.fn(async () =>
-    assistant(
+  let callCount = 0;
+  const complete = vi.fn(async () => {
+    callCount++;
+    if (callCount === 1) {
+      return assistant(
+        [
+          // Place submit_review BEFORE read_file: repo tools run first, yet the sibling read
+          // has NOT been delivered to the model request for turn 1 so accept() must reject it.
+          {
+            type: "toolCall",
+            id: "tc-submit",
+            name: SUBMIT_REVIEW_TOOL_NAME,
+            arguments: {
+              summary: "Out-of-diff caller bug.",
+              findings: [
+                {
+                  path: "src/caller.ts",
+                  line: 5,
+                  body: "Caller ignores auth check failure.",
+                  severity: "medium",
+                },
+              ],
+            },
+          },
+          {
+            type: "toolCall",
+            id: "tc-read",
+            name: "read_file",
+            arguments: { path: "src/caller.ts", ref: "head" },
+          },
+        ],
+        "toolUse",
+      );
+    }
+    return assistant(
       [
-        // Place submit_review BEFORE read_file to prove repo tools always run first.
         {
           type: "toolCall",
-          id: "tc-submit",
+          id: "tc-submit-2",
           name: SUBMIT_REVIEW_TOOL_NAME,
           arguments: {
             summary: "Out-of-diff caller bug.",
@@ -1312,16 +1344,10 @@ test("sibling read_file and submit_review in one turn records read evidence befo
             ],
           },
         },
-        {
-          type: "toolCall",
-          id: "tc-read",
-          name: "read_file",
-          arguments: { path: "src/caller.ts", ref: "head" },
-        },
       ],
       "toolUse",
-    ),
-  );
+    );
+  });
 
   const out = await runBoundedAgentLoop({
     model,
@@ -1340,8 +1366,11 @@ test("sibling read_file and submit_review in one turn records read evidence befo
   });
 
   expect(gateway.readFile).toHaveBeenCalledTimes(1);
-  expect(complete).toHaveBeenCalledTimes(1);
+  expect(complete).toHaveBeenCalledTimes(2);
   expect(ledger.covers("src/caller.ts", 5)).toEqual({ ok: true });
+  expect(out.receipts).toHaveLength(2);
+  expect(out.receipts[0]?.spans.some((s) => s.path === "src/caller.ts")).toBe(false);
+  expect(out.receipts[1]?.spans.some((s) => s.path === "src/caller.ts" && s.start <= 5 && s.end >= 5)).toBe(true);
   expect(JSON.parse(out.text)).toEqual({
     summary: "Out-of-diff caller bug.",
     findings: [
@@ -1354,6 +1383,142 @@ test("sibling read_file and submit_review in one turn records read evidence befo
       },
     ],
   });
+});
+
+test("receipts drop spans removed by compaction, discard failed calls, invalidate adapter mutation, and leak zero sidecar keys", async () => {
+  const gateway = makeGateway({
+    readFile: vi.fn(async (path) => ({
+      ok: true as const,
+      path,
+      ref: "head" as const,
+      refSha: "head-sha",
+      snapshotId: "head:head-sha",
+      totalLines: 40,
+      startLine: 1,
+      endLine: 40,
+      rows: Array.from({ length: 40 }, (_, idx) => ({
+        line: idx + 1,
+        text: `export const line_${idx + 1} = "${"v".repeat(30)}";`,
+      })),
+      truncated: false,
+    })),
+  });
+
+  const seenContexts: Array<Record<string, unknown>> = [];
+  let turn = 0;
+  const complete = vi.fn(async (_m, ctx) => {
+    seenContexts.push(JSON.parse(JSON.stringify(ctx)) as Record<string, unknown>);
+    turn++;
+    if (turn === 1) {
+      return assistant(
+        [{ type: "toolCall", id: "r1", name: "read_file", arguments: { path: "src/big.ts", ref: "head" } }],
+        "toolUse",
+      );
+    }
+    if (turn === 2) {
+      return assistant(
+        [{ type: "toolCall", id: "r2", name: "read_file", arguments: { path: "src/pad1.ts", ref: "head" } }],
+        "toolUse",
+      );
+    }
+    if (turn === 3) {
+      return assistant(
+        [{ type: "toolCall", id: "r3", name: "read_file", arguments: { path: "src/pad2.ts", ref: "head" } }],
+        "toolUse",
+      );
+    }
+    if (turn === 4) {
+      return assistant(
+        [{ type: "toolCall", id: "r4", name: "read_file", arguments: { path: "src/pad3.ts", ref: "head" } }],
+        "toolUse",
+      );
+    }
+    return assistant([{ type: "text", text: "done" }]);
+  });
+
+  const out = await runBoundedAgentLoop({
+    model,
+    complete,
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 500,
+    maxTurns: 6,
+    provider: "custom",
+    modelId: "fixture-model",
+    repoTools: gateway,
+    initialPromptSidecar: {
+      headSha: "head-sha",
+      spans: [{ path: "src/entry.ts", start: 1, end: 1, origin: "patch", contentId: "cid-1" }],
+      clampedLines: [],
+    },
+    reviewScope: {
+      runId: "run-1",
+      headSha: "head-sha",
+      bundleKey: "b1",
+      pass: 0,
+      role: "review",
+      attempt: 1,
+    },
+    signal: AbortSignal.timeout(2_000),
+  });
+
+  // Provider JSON must never contain sidecar metadata.
+  expect(JSON.stringify(seenContexts)).not.toContain("contentId");
+  expect(JSON.stringify(seenContexts)).not.toContain("sidecar");
+
+  // src/big.ts appeared on turn 2 before compaction, then was compacted away before the final turn.
+  const turn2Receipt = out.receipts[1]!;
+  const finalReceipt = out.receipts[out.receipts.length - 1]!;
+  expect(turn2Receipt.spans.some((s) => s.path === "src/big.ts")).toBe(true);
+  expect(finalReceipt.spans.some((s) => s.path === "src/big.ts")).toBe(false);
+  expect(finalReceipt.spans.some((s) => s.path === "src/entry.ts")).toBe(true);
+
+  // Adapter mutation invalidates the receipt.
+  const mutatedOut = await runBoundedAgentLoop({
+    model,
+    complete: vi.fn(async (_m, ctx) => {
+      (ctx as { messages: Array<{ content: unknown }> }).messages[0]!.content = "tampered";
+      return assistant([{ type: "text", text: "ok" }]);
+    }),
+    systemPrompt: "sys",
+    userPrompt: "diff",
+    maxTokens: 1024,
+    compactionThresholdBytes: 50_000,
+    maxTurns: 1,
+    provider: "custom",
+    modelId: "fixture-model",
+    initialPromptSidecar: {
+      headSha: "head-sha",
+      spans: [{ path: "src/entry.ts", start: 1, end: 1, origin: "patch", contentId: "cid-1" }],
+      clampedLines: [],
+    },
+    signal: AbortSignal.timeout(2_000),
+  });
+  expect(mutatedOut.receipts).toHaveLength(1);
+  expect(mutatedOut.receipts[0]?.completed).toBe(false);
+  expect(mutatedOut.receipts[0]?.spans).toEqual([]);
+
+  // Failed/aborted calls emit zero receipts.
+  const seenReceipts: unknown[] = [];
+  await expect(
+    runBoundedAgentLoop({
+      model,
+      complete: vi.fn(async () => {
+        throw new Error("network boom");
+      }),
+      systemPrompt: "sys",
+      userPrompt: "diff",
+      maxTokens: 1024,
+      compactionThresholdBytes: 50_000,
+      maxTurns: 1,
+      provider: "custom",
+      modelId: "fixture-model",
+      onReceipt: (r) => seenReceipts.push(r),
+      signal: AbortSignal.timeout(2_000),
+    }),
+  ).rejects.toThrow();
+  expect(seenReceipts).toEqual([]);
 });
 
 test("reservedTerminalTool is not exposed when repo tools are absent or allowlist is empty", async () => {

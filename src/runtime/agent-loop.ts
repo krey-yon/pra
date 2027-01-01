@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import {
   type Api,
   type AssistantMessage,
@@ -12,7 +13,18 @@ import {
 import { AppError } from "../errors/app-error.ts";
 import { logError } from "../log/log.ts";
 import { enforceContextBudget, measureContextBytes } from "./context-budget.ts";
-import type { EvidenceLedger } from "./evidence-ledger.ts";
+import { EvidenceLedger } from "./evidence-ledger.ts";
+import {
+  createLedgerFromReceipt,
+  deduplicateSpans,
+  mergeClampedLineGroups,
+  type ClampedLineGroup,
+  type EvidenceReceipt,
+  type EvidenceSpan,
+  type PromptSidecar,
+  type ReviewScope,
+  type ToolOutcomeSidecar,
+} from "./evidence-receipts.ts";
 import { reviewBudget } from "./model-budget.ts";
 import { roundCostUsd } from "./pricing.ts";
 import type { ModelUsage, RepoToolGateway, Snapshot } from "../execution/contracts.ts";
@@ -250,6 +262,25 @@ function summarizeStopError(result: AssistantMessage): string {
   return base === "unknown" ? `stopReason=${result.stopReason}` : base;
 }
 
+function hashMessagesPayload(messages: readonly Message[]): string {
+  return createHash("sha256").update(JSON.stringify(messages), "utf8").digest("hex");
+}
+
+function syncReceiptReadsToLedger(
+  receipt: EvidenceReceipt,
+  evidenceLedger: EvidenceLedger | undefined,
+): void {
+  if (!evidenceLedger || !receipt.completed) return;
+  for (const group of receipt.clampedLines ?? []) {
+    evidenceLedger.recordClampedLines(group.path, receipt.scope.headSha, group.lines);
+  }
+  for (const span of receipt.spans) {
+    if (span.origin === "head-read") {
+      evidenceLedger.recordInterval(span.path, receipt.scope.headSha, span.start, span.end);
+    }
+  }
+}
+
 export async function runBoundedAgentLoop(options: {
   model: Model<Api>;
   complete: CompleteFn;
@@ -265,8 +296,14 @@ export async function runBoundedAgentLoop(options: {
   allowedTools?: ReadonlySet<string>;
   /** Run-scoped deadline and counters; defaults to this loop's deadline. */
   runBudget?: RunBudget;
-  /** Records delivered head-ref read_file line coverage before results enter context. */
+  /** Records delivered head-ref read_file line coverage after a call completes. */
   evidenceLedger?: EvidenceLedger;
+  /** Request-scoped identity for receipts emitted by this loop. */
+  reviewScope?: ReviewScope;
+  /** Source spans present in the initial userPrompt; kept outside provider JSON. */
+  initialPromptSidecar?: PromptSidecar;
+  /** Optional observer invoked whenever a request receipt is sealed or invalidated. */
+  onReceipt?: (receipt: EvidenceReceipt) => void;
   /** Optional reserved terminal tool appended when repo tools are enabled. */
   reservedTerminalTool?: ReservedTerminalTool;
   /** Hard UTF-8 byte ceiling of the serialized context; defaults from the model window. */
@@ -280,6 +317,8 @@ export async function runBoundedAgentLoop(options: {
   resolvedModel: string;
   usage: ModelUsage | null;
   toolEvidence: string[];
+  receipts: EvidenceReceipt[];
+  deliveredReadBlocks: Array<{ text: string; sidecar: ToolOutcomeSidecar }>;
 }> {
   const {
     model,
@@ -293,6 +332,9 @@ export async function runBoundedAgentLoop(options: {
     modelId,
     repoTools,
     evidenceLedger,
+    reviewScope,
+    initialPromptSidecar,
+    onReceipt,
     reservedTerminalTool,
     trace,
     sessionId,
@@ -313,10 +355,25 @@ export async function runBoundedAgentLoop(options: {
   const runBudget =
     options.runBudget ??
     createRunBudget({ deadlineMs: TOOL_LIMITS.reviewerLoopDeadlineMs });
-  let messages: Message[] = [{ role: "user", content: userPrompt, timestamp: Date.now() }];
+  const initialMessage: Message = { role: "user", content: userPrompt, timestamp: Date.now() };
+  let messages: Message[] = [initialMessage];
+  const messageSidecars = new WeakMap<Message, PromptSidecar | ToolOutcomeSidecar>();
+  if (initialPromptSidecar) {
+    messageSidecars.set(initialMessage, initialPromptSidecar);
+  }
+  const effectiveScope: ReviewScope = reviewScope ?? {
+    runId: sessionId ?? "",
+    headSha: initialPromptSidecar?.headSha ?? evidenceLedger?.headSha ?? "",
+    bundleKey: "",
+    pass: 0,
+    role: "review",
+    attempt: 0,
+  };
   let usage: ModelUsage | null = null;
   let lastResolvedModel = modelId;
   const toolEvidence: string[] = [];
+  const receipts: EvidenceReceipt[] = [];
+  const deliveredReadBlocks: Array<{ text: string; sidecar: ToolOutcomeSidecar }> = [];
   const effectiveMaxTurns = toolsEnabled ? Math.max(1, maxTurns) : 1;
   let currentMaxInputBytes =
     options.maxInputBytes ??
@@ -356,6 +413,10 @@ export async function runBoundedAgentLoop(options: {
     let compactedCount = watermarkCompacted;
     let droppedGroups = 0;
     let overflowRecoveredThisTurn = false;
+    let attemptCallId = "";
+    let pendingSpans: EvidenceSpan[] = [];
+    let pendingClamped: ClampedLineGroup[] = [];
+    let adapterMutated = false;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       // Hard application byte ceiling, counted immediately before the completion.
@@ -373,6 +434,21 @@ export async function runBoundedAgentLoop(options: {
         messages,
         ...(toolsEnabled ? { tools: toolDeclarations } : {}),
       });
+
+      const collectedSpans: EvidenceSpan[] = [];
+      const collectedClamped: ClampedLineGroup[] = [];
+      for (const msg of messages) {
+        const sidecar = messageSidecars.get(msg);
+        if (!sidecar) continue;
+        if (!effectiveScope.headSha || sidecar.headSha === effectiveScope.headSha) {
+          collectedSpans.push(...sidecar.spans);
+          collectedClamped.push(...sidecar.clampedLines);
+        }
+      }
+      pendingSpans = deduplicateSpans(collectedSpans);
+      pendingClamped = mergeClampedLineGroups(collectedClamped);
+      attemptCallId = randomUUID();
+      const preDispatchHash = hashMessagesPayload(messages);
 
       const completionScope = runBudget.scoped(45_000, signal);
       let attemptResult: AssistantMessage;
@@ -421,6 +497,7 @@ export async function runBoundedAgentLoop(options: {
       } finally {
         completionScope.dispose();
       }
+      adapterMutated = hashMessagesPayload(messages) !== preDispatchHash;
 
       if (signal.aborted) throw new AppError("model_aborted", "model request aborted");
       if (attemptResult.stopReason === "error") {
@@ -467,6 +544,31 @@ export async function runBoundedAgentLoop(options: {
     };
 
     if (result.stopReason === "toolUse" && toolsEnabled && !finalTurn) {
+      const sealedReceipt: EvidenceReceipt = adapterMutated
+        ? {
+            scope: effectiveScope,
+            callId: attemptCallId,
+            turn,
+            spans: [],
+            completed: false,
+          }
+        : {
+            scope: effectiveScope,
+            callId: attemptCallId,
+            turn,
+            spans: pendingSpans,
+            ...(pendingClamped.length > 0 ? { clampedLines: pendingClamped } : {}),
+            completed: true,
+          };
+      receipts.push(sealedReceipt);
+      onReceipt?.(sealedReceipt);
+      syncReceiptReadsToLedger(sealedReceipt, evidenceLedger);
+      const turnEvidenceLedger = adapterMutated
+        ? new EvidenceLedger(effectiveScope.headSha)
+        : initialPromptSidecar
+          ? createLedgerFromReceipt(sealedReceipt)
+          : evidenceLedger;
+
       const toolCalls = result.content.filter((c): c is ToolCall => c.type === "toolCall");
       validateToolCallGroup(toolCalls);
       const repoCalls = terminalToolName
@@ -545,13 +647,18 @@ export async function runBoundedAgentLoop(options: {
                 reserveMs,
               }),
             ];
-        for (const { message, outcome } of executions) {
+        for (const { message, outcome, sidecar } of executions) {
           const resultText = message.content
             .filter((c) => c.type === "text")
             .map((c) => c.text)
             .join("\n");
           if (outcome.ok) {
-            evidenceLedger?.recordReadOutcome(outcome);
+            if (sidecar && (sidecar.spans.length > 0 || sidecar.clampedLines.length > 0)) {
+              messageSidecars.set(message, sidecar);
+              if (deliveredReadBlocks.length < 32 && resultText && sidecar.spans.length > 0) {
+                deliveredReadBlocks.push({ text: resultText, sidecar });
+              }
+            }
             if (toolEvidence.length < 32 && resultText) {
               toolEvidence.push(sliceCodePoints(resultText, 4_000));
             }
@@ -563,7 +670,10 @@ export async function runBoundedAgentLoop(options: {
 
       if (reservedTerminalTool && terminalCalls.length > 0) {
         for (const call of terminalCalls) {
-          const accepted = reservedTerminalTool.accept(call.arguments);
+          const accepted = reservedTerminalTool.accept(
+            call.arguments,
+            turnEvidenceLedger ? { evidenceLedger: turnEvidenceLedger } : undefined,
+          );
           if (accepted.ok) {
             emitTrace(trace, "agent_turn", {
               turn,
@@ -574,7 +684,14 @@ export async function runBoundedAgentLoop(options: {
               toolCalls: toolCalls.map((c) => c.name),
               ...turnTelemetry,
             });
-            return { text: accepted.text, resolvedModel: lastResolvedModel, usage, toolEvidence };
+            return {
+              text: accepted.text,
+              resolvedModel: lastResolvedModel,
+              usage,
+              toolEvidence,
+              receipts,
+              deliveredReadBlocks,
+            };
           }
           const rendered = renderToolOutcome(
             {
@@ -622,6 +739,26 @@ export async function runBoundedAgentLoop(options: {
       );
     }
 
+    const sealedReceipt: EvidenceReceipt = adapterMutated
+      ? {
+          scope: effectiveScope,
+          callId: attemptCallId,
+          turn,
+          spans: [],
+          completed: false,
+        }
+      : {
+          scope: effectiveScope,
+          callId: attemptCallId,
+          turn,
+          spans: pendingSpans,
+          ...(pendingClamped.length > 0 ? { clampedLines: pendingClamped } : {}),
+          completed: true,
+        };
+    receipts.push(sealedReceipt);
+    onReceipt?.(sealedReceipt);
+    syncReceiptReadsToLedger(sealedReceipt, evidenceLedger);
+
     const text = result.content
       .filter((c) => c.type === "text")
       .map((c) => c.text)
@@ -634,7 +771,14 @@ export async function runBoundedAgentLoop(options: {
       outputTokens: result.usage?.output ?? null,
       ...turnTelemetry,
     });
-    return { text, resolvedModel: lastResolvedModel, usage, toolEvidence };
+    return {
+      text,
+      resolvedModel: lastResolvedModel,
+      usage,
+      toolEvidence,
+      receipts,
+      deliveredReadBlocks,
+    };
   }
 
   throw new AppError("invalid_model_output", "model did not produce a complete response");

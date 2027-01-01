@@ -1,3 +1,4 @@
+import { extractToolReadSidecar, type ToolOutcomeSidecar } from "../evidence-receipts.ts";
 import type { ToolData, ToolFailure, ToolOutcome, ToolSuccess } from "./registry.ts";
 import { toolFailure } from "./registry.ts";
 
@@ -30,6 +31,8 @@ export type RenderedToolOutcome = {
   text: string;
   /** Outcome after byte-limit adjustments (completeness, continuation or too_large). */
   outcome: ToolOutcome;
+  /** Source spans surviving byte-limit truncation for head-ref reads only. */
+  sidecar?: ToolOutcomeSidecar;
 };
 
 function sourceMeta(data: ToolData): Record<string, unknown> {
@@ -231,7 +234,12 @@ function renderSuccess(outcome: ToolSuccess, maxBytes: number): RenderedToolOutc
     }
   }
 
-  return { text: envelope(packed.record), outcome: effective };
+  const sidecar = extractToolReadSidecar(effective);
+  return {
+    text: envelope(packed.record),
+    outcome: effective,
+    ...(sidecar ? { sidecar } : {}),
+  };
 }
 
 /**

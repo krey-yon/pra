@@ -1,5 +1,6 @@
 import type { ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { RepoToolGateway, Snapshot } from "../../execution/contracts.ts";
+import type { ToolOutcomeSidecar } from "../evidence-receipts.ts";
 import { emitTrace } from "../trace.ts";
 import { DEADLINE_EXCEEDED, raceDeadline, type RunBudget } from "./budget.ts";
 import { TOOL_LIMITS } from "./limits.ts";
@@ -17,6 +18,7 @@ import { normalizeToolArguments, validateToolArguments } from "./validate.ts";
 export type ToolExecution = {
   outcome: ToolOutcome;
   message: ToolResultMessage;
+  sidecar?: ToolOutcomeSidecar;
 };
 
 export type ExecuteToolCallOptions = {
@@ -106,6 +108,7 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
         isError: !rendered.outcome.ok,
         timestamp: Date.now(),
       },
+      ...(rendered.sidecar ? { sidecar: rendered.sidecar } : {}),
     };
   };
 

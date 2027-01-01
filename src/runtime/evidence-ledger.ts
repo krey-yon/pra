@@ -94,8 +94,12 @@ const PROSE_FILE_REF_RE = new RegExp(
 
 const URL_SPAN_RE = /\bhttps?:\/\/[^\s<>"'`)]+/gi;
 
-function normalizePath(path: string): string {
+export function normalizeEvidencePath(path: string): string {
   return path.trim().replace(/^\.\//, "");
+}
+
+function normalizePath(path: string): string {
+  return normalizeEvidencePath(path);
 }
 
 function isValidLine(line: number): boolean {
@@ -244,12 +248,44 @@ function extractProseFileRefs(
  * text exceeded `MAX_EVIDENCE_LINE_CHARS`.
  */
 export class EvidenceLedger {
-  private readonly headSha: string;
+  readonly headSha: string;
   private readonly intervalsByPath = new Map<string, Interval[]>();
   private readonly clampedByPath = new Map<string, Set<number>>();
 
   constructor(headSha: string) {
     this.headSha = headSha;
+  }
+
+  recordClampedLines(path: string, headSha: string, lines: readonly number[]): boolean {
+    if (headSha !== this.headSha) return false;
+    const normalized = normalizePath(path);
+    if (!normalized || lines.length === 0) return false;
+    let clampedSet = this.clampedByPath.get(normalized);
+    let recorded = false;
+    for (const line of lines) {
+      if (!isValidLine(line)) continue;
+      if (!clampedSet) {
+        clampedSet = new Set<number>();
+        this.clampedByPath.set(normalized, clampedSet);
+      }
+      if (!clampedSet.has(line)) {
+        clampedSet.add(line);
+        recorded = true;
+      }
+    }
+    if (recorded) {
+      const existing = this.intervalsByPath.get(normalized);
+      if (existing && existing.length > 0 && clampedSet) {
+        const next: Interval[] = [];
+        for (const [ivStart, ivEnd] of existing) {
+          for (const [segStart, segEnd] of segmentsExcluding(ivStart, ivEnd, clampedSet)) {
+            mergeInterval(next, segStart, segEnd);
+          }
+        }
+        this.intervalsByPath.set(normalized, next);
+      }
+    }
+    return recorded;
   }
 
   recordInterval(

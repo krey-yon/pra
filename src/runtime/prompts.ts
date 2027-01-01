@@ -1,5 +1,12 @@
 import type { Run, Snapshot, SnapshotFile } from "../execution/contracts.ts";
 import { formatNumberedPatch } from "./diff-context.ts";
+import {
+  extractPromptFileSpans,
+  mergeClampedLineGroups,
+  type ClampedLineGroup,
+  type EvidenceSpan,
+  type PromptSidecar,
+} from "./evidence-receipts.ts";
 import { formatSarifAlertsForPrompt } from "./sarif.ts";
 import { neutralizeTagOpeners } from "./tools/render.ts";
 
@@ -157,7 +164,7 @@ export function formatContextPrompt(options: {
   budgetBytes: number;
   bundleLabel?: string;
   relatedTests?: string;
-}): { text: string; includedFiles: SnapshotFile[]; partial: boolean } {
+}): { text: string; includedFiles: SnapshotFile[]; partial: boolean; sidecar: PromptSidecar } {
   const { run, snapshot, files, budgetBytes, bundleLabel, relatedTests } = options;
   let partial =
     snapshot.title.length > 1_000 ||
@@ -402,13 +409,17 @@ export function formatContextPrompt(options: {
   const headerBytes = Buffer.byteLength(headerText, "utf8");
   const includedFiles: SnapshotFile[] = [];
   const fileBlocks: string[] = [];
+  const sidecarSpans: EvidenceSpan[] = [];
+  const sidecarClamped: ClampedLineGroup[] = [];
   let totalBytes = headerBytes + wrapperBytes;
 
   for (const file of files) {
     const hasExpanded = Boolean(file.expandedContext?.length);
-    let block = renderFileBlock(file, hasExpanded);
+    let usedExpanded = hasExpanded;
+    let block = renderFileBlock(file, usedExpanded);
     let blockBytes = Buffer.byteLength(block, "utf8") + 2;
     if (totalBytes + blockBytes > budgetBytes && hasExpanded) {
+      usedExpanded = false;
       block = renderFileBlock(file, false);
       blockBytes = Buffer.byteLength(block, "utf8") + 2;
     }
@@ -419,8 +430,18 @@ export function formatContextPrompt(options: {
     totalBytes += blockBytes;
     fileBlocks.push(block);
     includedFiles.push(file);
+    const extracted = extractPromptFileSpans(file, snapshot.headSha, usedExpanded);
+    sidecarSpans.push(...extracted.spans);
+    if (extracted.clampedLines.length > 0) {
+      sidecarClamped.push({ path: file.path, lines: extracted.clampedLines });
+    }
   }
 
   const text = `${headerText}\n\n<changed_files>\n${fileBlocks.join("\n\n")}\n</changed_files>`;
-  return { text, includedFiles, partial };
+  const sidecar: PromptSidecar = {
+    headSha: snapshot.headSha,
+    spans: sidecarSpans,
+    clampedLines: mergeClampedLineGroups(sidecarClamped),
+  };
+  return { text, includedFiles, partial, sidecar };
 }
