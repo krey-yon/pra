@@ -79,6 +79,7 @@ import {
   type JointSupportingContext,
 } from "./joint-review.ts";
 import { discoverReviewLinks } from "./review-links.ts";
+import { buildInitialOpenQuestions, OpenQuestionRegistry } from "./open-questions.ts";
 import {
   buildAskSystemPrompt,
   buildChecksSystemPrompt,
@@ -1716,6 +1717,17 @@ async function runAndAnchorBundle(options: {
         evidenceLedger: evidenceMode === "shadow" && legacyLedger ? legacyLedger : initialLedger,
       })
     : undefined;
+  const openQuestionRegistry = hasTools
+    ? new OpenQuestionRegistry({
+        head: snapshot.headSha,
+        initial: buildInitialOpenQuestions({
+          head: snapshot.headSha,
+          bundleFiles: anchorFiles,
+          impactSummary: snapshot.impactSummary,
+          priorFindings: snapshot.memory?.prFindings,
+        }),
+      })
+    : undefined;
   const res = await runBoundedAgentLoop({
     model,
     complete,
@@ -1735,6 +1747,7 @@ async function runAndAnchorBundle(options: {
     calibrator: options.calibrator,
     usageCalibrationMode: options.usageCalibrationMode,
     compactionMode: options.compactionMode,
+    ...(openQuestionRegistry ? { openQuestionRegistry } : {}),
     ...(options.semanticSummaryGuard ? { semanticSummaryGuard: options.semanticSummaryGuard } : {}),
     ...(reservedTerminalTool ? { reservedTerminalTool } : {}),
     maxInputBytes: budget,

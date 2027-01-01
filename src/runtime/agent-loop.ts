@@ -24,6 +24,7 @@ import {
   type CompactionMode,
   type PinnedReference,
 } from "./compaction-plan.ts";
+import type { OpenQuestionRegistry } from "./open-questions.ts";
 import { EvidenceLedger } from "./evidence-ledger.ts";
 import {
   createLedgerFromReceipt,
@@ -417,6 +418,8 @@ export async function runBoundedAgentLoop(options: {
   pinnedRefs?: readonly PinnedReference[];
   /** Optional deterministic pending-question list kept outside semantic summaries. */
   pendingQuestions?: readonly string[];
+  /** Optional per-scope registry updating open questions and live pins after tool outcomes. */
+  openQuestionRegistry?: OpenQuestionRegistry;
   /** Optional scheduler/budget gate checked before an optional semantic summary call. */
   semanticSummaryGuard?: () => boolean;
   /** Optional hint whether provider prompt cache hits are expected for break-even math. */
@@ -453,6 +456,7 @@ export async function runBoundedAgentLoop(options: {
     compactionMode = "deterministic",
     pinnedRefs,
     pendingQuestions,
+    openQuestionRegistry,
     semanticSummaryGuard,
     cacheHitExpected = false,
     reservedTerminalTool,
@@ -537,6 +541,15 @@ export async function runBoundedAgentLoop(options: {
         watermarkCompacted = Math.max(0, before - countUncompactedOversizedToolResults(messages));
         compactionApplied = watermarkCompacted > 0;
       } else {
+        const registryPins = openQuestionRegistry?.derivePinnedRefs() ?? [];
+        const livePinnedRefs: PinnedReference[] = [];
+        const seenPinKeys = new Set<string>();
+        for (const pin of [...(pinnedRefs ?? []), ...registryPins]) {
+          const key = `${pin.path}:${pin.line}:${pin.questionId ?? ""}`;
+          if (seenPinKeys.has(key)) continue;
+          seenPinKeys.add(key);
+          livePinnedRefs.push(pin);
+        }
         const plan = planDeterministicCompaction({
           systemPrompt,
           messages,
@@ -546,7 +559,7 @@ export async function runBoundedAgentLoop(options: {
           workingTargetBytes: compactionThresholdBytes,
           proactiveTriggerBytes: compactionThresholdBytes,
           softTargetRatio: 0.85,
-          pinnedRefs,
+          ...(livePinnedRefs.length > 0 ? { pinnedRefs: livePinnedRefs } : {}),
         });
         if (plan.changed) {
           messages = plan.messages;
@@ -567,10 +580,13 @@ export async function runBoundedAgentLoop(options: {
               g.completed &&
               !g.containsPendingCall,
           );
+          const registryQuestions = openQuestionRegistry?.derivePendingQuestions() ?? [];
+          const explicitQuestions = pendingQuestions ? [...pendingQuestions] : [];
+          const mergedQuestions = [...new Set([...explicitQuestions, ...registryQuestions])];
           const deterministicPendingQuestions =
-            pendingQuestions && pendingQuestions.length > 0
-              ? [...pendingQuestions]
-              : pinnedRefs && pinnedRefs.length > 0
+            mergedQuestions.length > 0
+              ? mergedQuestions
+              : !openQuestionRegistry && pinnedRefs && pinnedRefs.length > 0
                 ? [...new Set(pinnedRefs.map((r) => r.questionId ?? `${r.path}:${r.line}`))]
                 : [];
           const summaryPrompt = buildSemanticSummaryPrompt({
@@ -1130,7 +1146,7 @@ export async function runBoundedAgentLoop(options: {
           batch.length > 1 && getToolDefinition(batch[0]!.name)?.executionMode === "parallel";
         const executions = isParallelBatch
           ? await Promise.all(
-              batch.map((call) => {
+              batch.map(async (call) => {
                 // Reserve slots in original call order before any async work runs.
                 const admitted =
                   allowedTools.has(call.name) &&
@@ -1138,11 +1154,20 @@ export async function runBoundedAgentLoop(options: {
                   runBudget.remainingMs() > reserveMs;
                 const reserved = admitted && budget.remaining > 0;
                 if (reserved) budget.remaining -= 1;
-                return executeOrReuseCall(call, { remaining: reserved ? 1 : 0 });
+                const exec = await executeOrReuseCall(call, { remaining: reserved ? 1 : 0 });
+                return { call, ...exec };
               }),
             )
-          : [await executeOrReuseCall(batch[0]!, budget)];
-        for (const { message, outcome, sidecar } of executions) {
+          : [{ call: batch[0]!, ...(await executeOrReuseCall(batch[0]!, budget)) }];
+        for (const { call, message, outcome, sidecar } of executions) {
+          openQuestionRegistry?.recordToolOutcome({
+            head: effectiveScope.headSha,
+            outcome,
+            callArgs:
+              call.arguments && typeof call.arguments === "object"
+                ? (call.arguments as Record<string, unknown>)
+                : undefined,
+          });
           const resultText = message.content
             .filter((c) => c.type === "text")
             .map((c) => c.text)
