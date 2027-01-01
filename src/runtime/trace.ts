@@ -6,6 +6,7 @@ export const traceEventNames = new Set([
   "repo_tool_call",
   "verifier_decision",
   "evidence_receipt",
+  "usage_observed",
 ]);
 
 const maxTraceEventBytes = 1_500;

@@ -39,8 +39,17 @@ import {
   renderToolOutcome,
   sliceCodePoints,
 } from "./tools/render.ts";
-import { buildToolDeclarations, getToolDefinition, resolveToolAllowlist } from "./tools/registry.ts";
+import { resolveToolAllowlist } from "./tools/registry.ts";
+import { buildToolDeclarations, getToolDefinition } from "./tools/registry.ts";
 import type { ReservedTerminalTool } from "./tools/submit-review.ts";
+import {
+  buildRouteKey,
+  checkCalibratedInputFit,
+  withCallUsageContext,
+  type UsageCalibrationMode,
+  type UsageCalibrator,
+  type UsagePhase,
+} from "./usage-observer.ts";
 
 export type CompleteFn = (
   model: Model<Api>,
@@ -281,6 +290,13 @@ function syncReceiptReadsToLedger(
   }
 }
 
+function mapRoleToUsagePhase(role: ReviewScope["role"]): UsagePhase {
+  if (role === "repair") return "repair";
+  if (role === "judge") return "verify";
+  if (role === "join") return "join";
+  return "review";
+}
+
 export async function runBoundedAgentLoop(options: {
   model: Model<Api>;
   complete: CompleteFn;
@@ -304,6 +320,10 @@ export async function runBoundedAgentLoop(options: {
   initialPromptSidecar?: PromptSidecar;
   /** Optional observer invoked whenever a request receipt is sealed or invalidated. */
   onReceipt?: (receipt: EvidenceReceipt) => void;
+  /** Optional usage calibrator shared across requests for this route. */
+  calibrator?: UsageCalibrator;
+  /** Whether calibrated token checks only observe (default) or enforce tighter packing. */
+  usageCalibrationMode?: UsageCalibrationMode;
   /** Optional reserved terminal tool appended when repo tools are enabled. */
   reservedTerminalTool?: ReservedTerminalTool;
   /** Hard UTF-8 byte ceiling of the serialized context; defaults from the model window. */
@@ -335,6 +355,8 @@ export async function runBoundedAgentLoop(options: {
     reviewScope,
     initialPromptSidecar,
     onReceipt,
+    calibrator,
+    usageCalibrationMode = "observe",
     reservedTerminalTool,
     trace,
     sessionId,
@@ -420,7 +442,7 @@ export async function runBoundedAgentLoop(options: {
 
     for (let attempt = 0; attempt < 2; attempt++) {
       // Hard application byte ceiling, counted immediately before the completion.
-      const enforced = enforceContextBudget({
+      let enforced = enforceContextBudget({
         systemPrompt,
         messages,
         ...(toolsEnabled ? { tools: toolDeclarations } : {}),
@@ -434,6 +456,52 @@ export async function runBoundedAgentLoop(options: {
         messages,
         ...(toolsEnabled ? { tools: toolDeclarations } : {}),
       });
+
+      const routeKey = calibrator
+        ? buildRouteKey({
+            provider: model.provider,
+            modelId: model.id,
+            api: model.api,
+            baseUrl: model.baseUrl,
+            toolSchemaHash: toolsEnabled ? "tools" : "none",
+          })
+        : "";
+      if (calibrator && usageCalibrationMode === "enforce") {
+        const fit = checkCalibratedInputFit({
+          requestBytes: contextBytes,
+          outputLimit: maxTokens,
+          contextWindow: model.contextWindow,
+          calibrator,
+          routeKey,
+        });
+        if (!fit.ok) {
+          currentMaxInputBytes = Math.min(currentMaxInputBytes, fit.suggestedMaxBytes);
+          enforced = enforceContextBudget({
+            systemPrompt,
+            messages,
+            ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+            maxInputBytes: currentMaxInputBytes,
+          });
+          messages = enforced.messages;
+          compactedCount += enforced.summarized;
+          droppedGroups += enforced.dropped;
+          contextBytes = measureContextBytes({
+            systemPrompt,
+            messages,
+            ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+          });
+          const recheck = checkCalibratedInputFit({
+            requestBytes: contextBytes,
+            outputLimit: maxTokens,
+            contextWindow: model.contextWindow,
+            calibrator,
+            routeKey,
+          });
+          if (!recheck.ok) {
+            throw new AppError("model_context_limit", "review context exceeds calibrated model budget");
+          }
+        }
+      }
 
       const collectedSpans: EvidenceSpan[] = [];
       const collectedClamped: ClampedLineGroup[] = [];
@@ -453,22 +521,33 @@ export async function runBoundedAgentLoop(options: {
       const completionScope = runBudget.scoped(45_000, signal);
       let attemptResult: AssistantMessage;
       try {
-        attemptResult = await complete(
-          model,
+        attemptResult = await withCallUsageContext(
           {
-            systemPrompt,
-            messages,
-            ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+            runId: effectiveScope.runId,
+            callId: attemptCallId,
+            logicalStepId: `${effectiveScope.bundleKey || effectiveScope.role}:turn:${turn}`,
+            phase: mapRoleToUsagePhase(effectiveScope.role),
+            ...(toolsEnabled ? { toolSchemaHash: "tools" } : {}),
+            trace,
           },
-          {
-            signal: completionScope.signal,
-            maxTokens,
-            timeoutMs: 45_000,
-            maxRetries: 0,
-            cacheRetention,
-            ...(sessionId ? { sessionId } : {}),
-            ...(toolsEnabled && finalTurn ? { toolChoice: "none" as const } : {}),
-          },
+          () =>
+            complete(
+              model,
+              {
+                systemPrompt,
+                messages,
+                ...(toolsEnabled ? { tools: toolDeclarations } : {}),
+              },
+              {
+                signal: completionScope.signal,
+                maxTokens,
+                timeoutMs: 45_000,
+                maxRetries: 0,
+                cacheRetention,
+                ...(sessionId ? { sessionId } : {}),
+                ...(toolsEnabled && finalTurn ? { toolChoice: "none" as const } : {}),
+              },
+            ),
         );
       } catch (err) {
         logError(
@@ -479,6 +558,7 @@ export async function runBoundedAgentLoop(options: {
           throw new AppError("model_timeout", "model request timed out");
         }
         if (isContextOverflowError(err)) {
+          if (calibrator && routeKey) calibrator.quarantineRoute(routeKey);
           if (!overflowRecoveredThisTurn && totalOverflowRetries < 2) {
             overflowRecoveredThisTurn = true;
             totalOverflowRetries++;
@@ -505,6 +585,7 @@ export async function runBoundedAgentLoop(options: {
           `model_stop_error:${provider}:${modelId}:turn=${turn}:tools=${toolsEnabled}:${summarizeStopError(attemptResult)}`,
         );
         if (isContextOverflowError(attemptResult.errorMessage ?? "")) {
+          if (calibrator && routeKey) calibrator.quarantineRoute(routeKey);
           if (!overflowRecoveredThisTurn && totalOverflowRetries < 2) {
             overflowRecoveredThisTurn = true;
             totalOverflowRetries++;

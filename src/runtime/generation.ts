@@ -78,6 +78,13 @@ import { resolveToolAllowlist } from "./tools/registry.ts";
 import { createSubmitReviewTerminalTool } from "./tools/submit-review.ts";
 import { emitTrace } from "./trace.ts";
 import {
+  observeCompletion,
+  UsageCalibrator,
+  withCallUsageContext,
+  type UsageCalibrationMode,
+  type UsageEvent,
+} from "./usage-observer.ts";
+import {
   filterFindings,
   reflectOnFindings,
   selectPublications,
@@ -289,6 +296,9 @@ export type GenerationOptions = {
   judgeModelConfig?: ModelConfig;
   judgeComplete?: Completion;
   evidenceMode?: EvidenceMode;
+  calibrator?: UsageCalibrator;
+  usageCalibrationMode?: UsageCalibrationMode;
+  onUsageEvent?: (event: UsageEvent) => void;
 };
 
 export function createGeneration(
@@ -328,6 +338,10 @@ export function createGeneration(
   );
   const evidenceMode: EvidenceMode =
     options.evidenceMode ?? (process.env.STRIVON_EVIDENCE_MODE === "shadow" ? "shadow" : "enforce");
+  const calibrator = options.calibrator ?? new UsageCalibrator();
+  const usageCalibrationMode: UsageCalibrationMode =
+    options.usageCalibrationMode ??
+    (process.env.STRIVON_USAGE_CALIBRATION_MODE === "enforce" ? "enforce" : "observe");
 
   return {
     async generate(run, snapshot, signal) {
@@ -347,6 +361,21 @@ export function createGeneration(
         runBudget.dispose();
       };
 
+      const observe = (fn: Completion, defaultPhase: "review" | "utility" | "verify"): Completion =>
+        observeCompletion(fn, {
+          calibrator,
+          onEvent: options.onUsageEvent,
+          defaultRunId: run.id,
+          defaultPhase,
+        });
+      const observedComplete = observe(complete, "review");
+      const observedUtility = utilityRoute
+        ? { model: utilityRoute.model, complete: observe(utilityRoute.complete, "utility") }
+        : undefined;
+      const observedJudge = judgeRoute
+        ? { model: judgeRoute.model, complete: observe(judgeRoute.complete, "verify") }
+        : undefined;
+
       if (run.command === "review") {
         const {
           maxTokens,
@@ -357,7 +386,7 @@ export function createGeneration(
           run,
           snapshot,
           model,
-          complete,
+          complete: observedComplete,
           config,
           budget,
           workingBudget: workingInputBytes,
@@ -365,13 +394,11 @@ export function createGeneration(
           compactionThresholdBytes: Math.floor(workingInputBytes * 0.72),
           policy,
           hasTools,
-          utility: utilityRoute
-            ? { model: utilityRoute.model, complete: utilityRoute.complete }
-            : undefined,
-          judge: judgeRoute
-            ? { model: judgeRoute.model, complete: judgeRoute.complete }
-            : undefined,
+          utility: observedUtility,
+          judge: observedJudge,
           evidenceMode,
+          calibrator,
+          usageCalibrationMode,
           runBudget,
           signal,
         });
@@ -382,7 +409,7 @@ export function createGeneration(
       const useUtility =
         (run.command === "describe" || run.command === "diagram") && utilityRoute !== undefined;
       const activeModel = useUtility ? utilityRoute.model : model;
-      const activeComplete = useUtility ? utilityRoute.complete : complete;
+      const activeComplete = useUtility ? observedUtility!.complete : observedComplete;
       const activeConfig = useUtility ? utilityRoute.config : config;
       const {
         maxTokens,
@@ -459,6 +486,16 @@ export function createGeneration(
         repoTools: snapshot.repoTools,
         allowedTools: investigationTools,
         runBudget,
+        reviewScope: {
+          runId: run.id,
+          headSha: snapshot.headSha,
+          bundleKey: run.command,
+          pass: 0,
+          role: "review",
+          attempt: run.attempts,
+        },
+        calibrator,
+        usageCalibrationMode,
         maxInputBytes: budget,
         trace: snapshot.trace,
         sessionId: `${run.owner}/${run.repository}#${run.prNumber}:${snapshot.headSha}`,
@@ -501,6 +538,8 @@ async function generateReview(options: {
   utility?: { model: Model<Api>; complete: Completion };
   judge?: { model: Model<Api>; complete: Completion };
   evidenceMode?: EvidenceMode;
+  calibrator?: UsageCalibrator;
+  usageCalibrationMode?: UsageCalibrationMode;
   runBudget: RunBudget;
   signal: AbortSignal;
 }): Promise<GeneratedOutput> {
@@ -569,6 +608,8 @@ async function generateReview(options: {
   let partial = snapshot.partial || omittedBundles;
   let anyBundleDegradedEvidence = false;
   let totalUsage: ModelUsage | null = null;
+  let incrementalUsage: ModelUsage | null = null;
+  let usedCachedCheckpoint = false;
 
   const bundleSpecs: Array<{
     bundleFiles: SnapshotFile[];
@@ -614,6 +655,7 @@ async function generateReview(options: {
       snapshot.snapshotContentId ?? computeSnapshotContentId(snapshot.headSha, spec.bundleFiles);
     const cached = useCheckpoints ? checkpointByIndex.get(i) : undefined;
     let result: BundleRunResult | null = null;
+    let fromCheckpoint = false;
     if (
       cached &&
       cached.bundleKey === bundleKey &&
@@ -654,6 +696,7 @@ async function generateReview(options: {
           degradedEvidence: false,
           evidenceDisagreements: {},
         };
+        fromCheckpoint = true;
       } else {
         const manifest = validateCheckpointManifest(cached.evidenceManifest, {
           headSha: snapshot.headSha,
@@ -698,6 +741,7 @@ async function generateReview(options: {
                 degradedEvidence: verifiedCheck.rejected.length > 0,
                 evidenceDisagreements: {},
               };
+              fromCheckpoint = true;
             }
           }
         }
@@ -725,6 +769,8 @@ async function generateReview(options: {
         maxFindings: policy.maxFindings,
         evidenceMode,
         ...(legacySnapshotLedger ? { legacyLedger: legacySnapshotLedger } : {}),
+        calibrator: options.calibrator,
+        usageCalibrationMode: options.usageCalibrationMode,
         runBudget,
         signal,
       };
@@ -786,6 +832,11 @@ async function generateReview(options: {
       }
     }
     totalUsage = addUsage(totalUsage, result.usage);
+    if (fromCheckpoint) {
+      usedCachedCheckpoint = true;
+    } else {
+      incrementalUsage = addUsage(incrementalUsage, result.usage);
+    }
     partial = partial || result.partial;
     anyBundleDegradedEvidence = anyBundleDegradedEvidence || result.degradedEvidence;
     collectedEvidence.push(...result.toolEvidence);
@@ -851,6 +902,7 @@ async function generateReview(options: {
     });
     findings = reflected.findings;
     totalUsage = addUsage(totalUsage, reflected.usageDelta);
+    incrementalUsage = addUsage(incrementalUsage, reflected.usageDelta);
     if (reflected.status !== "skipped") {
       degradedVerification = degradedVerification || reflected.degraded;
       verificationStatus = degradedVerification ? "degraded" : "applied";
@@ -917,6 +969,9 @@ async function generateReview(options: {
     observations,
     partial,
     usage: totalUsage,
+    ...(usedCachedCheckpoint
+      ? { incrementalCostUsd: incrementalUsage ? (incrementalUsage.costUsd ?? null) : 0 }
+      : {}),
     verdict,
     ...(verificationStatus ? { verificationStatus } : {}),
     ...(degradedVerification ? { degradedVerification: true } : {}),
@@ -1002,6 +1057,8 @@ async function runAndAnchorBundle(options: {
   maxFindings: number;
   evidenceMode: EvidenceMode;
   legacyLedger?: EvidenceLedger;
+  calibrator?: UsageCalibrator;
+  usageCalibrationMode?: UsageCalibrationMode;
   runBudget: RunBudget;
   signal: AbortSignal;
 }): Promise<BundleRunResult> {
@@ -1104,6 +1161,8 @@ async function runAndAnchorBundle(options: {
     reviewScope,
     initialPromptSidecar: packed.sidecar,
     ...(evidenceMode === "shadow" && legacyLedger ? { evidenceLedger: legacyLedger } : {}),
+    calibrator: options.calibrator,
+    usageCalibrationMode: options.usageCalibrationMode,
     ...(reservedTerminalTool ? { reservedTerminalTool } : {}),
     maxInputBytes: budget,
     trace: snapshot.trace,
@@ -1222,6 +1281,7 @@ async function runAndAnchorBundle(options: {
     anchorFiles,
     deliveredReadBlocks: res.deliveredReadBlocks,
     reviewScope: repairScope,
+    trace: snapshot.trace,
     maxTokens,
     provider: config.provider,
     modelId: config.modelId,
@@ -1361,6 +1421,7 @@ async function runRepairTurn(options: {
   anchorFiles: readonly SnapshotFile[];
   deliveredReadBlocks: readonly { text: string; sidecar: ToolOutcomeSidecar }[];
   reviewScope: ReviewScope;
+  trace?: Snapshot["trace"];
   maxTokens: number;
   provider: string;
   modelId: string;
@@ -1381,6 +1442,7 @@ async function runRepairTurn(options: {
     anchorFiles,
     deliveredReadBlocks,
     reviewScope,
+    trace,
     maxTokens,
     provider,
     modelId,
@@ -1473,18 +1535,28 @@ async function runRepairTurn(options: {
   let result: AssistantMessage;
   const repairScope = options.runBudget?.scoped(45_000, signal);
   try {
-    result = await complete(
-      model,
-      { systemPrompt, messages: boundedMessages },
+    result = await withCallUsageContext(
       {
-        signal: repairScope?.signal ?? AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
-        maxTokens,
-        timeoutMs: 45_000,
-        maxRetries: 0,
-        cacheRetention,
-        ...(sessionId ? { sessionId } : {}),
-        toolChoice: "none",
+        runId: reviewScope.runId,
+        callId,
+        logicalStepId: `${reviewScope.bundleKey || "review"}:repair`,
+        phase: "repair",
+        trace,
       },
+      () =>
+        complete(
+          model,
+          { systemPrompt, messages: boundedMessages },
+          {
+            signal: repairScope?.signal ?? AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+            maxTokens,
+            timeoutMs: 45_000,
+            maxRetries: 0,
+            cacheRetention,
+            ...(sessionId ? { sessionId } : {}),
+            toolChoice: "none",
+          },
+        ),
     );
   } catch {
     logError(`model_repair_error:${provider}:${modelId}`);

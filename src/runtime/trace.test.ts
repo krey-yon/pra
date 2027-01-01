@@ -149,8 +149,10 @@ test("generation emits redacted agent_turn and repo_tool_call events without raw
   );
   expect(output.body).toContain("guard is missing");
   expect(events.map((entry) => entry.event)).toEqual([
+    "usage_observed",
     "agent_turn",
     "repo_tool_call",
+    "usage_observed",
     "agent_turn",
   ]);
   const toolEvent = events.find((entry) => entry.event === "repo_tool_call")!;

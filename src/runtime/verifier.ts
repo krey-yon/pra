@@ -25,6 +25,7 @@ import { neutralizeTagOpeners, sliceCodePoints } from "./tools/render.ts";
 import type { RunBudget } from "./tools/budget.ts";
 import { resolveToolAllowlist } from "./tools/registry.ts";
 import { emitTrace } from "./trace.ts";
+import { withCallUsageContext } from "./usage-observer.ts";
 
 const severityWeight: Record<Finding["severity"], number> = {
   high: 3,
@@ -856,20 +857,29 @@ ${neutralizeTagOpeners(f.patch.slice(0, 8_000))}`,
           reasoning: activeModel.reasoning,
         }).inputBytes,
       }).messages;
-      const result = await activeComplete(
-        activeModel,
+      const result = await withCallUsageContext(
         {
-          systemPrompt: buildVerifySystemPrompt(),
-          messages: repairMessages,
+          runId: verifierSessionId,
+          logicalStepId: "verify:repair",
+          phase: "verify",
+          trace,
         },
-        {
-          signal: repairScope?.signal ?? AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
-          maxTokens: Math.min(1536, activeModel.maxTokens),
-          timeoutMs: 25_000,
-          maxRetries: 0,
-          sessionId: verifierSessionId,
-          cacheRetention: "short",
-        },
+        () =>
+          activeComplete(
+            activeModel,
+            {
+              systemPrompt: buildVerifySystemPrompt(),
+              messages: repairMessages,
+            },
+            {
+              signal: repairScope?.signal ?? AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+              maxTokens: Math.min(1536, activeModel.maxTokens),
+              timeoutMs: 25_000,
+              maxRetries: 0,
+              sessionId: verifierSessionId,
+              cacheRetention: "short",
+            },
+          ),
       );
       if (result.stopReason !== "stop") return null;
       const text = result.content
