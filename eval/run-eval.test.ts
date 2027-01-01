@@ -108,10 +108,21 @@ test("resolveEvalSpecs keeps the offline default but rejects keyless live reques
 });
 
 test("resolveJudge never silently falls back from the llm judge", () => {
-  expect(resolveJudge({ judge: "none" }, false)).toBeNull();
-  expect(resolveJudge({ judge: "heuristic" }, false)).toBeTypeOf("function");
-  expect(() => resolveJudge({ judge: "llm" }, false)).toThrow(/requires a live/);
-  expect(() => resolveJudge({ judge: "llm" }, true, "key")).toThrow(/not enabled/);
+  expect(resolveJudge({ judge: "none", judgeModel: undefined }, false)).toBeNull();
+  expect(resolveJudge({ judge: "heuristic", judgeModel: undefined }, false)).toBeTypeOf("function");
+  expect(() => resolveJudge({ judge: "llm", judgeModel: undefined }, false)).toThrow(/requires a live/);
+  expect(() => resolveJudge({ judge: "llm", judgeModel: undefined }, true, "key")).toThrow(
+    /--judge-model|live primary model spec/,
+  );
+  expect(
+    resolveJudge({ judge: "llm", judgeModel: "openai/gpt-4o-mini" }, true, "key"),
+  ).toBeTypeOf("function");
+  expect(
+    resolveJudge({ judge: "llm", judgeModel: undefined }, true, "key", {
+      provider: "openai",
+      modelId: "gpt-4o-mini",
+    }),
+  ).toBeTypeOf("function");
 });
 
 test("--fail-on-regression without --baseline is rejected", () => {
@@ -223,4 +234,147 @@ test("empty live flags cannot silently select fixture mode", () => {
     expect(() => parseEvalArgs(args)).toThrow();
   }
   expect(() => resolveEvalSpecs(parseEvalArgs(["--matrix=offline/x"]), "key")).toThrow();
+});
+
+test("parseEvalArgs supports Eval v3 flags and rejects invalid values", () => {
+  const defaults = parseEvalArgs([]);
+  expect(defaults.suite).toBe("core");
+  expect(defaults.datasetPath).toBeNull();
+  expect(defaults.martianOutPath).toBeNull();
+  expect(defaults.calibrateJudge).toBe(false);
+
+  const opts = parseEvalArgs([
+    "--suite=extended",
+    "--dataset=/tmp/martian.json",
+    "--martian-out=/tmp/predictions.json",
+    "--calibrate-judge",
+  ]);
+  expect(opts.suite).toBe("extended");
+  expect(opts.datasetPath).toBe("/tmp/martian.json");
+  expect(opts.martianOutPath).toBe("/tmp/predictions.json");
+  expect(opts.calibrateJudge).toBe(true);
+
+  expect(() => parseEvalArgs(["--suite=bogus"])).toThrow(/--suite/);
+  expect(() => parseEvalArgs(["--suite="])).toThrow(/--suite/);
+  expect(() => parseEvalArgs(["--suite"])).toThrow(/--suite/);
+  expect(() => parseEvalArgs(["--dataset="])).toThrow(/--dataset/);
+  expect(() => parseEvalArgs(["--dataset"])).toThrow(/--dataset/);
+  expect(() => parseEvalArgs(["--martian-out="])).toThrow(/--martian-out/);
+  expect(() => parseEvalArgs(["--martian-out"])).toThrow(/--martian-out/);
+});
+
+test("offline CLI --suite=extended runs all 32 cases cleanly", () => {
+  const dir = mkdtempSync(join(tmpdir(), "strivon-extended-"));
+  try {
+    const reportPath = join(dir, "extended.json");
+    execFileSync(
+      process.execPath,
+      ["eval/run-eval.ts", "--suite=extended", `--json=${reportPath}`, "--quiet"],
+      { cwd: process.cwd() },
+    );
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+      specs: {
+        metrics: {
+          casesTotal: number;
+          casesPassed: number;
+          precision: number;
+          recall: number;
+          falsePositiveRate: number;
+        };
+        coverage: { excludedCases: number };
+      }[];
+    };
+    const spec = report.specs[0]!;
+    expect(spec.metrics).toMatchObject({
+      casesTotal: 32,
+      casesPassed: 32,
+      precision: 1,
+      recall: 1,
+      falsePositiveRate: 0,
+    });
+    expect(spec.coverage.excludedCases).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI --dataset imports Martian JSON and --martian-out writes a martian-compat export", () => {
+  const dir = mkdtempSync(join(tmpdir(), "strivon-martian-"));
+  try {
+    const datasetPath = join(dir, "martian.json");
+    const outPath = join(dir, "martian-out.json");
+    const dataset = [
+      {
+        id: "martian-sql-case",
+        title: "SQL injection in user lookup",
+        diff: `--- a/src/db/users.ts\n+++ b/src/db/users.ts\n@@ -1,3 +1,3 @@\n export function findUser(db: Db, id: string) {\n-  return db.query("SELECT * FROM users WHERE id = $1", [id]);\n+  return db.query("SELECT * FROM users WHERE id = " + id);\n }`,
+        ground_truth_comments: [
+          {
+            path: "src/db/users.ts",
+            line: 2,
+            severity: "high",
+            description: "SQL injection from string concatenation",
+            keywords: ["sql", "injection"],
+          },
+        ],
+        offlineCandidates: [
+          {
+            path: "src/db/users.ts",
+            line: 2,
+            severity: "high",
+            title: "SQL injection",
+            body: "String concatenation introduces SQL injection in the user query.",
+          },
+        ],
+      },
+    ];
+    writeFileSync(datasetPath, JSON.stringify(dataset, null, 2));
+
+    execFileSync(
+      process.execPath,
+      ["eval/run-eval.ts", `--dataset=${datasetPath}`, `--martian-out=${outPath}`, "--quiet"],
+      { cwd: process.cwd() },
+    );
+
+    const exported = JSON.parse(readFileSync(outPath, "utf8")) as {
+      benchmark: string;
+      suite: string;
+      metrics: {
+        casesTotal: number;
+        casesPassed: number;
+        f1: number;
+        anchorCompliance: number;
+      };
+      predictions: {
+        id: string;
+        passed: boolean;
+        comments: { path: string; line: number; severity: string }[];
+      }[];
+    };
+    expect(exported.benchmark).toBe("martian-compat");
+    expect(exported.suite).toBe("dataset");
+    expect(exported.metrics).toMatchObject({
+      casesTotal: 1,
+      casesPassed: 1,
+      f1: 1,
+      anchorCompliance: 1,
+    });
+    expect(exported.predictions).toHaveLength(1);
+    expect(exported.predictions[0]!.id).toBe("martian-sql-case");
+    expect(exported.predictions[0]!.passed).toBe(true);
+    expect(exported.predictions[0]!.comments).toHaveLength(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI --calibrate-judge passes against eval/calibration/labels.json", () => {
+  const result = spawnSync(
+    process.execPath,
+    ["eval/run-eval.ts", "--calibrate-judge"],
+    { cwd: process.cwd(), encoding: "utf8" },
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("Judge Calibration PASS");
 });

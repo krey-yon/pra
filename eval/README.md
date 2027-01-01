@@ -28,8 +28,12 @@ MODEL_API_KEY=... npm run eval -- --matrix openai/gpt-5-mini,anthropic/claude-so
 |---|---|---|
 | `--matrix=provider/model,...` | — | Up to 8 live model specs |
 | `--provider`, `--model` | — | One live model spec (both required together) |
-| `--judge[=heuristic\|llm]` | none | `--judge` alone = deterministic rubric judge; `llm` is deferred in this POC and errors loudly |
-| `--judge-model=provider/model` | primary model | Recorded judge identity for future LLM runs |
+| `--suite=core\|extended` | `core` | Select the 20-case core corpus (`eval:gate` baseline) or the 32-case extended corpus |
+| `--dataset=path` | — | Load an external Martian-compatible JSON/JSONL dataset file |
+| `--martian-out=path` | — | Write a `martian-compat` predictions export JSON (metrics, F1, per-PR comments) |
+| `--judge[=heuristic\|llm]` | none | `--judge` alone = deterministic rubric judge; `llm` uses the live model-backed rubric judge |
+| `--judge-model=provider/model` | primary model | Live judge model selector (`provider/modelId`, required with `--judge=llm` if no primary live model is given) |
+| `--calibrate-judge` | off | Run standalone judge calibration against `eval/calibration/labels.json` and exit `0`/`1` |
 | `--epochs=N` | `1` | Repeat every case N times and compute pass^k |
 | `--k=1,3` | every k ≤ epochs | Which pass^k values to report |
 | `--seed=N` | `0` | Seed for the deterministic bootstrap PRNG |
@@ -189,6 +193,36 @@ code.
 | `eval/sandbox.ts` | Deny-by-default sandbox seam |
 | `eval/run-eval.ts` | CLI, epochs, report/gate wiring |
 | `eval/baseline.json` | Checked-in offline baseline for the CI gate |
+
+## Eval v3
+
+Eval v3 extends the harness without changing the default `core` suite or `eval/baseline.json`:
+
+- **Extended corpus (`--suite=extended`)**: runs all 32 cases (`EVAL_CASES` plus 12 v3 cases in
+  `eval/corpus-v3.ts` covering cross-file caller breaks, security edge cases, concurrency/resource
+  bugs, and clean false-positive traps) alongside the 6 adversarial cases. `--suite=core` remains
+  the default so `npm run eval:gate` preserves the exact 20-case `datasetHash`.
+- **Martian dataset import (`--dataset=<path>`)**: reads a Martian-compatible JSON array,
+  `{cases|items|prs}` object, or JSONL file via `parseMartianDataset` in `eval/martian-adapter.ts`
+  (omitting the built-in adversarial cases for external dataset runs).
+- **Martian predictions export (`--martian-out=<path>`)**: writes a `benchmark: "martian-compat"`
+  JSON artifact containing precision, recall, F1, false-positive rate, anchor compliance, cost per
+  PR, and per-case predictions from the primary model spec.
+- **Live LLM judge (`--judge=llm --judge-model=provider/model`)**: wires `createLiveModelJudge`
+  from `eval/llm-judge.ts` (cached, XML-wrapped, single schema-correction retry). Requires
+  `MODEL_API_KEY` and a live target (`--judge-model=provider/model`, `--provider/--model`, or
+  `--matrix`).
+- **Standalone judge calibration (`--calibrate-judge`)**: evaluates the resolved judge
+  (defaulting to the deterministic heuristic judge when `--judge` is omitted) against
+  `eval/calibration/labels.json`, prints agreement, Cohen's kappa, and the confusion matrix, and
+  exits `0` on pass or `1` when below threshold.
+
+```bash
+node eval/run-eval.ts --suite=extended --quiet
+node eval/run-eval.ts --dataset=path/to/martian.json --martian-out=eval/results/martian.json
+MODEL_API_KEY=... node eval/run-eval.ts --provider openai --model gpt-4o-mini --judge=llm --judge-model=openai/gpt-4o-mini
+node eval/run-eval.ts --judge=heuristic --calibrate-judge
+```
 
 ## Deferred
 

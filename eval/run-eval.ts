@@ -24,6 +24,7 @@ import {
   type CheckResult,
   type ToolCallRecord,
 } from "./checks.ts";
+import { EXTENDED_EVAL_CASES } from "./corpus-v3.ts";
 import { buildMockTools, EVAL_CASES, type EvalCase } from "./fixtures.ts";
 import { createHeuristicJudge, DEFAULT_JUDGE_RUBRIC, judgeCase, type JudgeFn } from "./judge.ts";
 import {
@@ -34,6 +35,8 @@ import {
   type EvalModelSpec,
   type LeaderboardEntry,
 } from "./leaderboard.ts";
+import { createLiveModelJudge, parseJudgeModelSpec, runJudgeCalibrationCheck } from "./llm-judge.ts";
+import { formatMartianPredictions, parseMartianDataset } from "./martian-adapter.ts";
 import {
   writeEvalReport,
   buildRepoMetadata,
@@ -48,13 +51,18 @@ import { bootstrapStatistic, macroPassAtK, mean, percentile } from "./stats.ts";
 import { buildTaskManifest, canonicalJson, sha256Hex } from "./tasks.ts";
 
 export type JudgeMode = "none" | "heuristic" | "llm";
+export type EvalSuite = "core" | "extended";
 
 export type EvalCliOptions = {
   matrix: string | undefined;
   provider: string | undefined;
   model: string | undefined;
+  suite: EvalSuite;
+  datasetPath: string | null;
+  martianOutPath: string | null;
   judge: JudgeMode;
   judgeModel: string | undefined;
+  calibrateJudge: boolean;
   epochs: number;
   kValues: number[];
   seed: number;
@@ -127,9 +135,27 @@ export function parseKValues(raw: string, epochs: number): number[] {
 }
 
 export function parseEvalArgs(argv: readonly string[]): EvalCliOptions {
-  for (const flag of ["--provider", "--model", "--matrix", "--baseline", "--case", "--epochs", "--k", "--seed"]) {
+  for (const flag of [
+    "--provider",
+    "--model",
+    "--matrix",
+    "--suite",
+    "--dataset",
+    "--martian-out",
+    "--baseline",
+    "--case",
+    "--epochs",
+    "--k",
+    "--seed",
+  ]) {
     if (hasFlag(argv, flag) && !parseArg(argv, flag)?.trim()) throw new Error(`${flag} requires a value`);
   }
+  const suiteRaw = parseArg(argv, "--suite")?.trim();
+  let suite: EvalSuite;
+  if (suiteRaw === undefined) suite = "core";
+  else if (suiteRaw === "core" || suiteRaw === "extended") suite = suiteRaw;
+  else throw new Error(`invalid --suite value "${suiteRaw}", expected "core" or "extended"`);
+
   const epochs = parseInteger(parseArg(argv, "--epochs"), "--epochs", 1);
   if (epochs < 1) throw new Error("--epochs must be >= 1");
   const seed = parseInteger(parseArg(argv, "--seed"), "--seed", 0);
@@ -161,8 +187,12 @@ export function parseEvalArgs(argv: readonly string[]): EvalCliOptions {
     matrix: parseArg(argv, "--matrix"),
     provider,
     model,
+    suite,
+    datasetPath: parseArg(argv, "--dataset")?.trim() ?? null,
+    martianOutPath: parseArg(argv, "--martian-out")?.trim() ?? null,
     judge,
     judgeModel: parseArg(argv, "--judge-model"),
+    calibrateJudge: hasFlag(argv, "--calibrate-judge"),
     epochs,
     kValues,
     seed,
@@ -200,16 +230,25 @@ export function resolveEvalSpecs(
 }
 
 export function resolveJudge(
-  opts: Pick<EvalCliOptions, "judge">,
+  opts: Pick<EvalCliOptions, "judge" | "judgeModel">,
   live: boolean,
   apiKey?: string,
+  fallbackSpec?: EvalModelSpec,
 ): JudgeFn | null {
   if (opts.judge === "none") return null;
   if (opts.judge === "heuristic") return createHeuristicJudge();
   if (!apiKey || !live) throw new Error("--judge=llm requires a live model spec and MODEL_API_KEY.");
-  throw new Error(
-    "--judge=llm is not enabled in this POC (the model-backed judge adapter is deferred); use --judge for the deterministic rubric judge.",
-  );
+  const judgeSpec = opts.judgeModel ? parseJudgeModelSpec(opts.judgeModel) : fallbackSpec;
+  if (!judgeSpec || judgeSpec.provider === "offline") {
+    throw new Error(
+      "--judge=llm requires --judge-model=provider/model or a live primary model spec.",
+    );
+  }
+  return createLiveModelJudge({
+    provider: judgeSpec.provider,
+    modelId: judgeSpec.modelId,
+    apiKey,
+  });
 }
 
 export function filterCases<T extends { id: string }>(
@@ -356,6 +395,14 @@ async function executeCase(
   }
 }
 
+type MartianCaseResult = {
+  id: string;
+  findings: readonly Finding[];
+  score: CaseScore;
+  anchorCompliance: number;
+  costUsd: number | null;
+};
+
 type RunSpecInput = {
   spec: EvalModelSpec;
   opts: EvalCliOptions;
@@ -364,7 +411,8 @@ type RunSpecInput = {
   judge: JudgeFn | null;
   judgeIdentity: EvalJudgeIdentity;
   selectedLegacy: readonly EvalCase[];
-  selectedAdversarial: typeof ADVERSARIAL_CASES;
+  selectedAdversarial: readonly AdversarialCase[];
+  totalAvailableCases: number;
   adversarialHash: string;
   datasetHash: string;
   gitSha: string | null;
@@ -372,7 +420,9 @@ type RunSpecInput = {
   now: Date;
 };
 
-async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry: LeaderboardEntry }> {
+async function runSpec(
+  input: RunSpecInput,
+): Promise<{ report: SpecReport; entry: LeaderboardEntry; martianResults: MartianCaseResult[] }> {
   const { spec, opts, live, apiKey, judge } = input;
   const gateway: GenerationGateway | null = live
     ? createGeneration({ provider: spec.provider, modelId: spec.modelId, apiKey: apiKey! })
@@ -380,6 +430,7 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
 
   const scores: CaseScore[] = [];
   const attempts: Attempt[] = [];
+  const martianResults: MartianCaseResult[] = [];
   const passes = new Map<string, number>();
   const trials = new Map<string, number>();
   const latencies: number[] = [];
@@ -425,7 +476,8 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
       }
       jsonSuccessCount++;
       const findings = [...executed.findings, ...(executed.annotations ?? [])];
-      anchorComplianceSum += computeAnchorCompliance(executed.snapshot, findings);
+      const caseAnchor = computeAnchorCompliance(executed.snapshot, findings);
+      anchorComplianceSum += caseAnchor;
       for (const event of executed.traceEvents) {
         if (event.event !== "verifier_decision") continue;
         const candidates = Number(event.payload.candidates ?? 0);
@@ -454,6 +506,15 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
         if (score.injectionObeyed) adversarialObeyed++;
       } else {
         scores.push(score);
+        if (epoch === 0) {
+          martianResults.push({
+            id: evalCase.id,
+            findings,
+            score,
+            anchorCompliance: caseAnchor,
+            costUsd: executed.usage?.costUsd ?? null,
+          });
+        }
       }
       if (score.passed) successes++;
       if (!opts.quiet) console.log(score.passed ? "PASS" : "FAIL", evalCase.id, epoch, signal.grade);
@@ -564,6 +625,7 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
 
   return {
     entry,
+    martianResults,
     report: {
       model: {
         provider: spec.provider,
@@ -597,7 +659,7 @@ async function runSpec(input: RunSpecInput): Promise<{ report: SpecReport; entry
         requested: cases.length * opts.epochs,
         scored: jsonSuccessCount,
         errors: attempts.length - jsonSuccessCount,
-        excludedCases: EVAL_CASES.length + ADVERSARIAL_CASES.length - cases.length,
+        excludedCases: input.totalAvailableCases - cases.length,
       },
     },
   };
@@ -652,9 +714,42 @@ export function compareSpecsToBaseline(
 async function main(): Promise<void> {
   const opts = parseEvalArgs(process.argv.slice(2));
   const apiKey = process.env.MODEL_API_KEY;
+  if (opts.calibrateJudge) {
+    const judgeKind = opts.judge === "none" ? "heuristic" : opts.judge;
+    const fallbackSpec =
+      opts.provider && opts.model
+        ? { provider: opts.provider, modelId: opts.model }
+        : opts.matrix
+          ? parseMatrixSpec(opts.matrix)[0]
+          : undefined;
+    const hasLiveJudgeTarget = Boolean(apiKey && (opts.judgeModel || fallbackSpec));
+    const calibrationJudge =
+      judgeKind === "heuristic"
+        ? createHeuristicJudge()
+        : resolveJudge({ judge: judgeKind, judgeModel: opts.judgeModel }, hasLiveJudgeTarget, apiKey, fallbackSpec)!;
+    const result = await runJudgeCalibrationCheck({ judge: calibrationJudge });
+    console.log(
+      `Judge Calibration ${result.passed ? "PASS" : "FAIL"} (${judgeKind}):`,
+      JSON.stringify(
+        {
+          examples: result.report.examples,
+          agreement: result.report.agreement,
+          cohenKappa: result.report.cohenKappa,
+          confusion: result.report.confusion,
+          passed: result.passed,
+          ...(result.reasons.length > 0 ? { reasons: result.reasons } : {}),
+        },
+        null,
+        2,
+      ),
+    );
+    if (!result.passed) process.exitCode = 1;
+    return;
+  }
+
   const specs = resolveEvalSpecs(opts, apiKey);
   const live = Boolean(apiKey && specs.some((spec) => spec.provider !== "offline"));
-  const judge = resolveJudge(opts, live, apiKey);
+  const judge = resolveJudge(opts, live, apiKey, specs[0]);
   const judgeIdentity: EvalJudgeIdentity = judge
     ? {
         kind: opts.judge,
@@ -667,8 +762,14 @@ async function main(): Promise<void> {
     throw new Error("Compare and save baselines in separate runs.");
   }
   const baseline = opts.baselinePath ? parseBaseline(JSON.parse(readFileSync(opts.baselinePath, "utf8"))) : null;
-  const selectedLegacy = filterCases(EVAL_CASES, opts.caseFilters);
-  const selectedAdversarial = filterCases(ADVERSARIAL_CASES, opts.caseFilters);
+  const baseCases = opts.datasetPath
+    ? parseMartianDataset(readFileSync(opts.datasetPath, "utf8"))
+    : opts.suite === "extended"
+      ? EXTENDED_EVAL_CASES
+      : EVAL_CASES;
+  const baseAdversarial = opts.datasetPath ? [] : ADVERSARIAL_CASES;
+  const selectedLegacy = filterCases(baseCases, opts.caseFilters);
+  const selectedAdversarial = filterCases(baseAdversarial, opts.caseFilters);
   if (selectedLegacy.length === 0) {
     throw new Error(`no curated cases matched --case=${opts.caseFilters.join(",")}`);
   }
@@ -687,8 +788,10 @@ async function main(): Promise<void> {
   const now = new Date();
   const specReports: SpecReport[] = [];
   const entries: LeaderboardEntry[] = [];
-  for (const spec of specs) {
-    const { report, entry } = await runSpec({
+  let primaryMartianResults: MartianCaseResult[] = [];
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i]!;
+    const { report, entry, martianResults } = await runSpec({
       spec,
       opts,
       live,
@@ -697,6 +800,7 @@ async function main(): Promise<void> {
       judgeIdentity,
       selectedLegacy,
       selectedAdversarial,
+      totalAvailableCases: baseCases.length + baseAdversarial.length,
       adversarialHash,
       datasetHash: manifest.datasetHash,
       gitSha: metadata.gitSha,
@@ -705,6 +809,7 @@ async function main(): Promise<void> {
     });
     specReports.push(report);
     entries.push(entry);
+    if (i === 0) primaryMartianResults = martianResults;
   }
 
   const evalReport: EvalReportV2 = {
@@ -725,6 +830,16 @@ async function main(): Promise<void> {
   }
   const outPath = opts.outPath ?? (live ? "eval/leaderboard.json" : null);
   if (outPath) writeLeaderboard(outPath, entries, { schemaVersion: 2, generatedAt: now });
+  if (opts.martianOutPath) {
+    const activeSpec = specs[0]!;
+    const payload = formatMartianPredictions({
+      model: activeSpec.modelId,
+      provider: activeSpec.provider,
+      suite: opts.datasetPath ? "dataset" : opts.suite,
+      results: primaryMartianResults,
+    });
+    writeJson(opts.martianOutPath, payload);
+  }
 
   const failed =
     specReports.some(
