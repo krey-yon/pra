@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { AppError } from "../errors/app-error.ts";
 import type {
+  ExternalStaticAlert,
   Finding,
   GeneratedOutput,
   RememberedFinding,
@@ -11,6 +14,12 @@ import type {
   ScmGateway,
 } from "../execution/contracts.ts";
 import { DEFAULT_REPO_POLICY } from "../runtime/repo-policy.ts";
+import {
+  MAX_SARIF_BYTES,
+  adjudicateSarifAlerts,
+  filterSarifAlertsForDiff,
+  parseSarifLog,
+} from "../runtime/sarif.ts";
 import { computeReviewVerdict } from "../runtime/verdict.ts";
 import { createGeneration } from "../runtime/generation.ts";
 import type { GenerationGateway, MemoryGateway } from "../execution/contracts.ts";
@@ -27,6 +36,7 @@ export type LocalCliArgs = {
   staged: boolean;
   baseRef?: string;
   failOn?: Finding["severity"] | "none";
+  sarifPaths?: string[];
   json: boolean;
   cwd: string;
 };
@@ -36,7 +46,7 @@ export function parseCliArgs(argv: readonly string[], fallbackCwd = process.cwd(
   if (commandRaw !== "review" && commandRaw !== "ci") {
     throw new AppError(
       "invalid_cli_args",
-      "Usage: strivon <review|ci> [--staged | --base <ref>] [--fail-on high] [--json]",
+      "Usage: strivon <review|ci> [--staged | --base <ref>] [--sarif <path>] [--fail-on high] [--json]",
     );
   }
   const args: LocalCliArgs = {
@@ -73,7 +83,15 @@ export function parseCliArgs(argv: readonly string[], fallbackCwd = process.cwd(
       if (!value) throw new AppError("invalid_cli_args", "--cwd requires a path");
       args.cwd = value;
     } else if (token.startsWith("--cwd=")) args.cwd = token.slice("--cwd=".length);
-    else if (token === "--provider" || token === "--model") {
+    else if (token === "--sarif") {
+      const value = argv[++index];
+      if (!value) throw new AppError("invalid_cli_args", "--sarif requires a path");
+      (args.sarifPaths ??= []).push(value);
+    } else if (token.startsWith("--sarif=")) {
+      const value = token.slice("--sarif=".length);
+      if (!value) throw new AppError("invalid_cli_args", "--sarif requires a path");
+      (args.sarifPaths ??= []).push(value);
+    } else if (token === "--provider" || token === "--model") {
       const value = argv[++index];
       if (!value) throw new AppError("invalid_cli_args", `${token} requires a value`);
       args[token === "--provider" ? "provider" : "model"] = value;
@@ -144,12 +162,46 @@ export function determineExitCode(
   return verdict.exitCode;
 }
 
+async function loadSarifAlerts(
+  cwd: string,
+  sarifPaths: readonly string[],
+): Promise<ExternalStaticAlert[]> {
+  const allAlerts: ExternalStaticAlert[] = [];
+  for (const sarifPath of sarifPaths) {
+    const resolved = resolve(cwd, sarifPath);
+    let info;
+    try {
+      info = await stat(resolved);
+    } catch {
+      throw new AppError("invalid_sarif", `SARIF file not found: ${sarifPath}`);
+    }
+    if (!info.isFile()) {
+      throw new AppError("invalid_sarif", `SARIF path is not a regular file: ${sarifPath}`);
+    }
+    if (info.size > MAX_SARIF_BYTES) {
+      throw new AppError(
+        "invalid_sarif",
+        `SARIF file exceeds ${MAX_SARIF_BYTES} bytes: ${sarifPath}`,
+      );
+    }
+    let raw: string;
+    try {
+      raw = await readFile(resolved, "utf8");
+    } catch {
+      throw new AppError("invalid_sarif", `SARIF file unreadable: ${sarifPath}`);
+    }
+    allAlerts.push(...parseSarifLog(raw));
+  }
+  return allAlerts;
+}
+
 export async function runLocalReview(options: {
   cwd: string;
   post?: boolean;
   staged?: boolean;
   baseRef?: string;
   failOn?: Finding["severity"] | "none";
+  sarifPaths?: string[];
   json?: boolean;
   env?: NodeJS.ProcessEnv;
   fetch?: typeof fetch;
@@ -194,6 +246,9 @@ export async function runLocalReview(options: {
   const snapshot = await scm.snapshot(run, signal);
   run.headSha = snapshot.headSha;
   run.requestedHead = snapshot.headSha;
+  const loadedAlerts = options.sarifPaths?.length
+    ? await loadSarifAlerts(options.cwd, options.sarifPaths)
+    : [];
   if (!snapshot.files.length) {
     const output: GeneratedOutput = {
       body: "No reviewable changes.",
@@ -208,6 +263,10 @@ export async function runLocalReview(options: {
       rendered: renderLocalOutput(output, { json: options.json }),
     };
   }
+  if (loadedAlerts.length > 0) {
+    const filteredAlerts = filterSarifAlertsForDiff(loadedAlerts, snapshot.files);
+    if (filteredAlerts.length > 0) snapshot.externalAlerts = filteredAlerts;
+  }
   const memory: MemoryGateway = options.memory ?? new NoopAgentMemory();
   snapshot.memory = await memory.loadContext(run, snapshot.files).catch(() => ({
     prFindings: [],
@@ -216,10 +275,20 @@ export async function runLocalReview(options: {
   }));
   const generation = options.generation ?? createGeneration(modelConfigFromEnv(env));
   const output = await generation.generate(run, snapshot, signal);
+  const outputWithSarif: GeneratedOutput =
+    snapshot.externalAlerts?.length && !output.sarifAdjudication
+      ? {
+          ...output,
+          sarifAdjudication: adjudicateSarifAlerts(
+            snapshot.externalAlerts,
+            output.observations ?? output.findings,
+          ),
+        }
+      : output;
   // Memory is only mutated when this invocation actually posts; a dry local review stays read-only.
   if (options.post) {
     await memory
-      .recordReview(run, snapshot.headSha, output.observations ?? output.findings, snapshot.files)
+      .recordReview(run, snapshot.headSha, outputWithSarif.observations ?? outputWithSarif.findings, snapshot.files)
       .catch(() => {});
   }
   const failOn = options.failOn ?? (env.STRIVON_FAIL_ON as LocalCliArgs["failOn"]) ?? "none";
@@ -230,17 +299,17 @@ export async function runLocalReview(options: {
     reviewedHeadSha: snapshot.headSha,
     policy: snapshot.repoPolicy,
   };
-  const resolvedOutput: GeneratedOutput = output.verdict
-    ? output
+  const resolvedOutput: GeneratedOutput = outputWithSarif.verdict
+    ? outputWithSarif
     : {
-        ...output,
+        ...outputWithSarif,
         verdict: computeReviewVerdict({
-          findings: output.observations ?? output.findings,
-          annotationFindings: output.annotationFindings,
+          findings: outputWithSarif.observations ?? outputWithSarif.findings,
+          annotationFindings: outputWithSarif.annotationFindings,
           priorFindings: verdictContext.priorFindings,
-          hygiene: output.hygiene,
-          partial: output.partial,
-          degradedVerification: output.degradedVerification,
+          hygiene: outputWithSarif.hygiene,
+          partial: outputWithSarif.partial,
+          degradedVerification: outputWithSarif.degradedVerification,
           inventoryComplete: verdictContext.inventoryComplete,
           headSha: verdictContext.headSha,
           reviewedHeadSha: verdictContext.reviewedHeadSha,
@@ -270,6 +339,7 @@ export async function main(
       staged: args.staged,
       ...(args.baseRef ? { baseRef: args.baseRef } : {}),
       ...(args.failOn ? { failOn: args.failOn } : {}),
+      ...(args.sarifPaths?.length ? { sarifPaths: args.sarifPaths } : {}),
       json: args.json,
       post: args.post,
       env: {

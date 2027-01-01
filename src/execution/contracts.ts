@@ -105,6 +105,30 @@ export type BudgetReservation = {
   spentUsd?: number;
   reason?: string;
 };
+export type ExternalStaticAlert = {
+  tool: string;
+  ruleId: string;
+  path: string;
+  line: number;
+  endLine?: number;
+  severity: Finding["severity"];
+  message: string;
+};
+export type SarifAdjudicationItem = {
+  tool: string;
+  ruleId: string;
+  path: string;
+  line: number;
+  severity: Finding["severity"];
+  status: "confirmed" | "uncorroborated";
+  matchedFindingLine?: number;
+};
+export type SarifAdjudicationSummary = {
+  totalAlerts: number;
+  confirmedCount: number;
+  uncorroboratedCount: number;
+  items: SarifAdjudicationItem[];
+};
 export type GeneratedOutput = {
   body: string;
   /** Findings safe to notify inline at this head (repeat notifications suppressed). */
@@ -128,6 +152,7 @@ export type GeneratedOutput = {
   dryRun?: boolean;
   hygiene?: HygieneGateReport;
   verdict?: ReviewVerdict;
+  sarifAdjudication?: SarifAdjudicationSummary;
 };
 export type RepoApprovalMode = "forks" | "none" | "all";
 export type Run = RunInput & {
@@ -370,6 +395,7 @@ export type Snapshot = {
   memory?: PrMemoryContext;
   repoTools?: RepoToolGateway;
   checkpoints?: BundleCheckpointStore;
+  externalAlerts?: ExternalStaticAlert[];
   trace?: (event: string, payload: Record<string, unknown>) => void;
 };
 export type Publication = {

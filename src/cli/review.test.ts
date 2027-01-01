@@ -519,3 +519,158 @@ test("runLocalReview verdict and determineExitCode agree on blocking prior findi
   expect(determineExitCode(hygieneFail, "none")).toBe(1);
   expect(determineExitCode(output, "none")).toBe(0);
 });
+
+test("parseCliArgs parses repeatable --sarif flags and rejects missing values", () => {
+  const parsed = parseCliArgs([
+    "review",
+    "--sarif",
+    "a.sarif",
+    "--sarif=reports/b.sarif",
+  ]);
+  expect(parsed.sarifPaths).toEqual(["a.sarif", "reports/b.sarif"]);
+  expect(() => parseCliArgs(["review", "--sarif"])).toThrow(/--sarif requires a path/);
+  expect(() => parseCliArgs(["review", "--sarif="])).toThrow(/--sarif requires a path/);
+});
+
+test("runLocalReview ingests SARIF files, attaches externalAlerts, and adjudicates output", async ({
+  onTestFinished,
+}) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("src/app.ts", "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n");
+  git("add", ".");
+  commit("base");
+  write("src/app.ts", "export const a = 10;\nexport const b = 2;\nexport const c = 30;\n");
+
+  write(
+    "semgrep.sarif",
+    JSON.stringify({
+      runs: [
+        {
+          tool: { driver: { name: "semgrep" } },
+          results: [
+            {
+              ruleId: "rule-confirmed",
+              level: "error",
+              message: { text: "confirmed issue" },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: "src/app.ts" },
+                    region: { startLine: 1 },
+                  },
+                },
+              ],
+            },
+            {
+              ruleId: "rule-other-file",
+              level: "warning",
+              message: { text: "outside diff" },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: "src/other.ts" },
+                    region: { startLine: 1 },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+
+  write(
+    "codeql.sarif",
+    JSON.stringify({
+      runs: [
+        {
+          tool: { driver: { name: "codeql" } },
+          results: [
+            {
+              ruleId: "rule-uncorroborated",
+              level: "warning",
+              message: { text: "no matching finding" },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: "src/app.ts" },
+                    region: { startLine: 20 },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+
+  const mockGeneration = {
+    async generate(): Promise<GeneratedOutput> {
+      return {
+        body: "Review",
+        findings: [{ path: "src/app.ts", line: 2, severity: "high", body: "Real bug" }],
+        partial: false,
+        usage: null,
+      };
+    },
+  };
+
+  const result = await runLocalReview({
+    cwd,
+    generation: mockGeneration,
+    sarifPaths: ["semgrep.sarif", "codeql.sarif"],
+  });
+
+  expect(result.snapshot.externalAlerts?.map((alert) => alert.ruleId)).toEqual([
+    "rule-confirmed",
+    "rule-uncorroborated",
+  ]);
+  expect(result.output.sarifAdjudication).toEqual({
+    totalAlerts: 2,
+    confirmedCount: 1,
+    uncorroboratedCount: 1,
+    items: [
+      {
+        tool: "semgrep",
+        ruleId: "rule-confirmed",
+        path: "src/app.ts",
+        line: 1,
+        severity: "high",
+        status: "confirmed",
+        matchedFindingLine: 2,
+      },
+      {
+        tool: "codeql",
+        ruleId: "rule-uncorroborated",
+        path: "src/app.ts",
+        line: 20,
+        severity: "medium",
+        status: "uncorroborated",
+      },
+    ],
+  });
+});
+
+test("runLocalReview rejects missing, directory, and malformed SARIF inputs", async ({
+  onTestFinished,
+}) => {
+  const { cwd, git, write, commit } = createRepo({ onTestFinished });
+  write("src/app.ts", "export const value = 1;\n");
+  git("add", ".");
+  commit("base");
+  write("src/app.ts", "export const value = 2;\n");
+  mkdirSync(join(cwd, "sarif-dir"), { recursive: true });
+  write("bad.sarif", "{not valid json");
+
+  await expect(
+    runLocalReview({ cwd, generation, sarifPaths: ["missing.sarif"] }),
+  ).rejects.toMatchObject({ code: "invalid_sarif" });
+  await expect(
+    runLocalReview({ cwd, generation, sarifPaths: ["sarif-dir"] }),
+  ).rejects.toMatchObject({ code: "invalid_sarif" });
+  await expect(
+    runLocalReview({ cwd, generation, sarifPaths: ["bad.sarif"] }),
+  ).rejects.toMatchObject({ code: "invalid_sarif" });
+});
